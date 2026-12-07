@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.15
+
+- Choose a streaming service and household TV from **Watch on TV** in Title Details. The action shows whether it can open the title, open the provider app, or guide you through casting from the provider.
+- Settings stays responsive during background storage and metadata work. A stalled settings request now offers a retry.
+- Provider lookups and TV requests have shorter waits when a dependency stalls. Slow-request logs record the route, status and duration without logging user input.
+
 ## 0.1.14
 
 - Optional private IMDb ratings cache, nightly refresh and last-good snapshot recovery. Enabled only from administrator settings.
