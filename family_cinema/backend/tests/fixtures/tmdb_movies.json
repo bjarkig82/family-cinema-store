@@ -1,0 +1,9 @@
+{
+  "page": 2,
+  "results": [
+    {"id": 41, "title": "Shared Name", "original_title": "Shared Name", "original_language": "en", "overview": "Original film.", "release_date": "2001-05-01", "genre_ids": [18], "adult": false, "video": false, "poster_path": "/film41.jpg", "backdrop_path": null, "popularity": 14.2, "vote_average": 6.5, "vote_count": 12},
+    {"id": 42, "title": "Shared Name", "original_title": "Shared Name", "original_language": "en", "overview": "Another film.", "release_date": "2020-05-01", "genre_ids": [18, 35], "adult": false, "video": false, "poster_path": null, "backdrop_path": "/film42.jpg", "popularity": 22.2, "vote_average": 8.0, "vote_count": 35}
+  ],
+  "total_pages": 7,
+  "total_results": 133
+}

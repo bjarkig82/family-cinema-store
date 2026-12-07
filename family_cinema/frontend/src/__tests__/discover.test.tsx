@@ -1,0 +1,54 @@
+// @vitest-environment jsdom
+import { expect, it } from "vitest";
+import { fireEvent, waitFor, within } from "@testing-library/react";
+import { mount, screen, settings } from "./fixture";
+it("filters a typed catalogue and opens details from a card", async () => {
+  const calls = mount("/", (path) => path === "settings"
+    ? { ...settings, common_sense_media: { status: "ready", has_editorial_ages: true } }
+    : path.endsWith("/ratings") ? [
+    { source: "imdb", kind: "user", status: "unknown", value: null },
+    {
+      source: "metacritic", kind: "critic", status: "known", value: 79, scale: 100,
+      source_url: "https://www.metacritic.com/search/Test%20movie/",
+    },
+  ] : undefined);
+  await screen.findByRole("link", { name: /Test movie/ });
+  fireEvent.click(screen.getByRole("button", { name: "TV Shows" }));
+  fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "18" } });
+  fireEvent.change(screen.getByLabelText("Maximum recommended age"), {
+    target: { value: "10" },
+  });
+  fireEvent.change(screen.getByLabelText("Year"), {
+    target: { value: "2024" },
+  });
+  fireEvent.change(screen.getByLabelText("Minimum score"), {
+    target: { value: "7" },
+  });
+  fireEvent.change(screen.getByLabelText("Search titles"), {
+    target: { value: "Journey" },
+  });
+  await waitFor(() =>
+    expect(
+      calls.some((c) =>
+        [
+          "kind=tv",
+          "genre=18",
+          "max_age=10",
+          "from_year=2024",
+          "to_year=2024",
+          "min_rating=7",
+          "q=Journey",
+        ].every((s) => c.path.includes(s)),
+      ),
+    ).toBe(true),
+  );
+  const score = await screen.findByRole("link", { name: "Metacritic 79/100" });
+  expect(score.getAttribute("href")).toBe("https://www.metacritic.com/search/Test%20movie/");
+  expect(within(score).queryByRole("img")).toBeNull();
+  expect(within(score).getByText("Metacritic", { exact: true })).toBeTruthy();
+  expect(score.closest("article")?.textContent).not.toContain("IMDb");
+  fireEvent.click(screen.getByRole("link", { name: /Test movie/ }));
+  expect(
+    await screen.findByRole("heading", { name: "Test movie" }),
+  ).toBeTruthy();
+});

@@ -1,0 +1,223 @@
+"""Application factory. Production requests must come from the Supervisor."""
+import asyncio
+import os
+import logging
+import stat
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from .api.availability import router as availability_router
+from .api.connections import router as connections_router
+from .availability import AvailabilityCoordinator, utc_now
+from .api.catalogue import router as catalogue_router
+from .api.ratings import router as ratings_router
+from .api.watchlist import router as watchlist_router
+from .api.library import router as library_router
+from .storage import StorageError, STORAGE_LOCK
+from .library import LibraryService, storage_from_settings
+from .acquisition import JobService
+from .providers.acquisition import AcquisitionSource
+from .providers.mock import MockProvider
+from .providers.mock_acquisition import SyntheticAcquisitionSource
+from .api.jobs import router as jobs_router
+from .api.playback import router as playback_router
+from .ha import HAAdapter, HAError
+from .playback import PlaybackService
+from .retention import RetentionService
+from .api.progress import router as progress_router
+from .ratings import RatingAdapter
+from .providers.commonsense import CommonSenseSync, PROVIDER as COMMON_SENSE, public_sync_state
+from .providers.screenwise import ScreenwiseClient
+from .providers.omdb import test_connection as test_omdb_connection
+from .db import create_database, make_session_factory, migrate
+from .settings import (
+    PROVIDERS, ProviderKeyInput, Settings, SettingsPatch,
+    get_public_settings, patch_public_settings, store_provider_key, get_provider_key,
+)
+
+
+def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None = None,
+               rating_adapters: list[RatingAdapter] | None = None,
+               availability_clock=utc_now,
+               acquisition_sources: list[AcquisitionSource] | None = None,
+               ha_adapter: HAAdapter | None = None, monitor_playback: bool = False,
+               omdb_transport: httpx.BaseTransport | None = None,
+               screenwise_transport: httpx.BaseTransport | None = None,
+               common_sense_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        engine = create_database(settings.data_dir)
+        try:
+            migrate(engine)
+            # Only remove the obsolete, regenerable app-owned dataset, never household data.
+            legacy = settings.data_dir / "imdb-ratings.sqlite3"
+            try:
+                if stat.S_ISREG(legacy.lstat().st_mode):
+                    legacy.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logging.getLogger(__name__).warning("Could not remove obsolete IMDb dataset")
+            app.state.session_factory = make_session_factory(engine)
+            app.state.common_sense = CommonSenseSync(app.state.session_factory, common_sense_transport)
+
+            def library_factory(session):
+                return LibraryService(session, storage_from_settings(session, settings),
+                    current_storage=lambda: storage_from_settings(session, settings),
+                    is_active=app.state.library_is_active)
+
+            app.state.playback_service = PlaybackService(app.state.session_factory, library_factory,
+                ha_adapter or HAAdapter(settings.supervisor_token))
+            app.state.library_is_active = app.state.playback_service.is_active
+            app.state.playback_service.recover()
+            demo_provider = MockProvider(app.state.session_factory, availability_clock)
+            app.state.connected_providers = {demo_provider.provider: demo_provider}
+            app.state.job_service = JobService(app.state.session_factory, library_factory,
+                [SyntheticAcquisitionSource(demo_provider), *(acquisition_sources or [])])
+            app.state.job_service.reconcile()
+            app.state.retention_service = RetentionService(app.state.session_factory, library_factory)
+            retention_worker = asyncio.create_task(app.state.retention_service.worker())
+            worker = asyncio.create_task(app.state.job_service.run_worker())
+            monitor = (asyncio.create_task(app.state.playback_service.monitor())
+                       if monitor_playback and (settings.supervisor_token or ha_adapter) else None)
+            sync = asyncio.create_task(app.state.playback_service.sync_worker()) if monitor is not None else None
+            common_sense_worker = asyncio.create_task(app.state.common_sense.worker())
+            try:
+                yield
+            finally:
+                common_sense_worker.cancel()
+                try:
+                    await common_sense_worker
+                except asyncio.CancelledError:
+                    pass
+                if sync is not None:
+                    sync.cancel()
+                    try:
+                        await sync
+                    except asyncio.CancelledError:
+                        pass
+                if monitor is not None:
+                    monitor.cancel()
+                    try:
+                        await monitor
+                    except asyncio.CancelledError:
+                        pass
+                retention_worker.cancel()
+                try:
+                    await retention_worker
+                except asyncio.CancelledError:
+                    pass
+                worker.cancel()
+                try:
+                    await worker
+                except asyncio.CancelledError:
+                    pass
+        finally:
+            engine.dispose()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.settings = settings
+    app.state.omdb_transport = omdb_transport
+    app.state.tmdb_transport = tmdb_transport
+    app.state.rating_adapters = rating_adapters
+    app.state.screenwise = ScreenwiseClient(screenwise_transport)
+    app.state.availability_clock = availability_clock
+    app.state.availability_coordinator = AvailabilityCoordinator()
+
+    @app.middleware("http")
+    async def supervisor_only(request: Request, call_next):
+        # Uvicorn must be launched with --no-proxy-headers: trust the TCP peer,
+        # never a caller-supplied forwarding header.
+        if settings.ingress_only and (not request.client or request.client.host != "172.30.32.2"):
+            return JSONResponse({"detail": "Supervisor ingress required"}, status_code=403)
+        response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, _error: RequestValidationError):
+        # Validation errors can contain the original input, including a secret.
+        return JSONResponse({"detail": "Invalid request"}, status_code=422)
+
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok"}
+
+    def public_settings(session):
+        return {**get_public_settings(session, settings), "common_sense_media": public_sync_state(session)}
+
+    @app.get("/api/settings")
+    def read_settings():
+        with app.state.session_factory() as session:
+            return public_settings(session)
+
+    @app.patch("/api/settings")
+    async def update_settings(patch: SettingsPatch):
+        if selection := patch.preferred_receiver:
+            try:
+                receiver = await app.state.playback_service.ha.receiver_state(selection.entity_id)
+                if receiver.registry_id != selection.registry_id:
+                    raise HAError('Cast receiver identity changed; select again')
+            except HAError as error:
+                raise HTTPException(409, str(error)) from None
+        with app.state.session_factory() as session:
+            with STORAGE_LOCK:
+                if patch.storage_selection is not None:
+                    manager = storage_from_settings(session, settings, selection=patch.storage_selection)
+                    try:
+                        if patch.storage_selection not in manager.available_roots():
+                            raise StorageError("Media mount unavailable")
+                        manager.bind(explicit=True)
+                    except StorageError:
+                        raise HTTPException(409, "Selected media mount unavailable") from None
+                patch_public_settings(session, patch)
+                return public_settings(session)
+
+    @app.put("/api/settings/provider-keys/{provider}")
+    async def put_key(provider: str, payload: ProviderKeyInput):
+        if provider not in PROVIDERS:
+            raise HTTPException(status_code=404, detail="Unsupported provider")
+        with app.state.session_factory() as session:
+            configured = (app.state.common_sense.store_key(session, payload.key) if provider == COMMON_SENSE
+                          else store_provider_key(session, provider, payload.key))
+            return {"configured": configured}
+
+    @app.post("/api/settings/common_sense_media/test")
+    async def check_common_sense():
+        return await app.state.common_sense.test_connection()
+
+    @app.post("/api/settings/omdb/test")
+    def check_omdb():
+        with app.state.session_factory() as session:
+            key = get_provider_key(session, "omdb")
+        return test_omdb_connection(key, app.state.omdb_transport)
+
+    app.include_router(catalogue_router)
+    app.include_router(availability_router)
+    app.include_router(connections_router)
+    app.include_router(ratings_router)
+    app.include_router(watchlist_router)
+    app.include_router(library_router)
+    app.include_router(jobs_router)
+    app.include_router(playback_router)
+    app.include_router(progress_router)
+
+    static_dir = settings.static_dir
+    if static_dir is not None:
+        app.mount("/", StaticFiles(directory=static_dir, html=True), name="frontend")
+    return app
+
+
+def production_app() -> FastAPI:
+    os.umask(0o077)
+    return create_app(Settings(
+        supervisor_token=os.environ.get("SUPERVISOR_TOKEN"),
+        static_dir=Path("/app/static"),
+    ), monitor_playback=True)

@@ -1,0 +1,131 @@
+"""Public settings are deliberately separate from write-only credentials."""
+from pathlib import Path
+from threading import RLock
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from sqlalchemy import String, Text
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from .db import Base
+from .storage import SELECTION_PATTERN, GIB
+
+SETTINGS_LOCK = RLock()
+
+RetentionKind = Literal["keep", "watched", "age", "low_space"]
+
+Theme = Literal["auto", "system", "light", "dark"]
+PROVIDERS = ("tmdb", "omdb", "common_sense_media")
+
+
+class Settings(BaseModel):
+    data_dir: Path = Path("/data")
+    media_root: Path = Path("/media/family_cinema")
+    supervisor_token: SecretStr | None = Field(default=None, exclude=True, repr=False)
+    ingress_only: bool = True
+    static_dir: Path | None = None
+
+
+class ReceiverSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity_id: str = Field(pattern=r"^media_player\.[a-z0-9_]+$", max_length=255)
+    registry_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
+
+
+class PublicSettings(BaseModel):
+    @field_validator("preferred_receiver", mode="before")
+    @classmethod
+    def require_reselection_for_legacy_id(cls, value):
+        return None if isinstance(value, str) else value
+
+    preferred_receiver: ReceiverSelection | None = None
+    theme: Theme = "auto"
+    region: str = Field(default="US", pattern=r"^[A-Z]{2}$")
+    availability_cache_hours: int = Field(default=24, ge=1, le=720, strict=True)
+    completion_threshold: int = Field(default=95, ge=50, le=100, strict=True)
+    retention_kind: RetentionKind = "keep"
+    retention_grace_seconds: int = Field(default=86400, ge=0, le=365*86400, strict=True)
+    retention_days: int = Field(default=30, ge=1, le=3650, strict=True)
+    storage_selection: str = Field(default="family_cinema", pattern=SELECTION_PATTERN)
+    storage_warning_pct: int = Field(default=20, ge=0, le=100, strict=True)
+    storage_reserve_pct: int = Field(default=10, ge=0, le=100, strict=True)
+    storage_reserve_bytes: int = Field(default=2 * GIB, ge=0, le=2**63 - 1, strict=True)
+    library_cap_bytes: int | None = Field(default=None, ge=0, le=2**63 - 1, strict=True)
+
+
+class SettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    preferred_receiver: ReceiverSelection | None = None
+    theme: Theme | None = None
+    region: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
+    availability_cache_hours: int | None = Field(default=None, ge=1, le=720, strict=True)
+    completion_threshold: int | None = Field(default=None, ge=50, le=100, strict=True)
+    retention_kind: RetentionKind | None = None
+    retention_grace_seconds: int | None = Field(default=None, ge=0, le=365*86400, strict=True)
+    retention_days: int | None = Field(default=None, ge=1, le=3650, strict=True)
+    storage_selection: str | None = Field(default=None, pattern=SELECTION_PATTERN)
+    storage_warning_pct: int | None = Field(default=None, ge=0, le=100, strict=True)
+    storage_reserve_pct: int | None = Field(default=None, ge=0, le=100, strict=True)
+    storage_reserve_bytes: int | None = Field(default=None, ge=0, le=2**63 - 1, strict=True)
+    library_cap_bytes: int | None = Field(default=None, ge=0, le=2**63 - 1, strict=True)
+
+
+class ProviderKeyInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: SecretStr = Field(max_length=4096)
+
+
+class SettingRecord(Base):
+    __tablename__ = "app_settings"
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+
+
+class ProviderKey(Base):
+    __tablename__ = "provider_keys"
+    provider: Mapped[str] = mapped_column(String(64), primary_key=True)
+    key: Mapped[str] = mapped_column(Text)
+
+
+def load_public_settings(session: Session) -> PublicSettings:
+    record = session.get(SettingRecord, "public", populate_existing=True)
+    return PublicSettings.model_validate_json(record.value) if record else PublicSettings()
+
+
+def get_public_settings(session: Session, settings: Settings) -> dict:
+    public = load_public_settings(session)
+    return {
+        **public.model_dump(),
+        "media_root": str(settings.media_root.parent / public.storage_selection),
+        "provider_keys": {provider: session.get(ProviderKey, provider) is not None for provider in PROVIDERS},
+        "acquisition": {"flixtor": "unsupported", "third_party": "disabled"},
+    }
+
+
+def patch_public_settings(session: Session, patch: SettingsPatch) -> None:
+    with SETTINGS_LOCK:
+        public = load_public_settings(session)
+        changes = patch.model_dump(exclude_none=True)
+        if "preferred_receiver" in patch.model_fields_set:
+            changes["preferred_receiver"] = patch.preferred_receiver
+        if "library_cap_bytes" in patch.model_fields_set:
+            changes["library_cap_bytes"] = patch.library_cap_bytes
+        updated = PublicSettings.model_validate({**public.model_dump(), **changes})
+        session.merge(SettingRecord(name="public", value=updated.model_dump_json()))
+        session.commit()
+
+
+def store_provider_key(session: Session, provider: str, key: SecretStr) -> bool:
+    value = key.get_secret_value().strip()
+    if value:
+        session.merge(ProviderKey(provider=provider, key=value))
+    elif record := session.get(ProviderKey, provider):
+        session.delete(record)
+    session.commit()
+    return bool(value)
+
+
+def get_provider_key(session: Session, provider: str) -> SecretStr | None:
+    """For backend provider adapters only."""
+    record = session.get(ProviderKey, provider)
+    return SecretStr(record.key) if record else None

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "family-cinema"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi==0.165.0",
+  "uvicorn==0.55.0",
+  "pydantic==2.14.4",
+  "sqlalchemy==2.1.9",
+  "alembic==1.20.1",
+  "httpx==0.29.0",
+  "websockets==15.0.1",
+]
+
+[project.optional-dependencies]
+test = ["pytest==9.2.0", "pyyaml==6.0.4"]
+
+[tool.setuptools.packages.find]
+include = ["family_cinema*"]
+
+[tool.setuptools.package-data]
+"family_cinema.providers" = ["demo.mp4"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

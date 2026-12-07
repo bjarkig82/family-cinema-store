@@ -1,0 +1,462 @@
+"""Narrow backend-only Home Assistant Supervisor Core adapter."""
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import re
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
+
+import httpx
+from pydantic import SecretStr
+from websockets.asyncio.client import connect
+
+from .models import Receiver
+
+REST = 'http://supervisor/core/api/'
+WS = 'ws://supervisor/core/websocket'
+CORE_MEDIA_ORIGIN = 'http://homeassistant:8123'
+MAX_PROOF_BYTES = 128*1024**3
+PROOF_TIMEOUT = 120
+PROOF_CHUNK = 1024**2
+ENTITY = re.compile(r'^media_player\.[a-z0-9_]+$')
+# Only generated, completed library filenames and supported local selections.
+MEDIA = re.compile(r'^media-source://media_source/local/(?:[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}/)?family_cinema/[0-9a-f]{32}\.(mp4|webm)$')
+MIMES = {'mp4': 'video/mp4', 'webm': 'video/webm'}
+FEATURES = {'play_media': 512, 'pause': 1, 'seek': 2, 'stop': 4096, 'play': 16384}
+OFFLINE = {'unavailable', 'unknown', 'standby'}
+ACTIVE_STATES = {'playing', 'paused', 'buffering'}
+
+
+class HAError(RuntimeError):
+    """Safe message only; never include response body, credentials or URLs."""
+
+
+class HACommandUncertain(HAError):
+    """A service call was attempted but its outcome isn't proven."""
+
+
+def number(value):
+    try:
+        if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+            return float(value)
+    except OverflowError:
+        pass
+    return None
+
+
+def timestamp(value):
+    try:
+        stamp = datetime.fromisoformat(value)
+        return stamp.astimezone(UTC) if stamp.tzinfo is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def origin(value):
+    try:
+        url = urlsplit(value)
+        if url.scheme in ('http', 'https') and url.hostname and not url.username and not url.password:
+            return f'{url.scheme}://{url.netloc}'
+    except (ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def local_path(media_id):
+    match = MEDIA.fullmatch(media_id) if isinstance(media_id, str) else None
+    if not match:
+        raise HAError('Unsupported managed media source')
+    return '/media/' + media_id.split('media_source/', 1)[1], MIMES[match.group(1)]
+
+
+@dataclass(frozen=True)
+class PlayerState:
+    entity_id: str | None
+    registry_id: str | None = None
+    state: str = 'unknown'
+    name: str = ''
+    supported_features: int = 0
+    media_id: str | None = field(default=None,repr=False)  # private; may contain signed URL
+    position: float | None = None
+    duration: float | None = None
+    updated_at: datetime | None = None
+    previous_state: str | None = None
+    previous_media_id: str | None = field(default=None,repr=False)
+    position_updated_at: datetime | None = None  # HA media_position_updated_at, not last_updated
+    media_id_clear: bool = False
+
+    @classmethod
+    def from_ha(cls, raw, registry_id):
+        if not isinstance(raw, dict) or not isinstance(raw.get('entity_id'), str):
+            raise HAError('Invalid Home Assistant media player state')
+        attrs = raw.get('attributes')
+        attrs = attrs if isinstance(attrs, dict) else {}
+        bits = attrs.get('supported_features')
+        features = bits if type(bits) is int and bits >= 0 else 0
+        entity = raw['entity_id']
+        return cls(entity, registry_id, raw.get('state') if isinstance(raw.get('state'), str) else 'unknown',
+                   attrs.get('friendly_name') if isinstance(attrs.get('friendly_name'), str) else entity,
+                   features, attrs.get('media_content_id') if isinstance(attrs.get('media_content_id'), str) else None,
+                   number(attrs.get('media_position')), number(attrs.get('media_duration')), timestamp(raw.get('last_updated')),
+                   position_updated_at=timestamp(attrs.get('media_position_updated_at')),
+                   media_id_clear=attrs.get('media_content_id') is None)
+
+    def receiver(self):
+        return Receiver(entity_id=self.entity_id, registry_id=self.registry_id, name=self.name, state=self.state,
+                        supported_features=self.supported_features)
+
+
+class SupervisorWebSocketConnect(connect):
+    """Pinned websockets 15.0.1 hook: never follow any HTTP redirect."""
+    def process_redirect(self, exc):
+        return exc
+
+
+@dataclass(frozen=True)
+class ContentProof:
+    size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class VerifiedMedia:
+    receiver_id: str
+    registry_id: str
+    media_id: str
+    media_type: str
+    content: ContentProof
+    origins: tuple[str,...]
+    issued_at: float
+
+
+@asynccontextmanager
+async def supervisor_websocket(url):
+    # Fixed Supervisor endpoint only. Ignore ambient proxy settings.
+    if url != WS:
+        raise HAError("Unsupported Home Assistant WebSocket endpoint")
+    logger = logging.getLogger("family_cinema.ha.websocket")
+    logger.setLevel(logging.WARNING)  # never debug-log authentication frames
+    async with SupervisorWebSocketConnect(url, proxy=None, logger=logger, open_timeout=10, close_timeout=2,
+                       ping_interval=20, ping_timeout=20, max_size=16*1024*1024) as socket:
+        yield socket
+
+
+class HAAdapter:
+    def __init__(self, token: SecretStr | str | None, *, transport=None,
+                 websocket_connect=supervisor_websocket, reconnect_delay=1):
+        self._token = token.get_secret_value() if isinstance(token, SecretStr) else token
+        self._transport = transport
+        self._connect = websocket_connect
+        self._reconnect_delay = reconnect_delay
+        self._verified_media: dict[str,VerifiedMedia] = {}
+
+    def _configured(self):
+        if not self._token:
+            raise HAError('Home Assistant connection not configured')
+
+    async def _rest(self, method, path, payload=None):
+        self._configured()
+        try:
+            async with httpx.AsyncClient(transport=self._transport, trust_env=False,
+                                         follow_redirects=False, timeout=10,
+                                         headers={'Authorization': f'Bearer {self._token}'}) as client:
+                response = await client.request(method, REST + path, json=payload)
+                response.raise_for_status()
+                return response.json()
+        except (httpx.HTTPError, ValueError):
+            if method == 'POST':
+                raise HACommandUncertain('Home Assistant command outcome unknown') from None
+            raise HAError('Home Assistant API unavailable') from None
+
+    @staticmethod
+    async def _receive(socket, timeout=15):
+        data = json.loads(await asyncio.wait_for(socket.recv(), timeout))
+        if not isinstance(data, dict):
+            raise HAError('Invalid Home Assistant message')
+        return data
+
+    @asynccontextmanager
+    async def _socket(self):
+        self._configured()
+        try:
+            async with self._connect(WS) as socket:
+                if (await self._receive(socket)).get('type') != 'auth_required':
+                    raise HAError('Home Assistant authentication unavailable')
+                await socket.send(json.dumps({'type':'auth', 'access_token':self._token}))
+                if (await self._receive(socket)).get('type') != 'auth_ok':
+                    raise HAError('Home Assistant authentication unavailable')
+                yield socket
+        except HAError:
+            raise
+        except Exception:
+            raise HAError('Home Assistant WebSocket unavailable') from None
+
+    @classmethod
+    async def _command(cls, socket, msg_id, command, **payload):
+        await socket.send(json.dumps({'id':msg_id, 'type':command, **payload}))
+        response = await cls._receive(socket)
+        if response.get('type') != 'result' or response.get('id') != msg_id or response.get('success') is not True:
+            raise HAError('Home Assistant request unavailable')
+        return response.get('result')
+
+    @classmethod
+    async def _registry(cls, socket):
+        result = await cls._command(socket, 1, 'config/entity_registry/list')
+        if not isinstance(result, list):
+            raise HAError('Home Assistant entity registry unavailable')
+        return {row['entity_id']:row['id'] for row in result if isinstance(row, dict)
+                and isinstance(row.get('entity_id'),str) and ENTITY.fullmatch(row['entity_id'])
+                and row.get('platform') == 'cast' and 'disabled_by' in row and row['disabled_by'] is None
+                and isinstance(row.get('id'),str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,128}',row['id'])}
+
+    async def _states(self):
+        async with self._socket() as socket:
+            registry = await self._registry(socket)
+        result = await self._rest('GET','states')
+        if not isinstance(result,list):
+            raise HAError('Home Assistant player states unavailable')
+        return [PlayerState.from_ha(raw,registry[raw['entity_id']]) for raw in result
+                if isinstance(raw,dict) and isinstance(raw.get('entity_id'),str) and raw['entity_id'] in registry
+                and isinstance(raw.get('attributes'),dict) and raw['attributes'].get('device_class') != 'speaker']
+
+    async def list_receivers(self) -> list[Receiver]:
+        return sorted((state.receiver() for state in await self._states() if state.supported_features & 512),
+                      key=lambda state:state.entity_id)
+
+    async def receiver_state(self, receiver_id, *, feature=512):
+        if not isinstance(receiver_id,str) or not ENTITY.fullmatch(receiver_id):
+            raise HAError('Unknown Cast receiver')
+        for state in await self._states():
+            if state.entity_id == receiver_id:
+                if state.state in OFFLINE or (feature and not state.supported_features & feature):
+                    raise HAError('Cast receiver unavailable or action unsupported')
+                return state
+        raise HAError('Unknown Cast receiver')
+
+    async def verified_idle(self, receiver_id, registry_id):
+        state = await self.receiver_state(receiver_id)
+        if (state.registry_id != registry_id or state.state != "idle" or not state.media_id_clear or
+                state.updated_at is None):
+            raise HAError("Original receiver has no verified idle state after playback")
+        # The state snapshot and registry are separate HA reads. Check both sides
+        # of the state read before using it to release a durable pin.
+        await self._confirm_registry(receiver_id, registry_id)
+        return state
+
+    async def _confirm_registry(self, receiver_id, registry_id):
+        async with self._socket() as socket:
+            if (await self._registry(socket)).get(receiver_id) != registry_id:
+                raise HAError("Original Cast receiver identity changed")
+
+    @staticmethod
+    def _require_content(content):
+        if (not isinstance(content,ContentProof) or type(content.size) is not int or
+                not 0 < content.size <= MAX_PROOF_BYTES or not isinstance(content.sha256,str) or
+                not re.fullmatch(r'[0-9a-f]{64}',content.sha256)):
+            raise HAError('Verified managed file content proof required')
+
+    async def _verify_core_content(self, signed, expected_path, media_type, content):
+        # Signed path comes only from authenticated Core WS, never input or a
+        # configured/returned host. Only our exact escaped path and a single
+        # short-lived authSig query are accepted. No app bearer credential.
+        if not isinstance(signed,str) or len(signed) > 8192:
+            raise HAError('Home Assistant did not provide a valid signed media path')
+        try:
+            value = urlsplit(signed)
+            params = parse_qsl(value.query,keep_blank_values=True,strict_parsing=True,max_num_fields=1)
+        except ValueError:
+            raise HAError('Home Assistant did not provide a valid signed media path') from None
+        if (value.scheme or value.netloc or value.fragment or value.path != quote(expected_path,safe='/') or
+                len(params) != 1 or params[0][0] != 'authSig' or
+                not re.fullmatch(r'[A-Za-z0-9._~-]{1,4096}',params[0][1])):
+            raise HAError('Home Assistant signed media identity mismatch')
+        # HTTPX INFO logs URLs including the short-lived signature. Suppress
+        # transport logging at INFO/DEBUG rather than revealing this credential.
+        for name in ('httpx','httpcore'):
+            logging.getLogger(name).setLevel(logging.WARNING)
+        size = 0
+        digest = hashlib.sha256()
+        try:
+            async with asyncio.timeout(PROOF_TIMEOUT):
+                async with httpx.AsyncClient(transport=self._transport,trust_env=False,
+                                             follow_redirects=False,timeout=10) as client:
+                    async with client.stream('GET',CORE_MEDIA_ORIGIN+value.path,
+                                             params={'authSig':params[0][1]},
+                                             headers={'Accept-Encoding':'identity'}) as response:
+                        length = response.headers.get('content-length')
+                        if (response.status_code != 200 or response.headers.get('content-type','').split(';',1)[0].strip() != media_type or
+                                response.headers.get('content-encoding','identity').lower() != 'identity' or
+                                'content-range' in response.headers or
+                                (length is not None and (not length.isdecimal() or int(length) != content.size))):
+                            raise HAError('Home Assistant cannot read the exact managed video')
+                        async for chunk in response.aiter_bytes(chunk_size=PROOF_CHUNK):
+                            size += len(chunk)
+                            if size > content.size:
+                                raise HAError('Home Assistant managed file content mismatch')
+                            digest.update(chunk)
+        except (httpx.HTTPError,TimeoutError,ValueError):
+            raise HAError('Home Assistant managed media read verification unavailable') from None
+        if size != content.size or digest.hexdigest() != content.sha256:
+            raise HAError('Home Assistant managed file content mismatch')
+
+    async def verify_media(self, receiver_id, media_id, media_type, *, content=None):
+        current_time = time.monotonic()
+        self._verified_media = {key:value for key,value in self._verified_media.items()
+                                if key != receiver_id and current_time-value.issued_at <= 30}
+        expected_path, expected_mime = local_path(media_id)
+        if media_type != expected_mime:
+            raise HAError('Unsupported managed video format')
+        self._require_content(content)
+        receiver = await self.receiver_state(receiver_id)
+        if receiver.state not in ('idle','off','on'):
+            raise HAError('Cast receiver is already in use')
+        config = await self._rest('GET','config')
+        if not isinstance(config,dict):
+            raise HAError('Home Assistant configuration unavailable')
+        origins = tuple(sorted({value for key in ('internal_url','external_url') if (value:=origin(config.get(key)))}))
+        if not origins:
+            raise HAError('Configure a receiver-reachable Home Assistant URL before casting')
+        # Receiver-specific browse filters audio-only Cast devices and proves
+        # Core sees the exact file; resolve alone may simply guess MIME from path.
+        async with self._socket() as socket:
+            result = await self._command(socket, 1, 'media_player/browse_media', entity_id=receiver_id,
+                                         media_content_id=media_id.rsplit('/',1)[0],media_content_type='directory')
+            children = result.get('children') if isinstance(result,dict) else None
+            if not isinstance(children,list) or not any(isinstance(child,dict) and
+                    child.get('media_content_id') == media_id and child.get('media_content_type') == media_type
+                    and child.get('can_play') is True for child in children):
+                raise HAError('Managed file not accessible to the Cast receiver')
+            resolved = await self._command(socket, 2, 'media_source/resolve_media', media_content_id=media_id)
+            if not isinstance(resolved,dict) or resolved.get('mime_type') != media_type:
+                raise HAError('Home Assistant media MIME mismatch')
+            url = urlsplit(resolved.get('url',''))
+            if ((url.scheme or url.netloc) and origin(resolved.get('url')) not in origins) or unquote(url.path) != expected_path or url.fragment:
+                raise HAError('Home Assistant media identity mismatch')
+            # Use the documented signed-path API for the exact already-resolved
+            # local file. Auth is checked when the GET begins; no long-lived token.
+            signed = await self._command(socket,3,'auth/sign_path',path=quote(expected_path,safe='/'),expires=30)
+        await self._verify_core_content(signed.get('path') if isinstance(signed,dict) else None,
+                                        expected_path,media_type,content)
+        grant = VerifiedMedia(receiver_id,receiver.registry_id,media_id,media_type,content,origins,time.monotonic())
+        self._verified_media[receiver_id] = grant
+        return grant
+
+    def validate_verification(self,receiver_id,media_id,media_type,content,verification,*,expected_registry):
+        if (verification is None or verification is not self._verified_media.get(receiver_id) or
+                verification.receiver_id != receiver_id or verification.registry_id != expected_registry or
+                verification.media_id != media_id or verification.media_type != media_type or
+                verification.content != content or time.monotonic()-verification.issued_at > 30):
+            raise HAError('Managed media verification must be renewed')
+
+    async def play_media(self, receiver_id, media_id, media_type, *, expected_registry=None, verification=None, content=None):
+        # Recheck receiver eligibility immediately before the narrow service call.
+        current = await self.receiver_state(receiver_id)
+        if expected_registry is not None and current.registry_id != expected_registry:
+            raise HAError('Cast receiver identity changed')
+        original_registry = current.registry_id
+        if current.state not in ('idle','off','on'):
+            raise HAError('Cast receiver is already in use')
+        _, mime = local_path(media_id)
+        if mime != media_type:
+            raise HAError('Unsupported managed video format')
+        self._require_content(content)
+        if verification is None:
+            verification = await self.verify_media(receiver_id,media_id,media_type,content=content)
+            # Direct calls may have spent minutes verifying full content. The
+            # original registry identity and idle eligibility must still hold.
+            current = await self.receiver_state(receiver_id)
+            if current.registry_id != original_registry:
+                raise HAError('Cast receiver identity changed')
+            if current.state not in ('idle','off','on'):
+                raise HAError('Cast receiver is already in use')
+        # Recheck the live registry after the state GET and before consuming the grant.
+        await self._confirm_registry(receiver_id, original_registry)
+        self.validate_verification(receiver_id,media_id,media_type,content,verification,
+                                   expected_registry=original_registry)
+        # Consume the exact receiver-specific grant before dispatch.
+        del self._verified_media[receiver_id]
+        await self._rest('POST','services/media_player/play_media',
+                         {'entity_id':receiver_id,'media_content_id':media_id,'media_content_type':media_type})
+
+    async def control(self, receiver_id, action, position=None, *, expected_registry=None,
+                      expected_media=None, expected_origins=()):
+        if action not in ('pause','play','stop','seek'):
+            raise HAError('Unsupported playback control')
+        current = await self.receiver_state(receiver_id, feature=FEATURES[action])
+        if expected_registry is not None and current.registry_id != expected_registry:
+            raise HAError('Cast receiver identity changed')
+        if expected_media is not None and not matches_media(current.media_id,expected_media,expected_origins):
+            raise HAError('Cast media identity unknown')
+        if current.state not in ACTIVE_STATES or (action == 'pause' and current.state != 'playing') or (
+                action == 'play' and current.state != 'paused'):
+            raise HAError('Playback control unavailable in current state')
+        payload = {'entity_id':receiver_id}
+        if action == 'seek':
+            position = number(position)
+            if position is None or current.duration is None or current.duration <= 0 or position > current.duration:
+                raise HAError('Seek position outside known media duration')
+            payload['seek_position'] = position
+        elif position is not None:
+            raise HAError('Position only supported for seek')
+        await self._rest('POST', 'services/media_player/media_'+action, payload)
+
+    async def events(self):
+        """Only Cast state changes, with a loss marker before bounded reconnect."""
+        self._configured()
+        delay = self._reconnect_delay
+        while True:
+            try:
+                async with self._socket() as socket:
+                    registry = await self._registry(socket)
+                    await self._command(socket,2,'subscribe_events',event_type='state_changed')
+                    while True:
+                        message = await self._receive(socket, timeout=None)
+                        if message.get('type') != 'event' or message.get('id') != 2:
+                            continue
+                        event = message.get('event')
+                        data = event.get('data') if isinstance(event,dict) and event.get('event_type')=='state_changed' else None
+                        entity = data.get('entity_id') if isinstance(data,dict) else None
+                        if not isinstance(entity,str) or not ENTITY.fullmatch(entity):
+                            continue
+                        # A registry rename/recreation must not inherit an older session.
+                        async with self._socket() as check:
+                            fresh = await self._registry(check)
+                        previous_registry = registry
+                        registry = fresh
+                        if entity not in registry:
+                            if entity in previous_registry:
+                                yield PlayerState(entity,previous_registry[entity])
+                            continue
+                        raw = data.get('new_state')
+                        if isinstance(raw,dict) and raw.get('entity_id') == entity:
+                            current = PlayerState.from_ha(raw,registry[entity])
+                            old = data.get('old_state')
+                            if isinstance(old,dict) and old.get('entity_id') == entity:
+                                previous = PlayerState.from_ha(old,registry[entity])
+                                current = replace(current,previous_state=previous.state,previous_media_id=previous.media_id)
+                            yield current
+                            delay = self._reconnect_delay
+                        else:
+                            yield PlayerState(entity,registry[entity])
+            except HAError:
+                yield PlayerState(None)
+                await asyncio.sleep(delay)
+                delay = min(30,max(self._reconnect_delay, delay*2))
+
+
+def matches_media(value, media_id, origins):
+    if value == media_id:
+        return True
+    if not isinstance(value,str):
+        return False
+    try:
+        url = urlsplit(value)
+        path, _ = local_path(media_id)
+        return bool(origin(value) in origins and unquote(url.path) == path and not url.fragment)
+    except (ValueError, HAError):
+        return False

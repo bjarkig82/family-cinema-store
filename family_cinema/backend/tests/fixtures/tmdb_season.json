@@ -1,0 +1,4 @@
+{
+  "_id":"fixture-season-id","id":50,"name":"Specials","season_number":0,"air_date":"2010-01-01","overview":"Bonus episode.","poster_path":null,
+  "episodes":[{"id":501,"name":"Pilot Special","episode_number":1,"season_number":0,"show_id":41,"air_date":"2010-01-01","overview":"A fictional special.","runtime":25,"still_path":"/special.jpg","vote_average":7.1,"vote_count":3,"production_code":"","guest_stars":[],"crew":[]}]
+}

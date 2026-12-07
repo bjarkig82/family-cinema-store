@@ -1,0 +1,53 @@
+# Changelog
+
+## 0.1.11
+
+- Administrators can connect, renew and disconnect the credential-free demo provider in Settings.
+- Title Details can check a movie or exact episode and queue the bundled two-second test clip for a matching title. Downloads shows transfer progress and the saved clip can be cast from the local library.
+- Flixtor remains disabled. Physical Chromecast playback and live Home Assistant admin access have yet to be verified for this experimental release.
+
+## 0.1.10
+
+- Show all supported API providers in Settings with credential status and separate add, replace, test and remove actions.
+- List Screenwise as a service that needs no key.
+
+## 0.1.9
+
+- Show regional TMDB content classifications with OMDb fallback.
+- Add Screenwise title guidance and Common Sense Media review links, with optional partner API age ratings.
+
+## 0.1.8
+
+- Link Metacritic scores in Discover and title details.
+
+## 0.1.7
+
+- Display available IMDb, Metacritic and Rotten Tomatoes scores as links to their sources.
+
+## 0.1.6
+
+- Refresh one title’s ratings on demand and display the last fetch time in its details.
+
+## 0.1.5
+
+- Reuse each title’s timestamped ratings for seven days before refreshing them on demand. Discover filters and title details share the same cached OMDb scores.
+
+## 0.1.4
+
+- Verify OMDb connections after saving and provide a Test connection button with safe, actionable diagnostics.
+- Show why ratings are unavailable instead of silently hiding provider errors.
+
+## 0.1.3
+
+- Use OMDb for IMDb and Rotten Tomatoes critic ratings with a 24-hour per-title cache.
+- Retain TMDB for discovery and remove the obsolete local IMDb dataset and refresh UI.
+- Simplify provider settings to TMDB and OMDb.
+
+
+## 0.1.0 — private development
+
+- Added a six-view, admin-only Ingress app with automatic, system, light and dark appearance.
+- Added typed movie and TV discovery, episode selection, separate rating sources, a persistent household watchlist and on-demand regional TMDB/JustWatch availability.
+- Added authorized manual imports, reserved-space checks, a managed library, durable job reconciliation, and confirmation of exact files before deletion. Remote acquisition has no production source.
+- Added conditional completed-file Cast, verified event-based progress, explicit resume, manual watched marks, protection and retention policies.
+- Validated the combined flow with offline integration and browser fixtures. Actual HA OS installation, media storage and physical playback await testing. Progressive playback and a Flixtor integration remain unavailable.

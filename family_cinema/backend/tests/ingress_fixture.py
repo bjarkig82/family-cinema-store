@@ -1,0 +1,138 @@
+"""Local-only nested Ingress simulation serving the real built app and API."""
+from contextlib import asynccontextmanager
+from itertools import count
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import httpx
+import uvicorn
+from fastapi import FastAPI
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from e2e_fixture import CatalogueFixture, EventReceiver, LocalFileReceiver
+from family_cinema.api.connections import can_manage
+from family_cinema.main import create_app
+from family_cinema.settings import Settings
+from test_catalogue import fixture
+from test_ratings import omdb_fixture
+
+def no_screenwise():
+    return httpx.MockTransport(lambda _: httpx.Response(503))
+
+
+def screenwise_fixture(request):
+    title = {"title": "Shared Name", "releaseYear": int(fixture("movie_detail")["release_date"][:4]), "type": "movie", "slug": "shared-name-movie"}
+    if request.url.path.endswith("/search"):
+        payload = {"results": [{"matchType": "external_id", "media": title}]}
+    else:
+        assert request.url.path.endswith("/shared-name-movie")
+        payload = {**title, "ageRange": {"low": 6, "high": 11}, "wise": {"overall": 85}}
+    return httpx.Response(200, json=payload, headers={"Cache-Control": "private, max-age=60"})
+
+
+def common_sense_fixture(request):
+    assert request.headers["x-api-key"] == "fixture-partner"
+    reviews = [{
+        "id": "8310c211-1196-43bc-9081-a8e9954443ca", "updated": 1765400000,
+        "url": "https://www.commonsensemedia.org/movie-reviews/shared-name", "title": "Shared Name",
+        "mediaType": "movie", "ageRating": 8,
+        "product": {"references": [{"type": "IMDb", "value": "tt0000041"}]},
+        "stats": {"ageRating": {"avg": {"adult": 9, "child": 7}}, "reviewCount": {"count": {"adult": 3, "child": 1}}},
+    }]
+    return httpx.Response(200, json={"data": reviews if request.url.params["mediaType"] == "movie" else [],
+                                    "pagination": {"nextPage": None}})
+
+
+with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
+    root = Path(temporary)
+    embedded = create_app(Settings(
+        data_dir=root / "data",
+        media_root=root / "media",
+        ingress_only=False,
+        static_dir=Path(__file__).resolve().parents[2] / "frontend" / "dist",
+    ), tmdb_transport=httpx.MockTransport(lambda _: httpx.Response(401)), screenwise_transport=no_screenwise())
+
+    catalogue = create_app(Settings(
+        data_dir=root / "catalogue-data",
+        media_root=root / "catalogue-media" / "family_cinema",
+        ingress_only=False,
+        static_dir=embedded.state.settings.static_dir,
+    ), tmdb_transport=CatalogueFixture().transport(), ha_adapter=EventReceiver().adapter(),
+       screenwise_transport=no_screenwise())
+
+    rating_attempts = count(1)
+
+    def changing_ratings(request):
+        attempt = next(rating_attempts)
+        if attempt == 2:
+            return httpx.Response(503)
+        data = omdb_fixture(request).json()
+        data.update(Title="Shared Name", Metascore="79")
+        if attempt == 1:
+            data["Ratings"] = []
+        else:
+            data["imdbRating"] = "8.5"
+        return httpx.Response(200, json=data)
+
+    rating_catalogue = CatalogueFixture()
+
+    def rating_titles(request):
+        response = rating_catalogue.respond(request)
+        if request.url.path == "/3/discover/movie":
+            data = response.json()
+            data.update(results=data["results"][:1], total_results=1, total_pages=1)
+            return httpx.Response(200, json=data)
+        return response
+
+    ratings = create_app(Settings(
+        data_dir=root / "ratings-data",
+        media_root=root / "ratings-media" / "family_cinema",
+        ingress_only=False,
+        static_dir=embedded.state.settings.static_dir,
+    ), tmdb_transport=httpx.MockTransport(rating_titles), omdb_transport=httpx.MockTransport(changing_ratings),
+       screenwise_transport=no_screenwise())
+
+    guidance = create_app(Settings(
+        data_dir=root / "guidance-data",
+        media_root=root / "guidance-media" / "family_cinema",
+        ingress_only=False,
+        static_dir=embedded.state.settings.static_dir,
+    ), tmdb_transport=CatalogueFixture().transport(), screenwise_transport=httpx.MockTransport(screenwise_fixture),
+       common_sense_transport=httpx.MockTransport(common_sense_fixture))
+
+    provider_root = root / "provider-media" / "family_cinema"
+    provider = create_app(Settings(
+        data_dir=root / "provider-data", media_root=provider_root,
+        ingress_only=False, static_dir=embedded.state.settings.static_dir,
+    ), tmdb_transport=CatalogueFixture().transport(), screenwise_transport=no_screenwise(),
+       ha_adapter=LocalFileReceiver(provider_root).adapter())
+    provider.dependency_overrides[can_manage] = lambda: True
+    provider_root.parent.mkdir()
+    mount = catalogue.state.settings.media_root.parent
+    mount.mkdir()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        async with (
+            embedded.router.lifespan_context(embedded),
+            catalogue.router.lifespan_context(catalogue),
+            ratings.router.lifespan_context(ratings),
+            guidance.router.lifespan_context(guidance),
+            provider.router.lifespan_context(provider),
+        ):
+            # Only these dedicated temporary directories are fixture mounts.
+            with (patch("family_cinema.storage.is_media_mount", lambda path, fd=None: path in (mount, provider_root.parent)),
+                  patch("family_cinema.storage.disk_usage",
+                        lambda fd: SimpleNamespace(total=100*1024**3, free=50*1024**3))):
+                yield
+
+    app = FastAPI(lifespan=lifespan)
+    app.mount("/api/hassio_ingress/fake-session", embedded)
+    app.mount("/api/hassio_ingress/catalogue-fixture", catalogue)
+    app.mount("/api/hassio_ingress/ratings-fixture", ratings)
+    app.mount("/api/hassio_ingress/guidance-fixture", guidance)
+    app.mount("/api/hassio_ingress/provider-fixture", provider)
+    uvicorn.run(app, host="127.0.0.1", port=8177, proxy_headers=False)

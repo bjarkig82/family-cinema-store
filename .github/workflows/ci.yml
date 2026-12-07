@@ -1,0 +1,48 @@
+name: Family Cinema CI
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: family_cinema/frontend/package-lock.json
+      - name: Backend tests and app YAML checks
+        working-directory: family_cinema/backend
+        run: |
+          python -m pip install -r requirements-test.lock
+          python -m pytest -q
+      - name: Verify fresh migration and schema
+        working-directory: family_cinema/backend
+        run: |
+          export PYTHONPATH="$PWD"
+          config="$PWD/alembic.ini"
+          cd "$(mktemp -d)"
+          python -m alembic -c "$config" upgrade head
+          python -m alembic -c "$config" current
+          python -m alembic -c "$config" check
+      - name: Frontend dependencies, tests and build
+        working-directory: family_cinema/frontend
+        run: |
+          npm ci
+          npm run test -- --run
+          npm run build
+      - name: Chromium browser tests
+        working-directory: family_cinema/frontend
+        run: |
+          npx playwright install --with-deps chromium
+          npm run e2e
+      - name: Build amd64 image
+        run: docker build --platform linux/amd64 --build-arg BUILD_FROM=ghcr.io/home-assistant/base:latest -t family-cinema:dev family_cinema

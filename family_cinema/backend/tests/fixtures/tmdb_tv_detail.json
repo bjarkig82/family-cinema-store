@@ -1,0 +1,6 @@
+{
+  "id": 41, "name": "Shared Name", "original_name": "Shared Name", "original_language": "en", "overview": "A series, not the film.", "first_air_date": "2011-02-01", "genres": [{"id":18,"name":"Drama"}], "adult": false, "origin_country": ["US"], "poster_path": "/series41.jpg", "backdrop_path": null, "popularity": 19.1, "vote_average": 0.0, "vote_count": 0, "episode_run_time": [36], "tagline": "", "number_of_seasons":1, "number_of_episodes":3,
+  "seasons":[{"id":50,"name":"Specials","season_number":0,"episode_count":1,"air_date":"2010-01-01","poster_path":null},{"id":51,"name":"Season 1","season_number":1,"episode_count":3,"air_date":"2011-02-01","poster_path":"/season51.jpg"}],
+  "external_ids":{"imdb_id":null,"tvdb_id":141,"wikidata_id":null,"facebook_id":null,"instagram_id":null,"twitter_id":null},
+  "credits":{"cast":[],"crew":[]}
+}
