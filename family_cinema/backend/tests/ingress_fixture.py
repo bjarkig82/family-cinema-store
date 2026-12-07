@@ -18,10 +18,24 @@ from family_cinema.api.connections import can_manage
 from family_cinema.main import create_app
 from family_cinema.settings import Settings
 from test_catalogue import fixture
+from test_ha import state
 from test_ratings import omdb_fixture
 
 def no_screenwise():
     return httpx.MockTransport(lambda _: httpx.Response(503))
+
+
+class StreamingCatalogue(CatalogueFixture):
+    def respond(self, request):
+        if request.url.path != "/3/movie/41/watch/providers":
+            return super().respond(request)
+        assert request.url.host == "api.themoviedb.org"
+        assert request.headers["authorization"] == f"Bearer {self.expected_key}"
+        return httpx.Response(200, json={"id": 41, "results": {"IS": {
+            "link": "https://www.themoviedb.org/movie/41/watch?locale=IS",
+            "flatrate": [{"provider_id": 8, "provider_name": "Netflix"},
+                         {"provider_id": 337, "provider_name": "Disney Plus"}],
+        }}})
 
 
 def synthetic_imdb(request):
@@ -130,6 +144,19 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     mount = catalogue.state.settings.media_root.parent
     mount.mkdir()
 
+    receivers = EventReceiver()
+    tv = "media_player.fixture_android_tv"
+    receivers.rows.append({"entity_id": tv, "platform": "androidtv_remote",
+                           "id": "fixture-android", "disabled_by": None})
+    receivers.states.append(state(tv, "on", friendly_name="Fixture Android TV",
+                                  device_class="tv", supported_features=512))
+    streaming = create_app(Settings(
+        data_dir=root / "streaming-data", media_root=root / "streaming-media",
+        ingress_only=False, static_dir=embedded.state.settings.static_dir,
+    ), tmdb_transport=StreamingCatalogue().transport(), ha_adapter=receivers.adapter(),
+       screenwise_transport=no_screenwise())
+    streaming.dependency_overrides[can_manage] = lambda: True
+
     def transfer_fixture(name):
         titles = CatalogueFixture()
         titles.expected_key = name + "-fixture-key"
@@ -153,6 +180,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
             imdb.router.lifespan_context(imdb),
             guidance.router.lifespan_context(guidance),
             provider.router.lifespan_context(provider),
+            streaming.router.lifespan_context(streaming),
             source.router.lifespan_context(source),
             destination.router.lifespan_context(destination),
         ):
@@ -163,12 +191,22 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
                 yield
 
     app = FastAPI(lifespan=lifespan)
+
+    @app.get("/test/streaming/receiver-calls")
+    def streaming_receiver_calls():
+        return {
+            "registry_reads": sum(command["type"] == "config/entity_registry/list" for command in receivers.commands),
+            "service_calls": [{"path": path, "body": body} for method, path, body in receivers.calls
+                              if method == "POST" and path.startswith("/core/api/services/")],
+        }
+
     app.mount("/api/hassio_ingress/fake-session", embedded)
     app.mount("/api/hassio_ingress/catalogue-fixture", catalogue)
     app.mount("/api/hassio_ingress/ratings-fixture", ratings)
     app.mount("/api/hassio_ingress/imdb-fixture", imdb)
     app.mount("/api/hassio_ingress/guidance-fixture", guidance)
     app.mount("/api/hassio_ingress/provider-fixture", provider)
+    app.mount("/api/hassio_ingress/streaming-fixture", streaming)
     app.mount("/api/hassio_ingress/transfer-source", source)
     app.mount("/api/hassio_ingress/transfer-destination", destination)
     uvicorn.run(app, host="127.0.0.1", port=8177, proxy_headers=False)

@@ -9,6 +9,7 @@ def test_settings_redact_secrets(client):
     assert "fixture-supervisor-secret" not in response.text
     assert "supervisor_token" not in response.json()
     assert response.json()["theme"] == "auto"
+    assert response.json()["region"] == "IS"
     assert response.json()["provider_keys"]["tmdb"] is False
 
 
@@ -23,6 +24,13 @@ def test_patch_validation(client):
     assert client.patch("/api/settings", json={"theme": "dark"}).json()["theme"] == "dark"
     assert client.patch("/api/settings", json={"theme": "bad"}).status_code == 422
     assert client.patch("/api/settings", json={"availability_cache_hours": 0}).status_code == 422
+
+
+def test_saved_region_takes_precedence_after_restart(settings):
+    with TestClient(create_app(settings)) as client:
+        client.patch("/api/settings", json={"region": "US"}).raise_for_status()
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/api/settings").json()["region"] == "US"
 
 
 def test_key_is_write_only_and_persistent(client, settings):

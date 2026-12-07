@@ -32,8 +32,8 @@ class Feed:
         self.data = {
             "id": 11,
             "results": {
-                "US": {
-                    "link": "https://www.themoviedb.org/movie/11/watch?locale=US",
+                "IS": {
+                    "link": "https://www.themoviedb.org/movie/11/watch?locale=IS",
                     "flatrate": [
                         {"provider_id": 20, "provider_name": "Example TV", "logo_path": "/example.jpg", "display_priority": 1},
                         {"provider_id": 20, "provider_name": "Example TV", "logo_path": "/example.jpg", "display_priority": 1},
@@ -107,7 +107,7 @@ def test_manual_refresh_bypasses_fresh_cache_and_unknown_quality_is_null(availab
     assert first["offers"][0]["name"] == "Example TV"
     assert first["scope"] == "title"
     assert "JustWatch" in first["attribution"]["notice"]
-    assert first["link"] == "https://www.themoviedb.org/movie/11/watch?locale=US"
+    assert first["link"] == "https://www.themoviedb.org/movie/11/watch?locale=IS"
     assert first["checked_at"] == "2026-01-01T00:00:00Z"
     assert first["expires_at"] == "2026-01-02T00:00:00Z"
     assert tmdb(read(client)) == first
@@ -152,7 +152,7 @@ def test_failed_refresh_retains_previous_success_and_sanitizes_errors(availabili
 
 def test_episode_scope_and_market_cache_never_infer_exact_availability(availability):
     client, _, feed = availability
-    feed.data["results"]["US"]["link"] = "https://www.themoviedb.org/tv/11/season/2/watch?locale=US"
+    feed.data["results"]["IS"]["link"] = "https://www.themoviedb.org/tv/11/season/2/watch?locale=IS"
     record = tmdb(refresh(client, EPISODE))
     assert feed.paths == ["/3/tv/11/season/2/watch/providers"]
     assert record["scope"] == "season"
@@ -169,7 +169,7 @@ def test_missing_country_data_not_unavailable_and_unsafe_link_discarded(availabi
     client, _, feed = availability
     record = tmdb(refresh(client, {**MOVIE, "region": "FR"}))
     assert record["status"] == "unknown" and record["link"] is None
-    feed.data["results"]["US"]["link"] = "https://www.themoviedb.org.evil.example/movie/11/watch"
+    feed.data["results"]["IS"]["link"] = "https://www.themoviedb.org.evil.example/movie/11/watch"
     assert tmdb(refresh(client))["link"] is None
 
 
@@ -240,12 +240,12 @@ def test_invalid_references_are_rejected(client, ref):
 
 def test_series_scope_and_malformed_or_missing_data_remain_truthful(availability):
     client, _, feed = availability
-    feed.data["results"]["US"]["link"] = "https://www.themoviedb.org/tv/11/watch?locale=US"
+    feed.data["results"]["IS"]["link"] = "https://www.themoviedb.org/tv/11/watch?locale=IS"
     series = {"kind": "tv", "id": 11}
     valid = tmdb(refresh(client, series))
     assert feed.paths == ["/3/tv/11/watch/providers"]
     assert valid["scope"] == "series" and valid["status"] == "available"
-    feed.data["results"]["US"] = {"link": "https://www.themoviedb.org/tv/11/watch?locale=US"}
+    feed.data["results"]["IS"] = {"link": "https://www.themoviedb.org/tv/11/watch?locale=IS"}
     assert tmdb(refresh(client, series))["status"] == "unknown"
     feed.data = {"id": 999, "results": {}}
     invalid = tmdb(refresh(client, series))

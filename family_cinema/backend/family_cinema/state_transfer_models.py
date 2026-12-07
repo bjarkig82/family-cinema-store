@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .media_transfer import MediaManifest
 from .models import EpisodeRef, TitleRef
-from .settings import ReceiverSelection, RetentionKind, Theme
+from .settings import ReceiverSelection, RetentionKind, StreamingPreferences, Theme
 from .storage import SELECTION_PATTERN
 
 
@@ -16,6 +16,7 @@ class TransferModel(BaseModel):
 
 
 class Preferences(TransferModel):
+    streaming: StreamingPreferences = Field(default_factory=StreamingPreferences)
     preferred_receiver: ReceiverSelection | None
     theme: Theme
     region: str = Field(pattern=r"^[A-Z]{2}$")

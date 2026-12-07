@@ -152,7 +152,8 @@ class AvailabilityService:
         self.coordinator = coordinator or AvailabilityCoordinator()
         self.clock = clock
 
-    def _cached(self, provider: str, ref: Ref, region: str) -> AvailabilityRecord | None:
+    def cached_record(self, provider: str, ref: Ref, region: str) -> AvailabilityRecord | None:
+        """Read this provider's local observation and recompute expiry under current settings."""
         with self.session_factory() as session:
             cached = session.get(AvailabilityCacheRecord, (provider, ref_key(ref), region))
             if cached is None:
@@ -193,7 +194,7 @@ class AvailabilityService:
         # while this request waited for another refresh or disconnect.
         if not adapter.configured:
             return self._unconfigured(adapter, ref, region)
-        cached = self._cached(adapter.provider, ref, region)
+        cached = self.cached_record(adapter.provider, ref, region)
         now = self.clock()
         try:
             retry_at = self._retry_at(adapter.provider)
@@ -245,7 +246,7 @@ class AvailabilityService:
                 key = (provider, ref_key(ref), region)
                 record = self.coordinator.run(key, lambda: self._refresh(adapter, ref, region))
             else:
-                record = self._cached(provider, ref, region) or AvailabilityRecord(
+                record = self.cached_record(provider, ref, region) or AvailabilityRecord(
                     provider=provider, ref=ref, region=region, status="not_checked",
                 )
             records.append(record)

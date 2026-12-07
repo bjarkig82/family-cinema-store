@@ -39,7 +39,9 @@ test("tablet household searches, checks availability and reopens its saved movie
   await expect(page.getByRole("heading", { name: "Shared Name", level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "Add to Watchlist" }).click();
   await page.getByRole("button", { name: "Check availability" }).click();
-  await expect(page.getByText(/Fixture Cinema/)).toBeVisible();
+  const services = page.getByRole("combobox", {name: "Streaming service"});
+  await expect(services).toBeVisible();
+  await expect(services.locator("option").filter({hasText: "Fixture Cinema"})).toHaveCount(1);
 
   await page.getByRole("navigation").getByRole("link", { name: "Watchlist" }).click();
   const availability = page.getByText(/Cached availability · Available/i);

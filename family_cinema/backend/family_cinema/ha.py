@@ -6,6 +6,7 @@ import logging
 import math
 import re
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -15,8 +16,10 @@ import httpx
 from pydantic import SecretStr
 from websockets.asyncio.client import connect
 
+from .ha_streaming import ENTITY, StreamingReceiver, registered_players, registered_video_states
 from .models import Receiver
 from .storage import SELECTION_PATH
+from .streaming import LaunchTarget, valid_target
 
 REST = 'http://supervisor/core/api/'
 WS = 'ws://supervisor/core/websocket'
@@ -24,7 +27,6 @@ CORE_MEDIA_ORIGIN = 'http://homeassistant:8123'
 MAX_PROOF_BYTES = 128*1024**3
 PROOF_TIMEOUT = 120
 PROOF_CHUNK = 1024**2
-ENTITY = re.compile(r'^media_player\.[a-z0-9_]+$')
 # Only generated, completed library filenames and supported local selections.
 MEDIA = re.compile(r'^media-source://media_source/local/' + SELECTION_PATH + r'/[0-9a-f]{32}\.(mp4|webm)$')
 MIMES = {'mp4': 'video/mp4', 'webm': 'video/webm'}
@@ -206,24 +208,54 @@ class HAAdapter:
         return response.get('result')
 
     @classmethod
-    async def _registry(cls, socket):
+    async def _registry_entries(cls, socket, platforms):
         result = await cls._command(socket, 1, 'config/entity_registry/list')
         if not isinstance(result, list):
             raise HAError('Home Assistant entity registry unavailable')
-        return {row['entity_id']:row['id'] for row in result if isinstance(row, dict)
-                and isinstance(row.get('entity_id'),str) and ENTITY.fullmatch(row['entity_id'])
-                and row.get('platform') == 'cast' and 'disabled_by' in row and row['disabled_by'] is None
-                and isinstance(row.get('id'),str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,128}',row['id'])}
+        return registered_players(result, platforms)
 
-    async def _states(self):
+    @classmethod
+    async def _registry(cls, socket):
+        entries = await cls._registry_entries(socket, ('cast',))
+        return {entity: entry[0] for entity, entry in entries.items()}
+
+    async def _registered_states(self, platforms):
         async with self._socket() as socket:
-            registry = await self._registry(socket)
+            entries = await self._registry_entries(socket, platforms)
         result = await self._rest('GET','states')
         if not isinstance(result,list):
             raise HAError('Home Assistant player states unavailable')
-        return [PlayerState.from_ha(raw,registry[raw['entity_id']]) for raw in result
-                if isinstance(raw,dict) and isinstance(raw.get('entity_id'),str) and raw['entity_id'] in registry
-                and isinstance(raw.get('attributes'),dict) and raw['attributes'].get('device_class') != 'speaker']
+        return [(PlayerState.from_ha(raw, identity), platform)
+                for raw, identity, platform in registered_video_states(result, entries)]
+
+    async def _states(self):
+        return [state for state, _ in await self._registered_states(('cast',))]
+
+    async def list_streaming_receivers(self) -> list[StreamingReceiver]:
+        players = await self._registered_states(('cast', 'androidtv_remote'))
+        receivers = [StreamingReceiver(**state.receiver().model_dump(), platform=platform,
+                     can_launch=platform == 'androidtv_remote' and state.state == 'on'
+                     and bool(state.supported_features & FEATURES['play_media'])) for state, platform in players]
+        return sorted(receivers, key=lambda receiver: receiver.entity_id)
+
+    async def launch_streaming(self, receiver_id: str, registry_id: str, target: LaunchTarget, *,
+                               before_send: Callable[[], None] | None = None) -> None:
+        if not valid_target(target):
+            raise HAError('Unsupported streaming app target')
+        receivers = await self.list_streaming_receivers()
+        if not any(r.entity_id == receiver_id and r.registry_id == registry_id and r.can_launch for r in receivers):
+            raise HAError('Reselect a powered-on Android TV Remote receiver that supports app launches')
+        # Recheck identity after the state read, immediately before dispatch by entity ID.
+        async with self._socket() as socket:
+            entries = await self._registry_entries(socket, ('androidtv_remote',))
+            if entries.get(receiver_id) != (registry_id, 'androidtv_remote'):
+                raise HAError('Streaming receiver identity changed')
+        if before_send is not None:
+            before_send()
+        result = await self._rest('POST', 'services/media_player/play_media', {
+            'entity_id': receiver_id, 'media_content_type': target.media_type, 'media_content_id': target.media_id})
+        if not isinstance(result, list):
+            raise HACommandUncertain('Home Assistant command outcome unknown')
 
     async def list_receivers(self) -> list[Receiver]:
         return sorted((state.receiver() for state in await self._states() if state.supported_features & 512),

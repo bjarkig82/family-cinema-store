@@ -1,7 +1,7 @@
 """Public settings are deliberately separate from write-only credentials."""
 from pathlib import Path
 from threading import RLock
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import String, Text, select
@@ -32,6 +32,34 @@ class ReceiverSelection(BaseModel):
     registry_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
 
 
+class ServiceSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled_services: list[Annotated[str, Field(max_length=40)]] = Field(max_length=64)
+
+    @field_validator("enabled_services")
+    @classmethod
+    def known_services(cls, value):
+        from .streaming import supported_services
+        if len(value) != len(set(value)) or not set(value) <= {item.id for item in supported_services()}:
+            raise ValueError("Choose supported streaming services")
+        return value
+
+
+class StreamingPreferences(ServiceSelection):
+    enabled_services: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=64)
+    netflix_titles: dict[
+        Annotated[str, Field(pattern=r"^[A-Z]{2}:(movie|tv):[1-9][0-9]{0,9}$")],
+        Annotated[str, Field(pattern=r"^[1-9][0-9]{0,15}$")],
+    ] = Field(default_factory=dict, max_length=100)
+
+    @field_validator("netflix_titles")
+    @classmethod
+    def supported_title_ids(cls, value):
+        if any(int(key.rsplit(":", 1)[1]) > 2**31 - 1 for key in value):
+            raise ValueError("Invalid saved title identity")
+        return value
+
+
 class PublicSettings(BaseModel):
     @field_validator("preferred_receiver", mode="before")
     @classmethod
@@ -39,8 +67,9 @@ class PublicSettings(BaseModel):
         return None if isinstance(value, str) else value
 
     preferred_receiver: ReceiverSelection | None = None
+    streaming: StreamingPreferences = Field(default_factory=StreamingPreferences)
     theme: Theme = "auto"
-    region: str = Field(default="US", pattern=r"^[A-Z]{2}$")
+    region: str = Field(default="IS", pattern=r"^[A-Z]{2}$")
     availability_cache_hours: int = Field(default=24, ge=1, le=720, strict=True)
     completion_threshold: int = Field(default=95, ge=50, le=100, strict=True)
     retention_kind: RetentionKind = "keep"
@@ -96,7 +125,7 @@ def get_public_settings(session: Session, settings: Settings) -> dict:
     public = load_public_settings(session)
     configured = set(session.scalars(select(ProviderKey.provider).where(ProviderKey.provider.in_(PROVIDERS))))
     return {
-        **public.model_dump(),
+        **public.model_dump(exclude={"streaming"}),
         "media_root": str(settings.media_root.parent / public.storage_selection),
         "provider_keys": {provider: provider in configured for provider in PROVIDERS},
         "acquisition": {"flixtor": "unsupported", "third_party": "disabled"},
@@ -114,6 +143,13 @@ def patch_public_settings(session: Session, patch: SettingsPatch) -> None:
         updated = PublicSettings.model_validate({**public.model_dump(), **changes})
         session.merge(SettingRecord(name="public", value=updated.model_dump_json()))
         session.commit()
+
+
+def save_streaming_preferences(session: Session, public: PublicSettings, preferences: StreamingPreferences):
+    # Caller holds SETTINGS_LOCK and has just read the current household preferences.
+    public.streaming = preferences
+    session.merge(SettingRecord(name="public", value=public.model_dump_json()))
+    session.commit()
 
 
 def store_provider_key(session: Session, provider: str, key: SecretStr) -> bool:

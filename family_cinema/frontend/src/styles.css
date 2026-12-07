@@ -919,6 +919,12 @@ td button {
 .file-input input {
   width: 100%;
 }
+.streaming-choices select, .streaming-choices input {
+  max-width: 100%;
+}
+.streaming-choices form {
+  margin-block: 1rem;
+}
 .settings-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));

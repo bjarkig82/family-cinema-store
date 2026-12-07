@@ -17,6 +17,7 @@ from .api.connections import router as connections_router
 from .api.provider_checks import router as provider_checks_router
 from .api.imdb_cache import router as imdb_cache_router
 from .api.state_transfer import router as state_transfer_router
+from .api.streaming import router as streaming_router
 from .availability import AvailabilityCoordinator, utc_now
 from .api.catalogue import router as catalogue_router
 from .api.ratings import router as ratings_router
@@ -205,6 +206,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     app.include_router(connections_router)
     app.include_router(imdb_cache_router)
     app.include_router(state_transfer_router)
+    app.include_router(streaming_router)
     app.include_router(ratings_router)
     app.include_router(watchlist_router)
     app.include_router(library_router)

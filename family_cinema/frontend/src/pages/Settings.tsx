@@ -4,6 +4,7 @@ import { apiFetch, errorText, send } from "../api/client";
 import { useResource } from "../api/useResource";
 import ProviderConnections from "../components/ProviderConnections";
 import ProviderWebsite from "../components/ProviderWebsite";
+import StreamingServiceSettings from "../components/StreamingServiceSettings";
 import StateTransfer from "../components/StateTransfer";
 import ImdbRatingsCache from "../components/ImdbRatingsCache";
 import {
@@ -447,6 +448,7 @@ function Editor({
         <Credentials settings={settings} reload={reload}
           canTest={!providers.error && providers.data?.some(p => p.can_manage) === true} />
         <ProviderConnections providers={providers} />
+        <StreamingServiceSettings />
         {!providers.error && providers.data?.some(p => p.can_manage === true) && (
           <>
             <ImdbRatingsCache />
