@@ -23,6 +23,7 @@ REF = TypeAdapter(MediaRef)
 MAX_IMPORT_BYTES = 128 * 1024**3
 CHUNK_BYTES = 1024**2
 ACTIVE_RESERVATIONS: dict[str, tuple[str, int]] = {}
+RECOVERABLE_STATES = ("staging", "finalizing", "deleting", "discarding", "retaining")
 MEDIA_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".mpeg", ".mpg", ".ts"}
 
 
@@ -237,7 +238,7 @@ class LibraryService:
                     records = self.session.scalars(select(LibraryRecord).where(
                         LibraryRecord.root_id == root_id,
                         LibraryRecord.reference_json.is_(None),
-                        LibraryRecord.state.in_(("staging", "finalizing", "deleting", "discarding", "retaining")))).all()
+                        LibraryRecord.state.in_(RECOVERABLE_STATES))).all()
                     for record in records:
                         if record.id in ACTIVE_RESERVATIONS:
                             continue

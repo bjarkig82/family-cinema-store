@@ -1,4 +1,5 @@
 """Household service selection and explicit, server-resolved TV launches."""
+import asyncio
 import json
 from hashlib import sha256
 from typing import Annotated, Literal
@@ -219,7 +220,7 @@ async def launch(request: Request, body: Body):
             raise HTTPException(409, "The requested launch option is unavailable. Choose again.")
         return target
 
-    target = current_target()
+    target = await asyncio.to_thread(current_target)
 
     def revalidate():
         if current_target() != target:

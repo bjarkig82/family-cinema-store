@@ -5,6 +5,7 @@ import json
 import logging
 import re
 from time import monotonic
+from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
@@ -24,6 +25,7 @@ from .private_http import private_http
 
 PROVIDER = "common_sense_media"
 SYNC_SETTING = "common_sense_media_sync"
+WRITE_BATCH = 250
 REVIEWS = "https://api.commonsense.org/api/v3/reviews"
 MESSAGES = {
     "not_configured": "Save a Common Sense Media partner API key first.",
@@ -206,18 +208,37 @@ class CommonSenseSync:
         self.transport = transport
         self.changed = asyncio.Event()
         self.request_lock = asyncio.Lock()
+        self.state_lock = Lock()
         self.generation = 0
         self.next_request = 0.0
         self.blocked_until = 0.0
 
-    def store_key(self, session: Session, key: SecretStr) -> bool:
-        previous = get_provider_key(session, PROVIDER)
-        if (previous.get_secret_value() if previous else "") != key.get_secret_value().strip():
-            self.generation += 1
-            session.execute(delete(ReviewRecord))
-            session.execute(delete(SettingRecord).where(SettingRecord.name == SYNC_SETTING))
-            self.changed.set()
-        return store_provider_key(session, PROVIDER, key)
+    def _replace_key(self, key: SecretStr):
+        with self.state_lock, self.sessions() as session:
+            previous = get_provider_key(session, PROVIDER)
+            changed = (previous.get_secret_value() if previous else "") != key.get_secret_value().strip()
+            if changed:
+                session.execute(delete(ReviewRecord))
+                session.execute(delete(SettingRecord).where(SettingRecord.name == SYNC_SETTING))
+            configured = store_provider_key(session, PROVIDER, key)
+            if changed:
+                self.generation += 1
+            return configured, changed
+
+    async def set_key(self, key: SecretStr) -> bool:
+        task = asyncio.create_task(asyncio.to_thread(self._replace_key, key))
+        try:
+            await asyncio.shield(task)
+        finally:
+            # The database write may finish after the requester disconnects.
+            configured, changed = await task
+            if changed:
+                self.changed.set()
+        return configured
+
+    def _configuration(self):
+        with self.state_lock, self.sessions() as session:
+            return get_provider_key(session, PROVIDER), sync_state(session), self.generation
 
     async def _request(self, client: httpx.AsyncClient, params: dict) -> dict:
         async with self.request_lock:
@@ -258,8 +279,7 @@ class CommonSenseSync:
             raise SyncError("invalid_key") from None
 
     async def test_connection(self) -> dict:
-        with self.sessions() as session:
-            key = get_provider_key(session, PROVIDER)
+        key, _, _ = await asyncio.to_thread(self._configuration)
         status = "not_configured"
         if key:
             try:
@@ -298,9 +318,7 @@ class CommonSenseSync:
         return records
 
     async def run_once(self) -> int | None:
-        with self.sessions() as session:
-            key = get_provider_key(session, PROVIDER)
-            state = sync_state(session)
+        key, state, generation = await asyncio.to_thread(self._configuration)
         if not key:
             return None
         now = datetime.now(UTC)
@@ -308,32 +326,45 @@ class CommonSenseSync:
             remaining = (datetime.fromisoformat(next_sync) - now).total_seconds()
             if remaining > 0:
                 return int(remaining) + 1
-        generation = self.generation
         try:
             records = await self._pull(key, generation, state.get("cursor"))
+        except SyncError as error:
+            records, delay = None, error.retry_in
+            state["status"] = error.status
+        else:
+            delay = 86400
+        write = asyncio.create_task(asyncio.to_thread(self._finish, records, generation, state, delay))
+        try:
+            return await asyncio.shield(write)
+        except asyncio.CancelledError:
+            await write
+            raise
+
+    def _finish(self, records, generation, state, delay):
+        # Publish rows and cursor together. Changing credentials clears any old
+        # generation, even if its network request was already in flight.
+        with self.state_lock, self.sessions() as session:
             if generation != self.generation:
                 return 0
-            with self.sessions() as session:
-                for record in records:
-                    statement = insert(ReviewRecord).values(**record)
-                    session.execute(statement.on_conflict_do_update(
-                        index_elements=["id"], set_={field: statement.excluded[field] for field in record if field != "id"},
-                        where=statement.excluded.updated >= ReviewRecord.updated,
-                    ))
+            if records is not None:
+                if records:
+                    table = ReviewRecord.__table__
+                    statement = insert(table)
+                    upsert = statement.on_conflict_do_update(
+                        index_elements=[table.c.id],
+                        set_={c.name: statement.excluded[c.name] for c in table.columns if c.name != "id"},
+                        where=statement.excluded.updated >= table.c.updated,
+                    )
+                    connection = session.connection()
+                    for offset in range(0, len(records), WRITE_BATCH):
+                        connection.execute(upsert, records[offset:offset + WRITE_BATCH])
                 editor_age = func.json_extract(ReviewRecord.payload, "$.recommended_age").is_not(None)
                 cursor = max((row["updated"] for row in records), default=0)
-                cursor = max(cursor, state.get("cursor") or 0) or None
-                state.update(status="ready", last_synced_at=datetime.now(UTC).isoformat(), cursor=cursor,
+                state.update(status="ready", last_synced_at=datetime.now(UTC).isoformat(),
+                             cursor=max(cursor, state.get("cursor") or 0) or None,
                              has_editorial_ages=session.scalar(select(ReviewRecord.id).where(editor_age).limit(1)) is not None)
-                self._save_state(session, state, 86400)
-            return 86400
-        except SyncError as error:
-            if generation != self.generation:
-                return 0
-            with self.sessions() as session:
-                state["status"] = error.status
-                self._save_state(session, state, error.retry_in)
-            return error.retry_in
+            self._save_state(session, state, delay)
+            return delay
 
     @staticmethod
     def _save_state(session: Session, state: dict, delay: int) -> None:

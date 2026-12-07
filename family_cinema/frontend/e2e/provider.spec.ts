@@ -8,6 +8,7 @@ test("an administrator saves the demo clip, disconnects, and casts the local cop
 
   await page.goto(base);
   await page.getByRole("link", { name: "Shared Name (2001)" }).click();
+  await page.getByText("Viewing options & download sources", { exact: true }).click();
   await page.getByRole("button", { name: "Check availability" }).click();
   const source = page.getByRole("region", { name: "Demo provider" });
   await expect(source.getByText("Authorization required")).toBeVisible();
@@ -18,6 +19,7 @@ test("an administrator saves the demo clip, disconnects, and casts the local cop
   const nav = page.getByRole("navigation");
   await nav.getByRole("link", { name: "Discover" }).click();
   await page.getByRole("link", { name: "Shared Name (2001)" }).click();
+  await page.getByText("Viewing options & download sources", { exact: true }).click();
   await page.getByRole("button", { name: "Check availability" }).click();
   await source.getByRole("button", { name: "Save for later" }).click();
   await expect(page.getByRole("heading", { name: "Downloads", exact: true })).toBeVisible();

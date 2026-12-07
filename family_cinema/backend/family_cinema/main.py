@@ -3,7 +3,8 @@ import asyncio
 import os
 import logging
 import stat
-from contextlib import asynccontextmanager
+from time import monotonic
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 
 import httpx
@@ -145,7 +146,22 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
         # never a caller-supplied forwarding header.
         if settings.ingress_only and (not request.client or request.client.host != "172.30.32.2"):
             return JSONResponse({"detail": "Supervisor ingress required"}, status_code=403)
-        response = await call_next(request)
+        started = monotonic()
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+        finally:
+            elapsed = monotonic() - started
+            if elapsed >= 1.0:
+                route = request.scope.get("route")
+                template = getattr(route, "path", "")
+                if template.startswith("/api/"):
+                    method = request.method if request.method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"} else "OTHER"
+                    logging.getLogger(__name__).warning(
+                        "Slow API request method=%s route=%s status=%d elapsed_ms=%d",
+                        method, template, status, round(elapsed * 1000),
+                    )
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -169,6 +185,21 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
         with app.state.session_factory() as session:
             return public_settings(session)
 
+    def save_settings(patch: SettingsPatch):
+        independent = {"region", "theme", "availability_cache_hours", "preferred_receiver"}
+        guard = nullcontext() if patch.model_fields_set <= independent else STORAGE_LOCK
+        with app.state.session_factory() as session:
+            with guard:
+                if patch.storage_selection is not None:
+                    manager = storage_from_settings(session, settings, selection=patch.storage_selection)
+                    try:
+                        # bind validates the selected mount, namespace, and ownership itself.
+                        manager.bind(explicit=True)
+                    except StorageError:
+                        raise HTTPException(409, "Selected media mount unavailable") from None
+                patch_public_settings(session, patch)
+                return public_settings(session)
+
     @app.patch("/api/settings")
     async def update_settings(patch: SettingsPatch):
         if selection := patch.preferred_receiver:
@@ -178,27 +209,19 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                     raise HAError('Cast receiver identity changed; select again')
             except HAError as error:
                 raise HTTPException(409, str(error)) from None
+        return await asyncio.to_thread(save_settings, patch)
+
+    def save_key(provider: str, payload: ProviderKeyInput):
         with app.state.session_factory() as session:
-            with STORAGE_LOCK:
-                if patch.storage_selection is not None:
-                    manager = storage_from_settings(session, settings, selection=patch.storage_selection)
-                    try:
-                        if patch.storage_selection not in manager.available_roots():
-                            raise StorageError("Media mount unavailable")
-                        manager.bind(explicit=True)
-                    except StorageError:
-                        raise HTTPException(409, "Selected media mount unavailable") from None
-                patch_public_settings(session, patch)
-                return public_settings(session)
+            return store_provider_key(session, provider, payload.key)
 
     @app.put("/api/settings/provider-keys/{provider}")
     async def put_key(provider: str, payload: ProviderKeyInput):
         if provider not in PROVIDERS:
             raise HTTPException(status_code=404, detail="Unsupported provider")
-        with app.state.session_factory() as session:
-            configured = (app.state.common_sense.store_key(session, payload.key) if provider == COMMON_SENSE
-                          else store_provider_key(session, provider, payload.key))
-            return {"configured": configured}
+        configured = (await app.state.common_sense.set_key(payload.key) if provider == COMMON_SENSE
+                      else await asyncio.to_thread(save_key, provider, payload))
+        return {"configured": configured}
 
     app.include_router(provider_checks_router)
     app.include_router(catalogue_router)

@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import QueueSource from "./QueueSource";
 import StreamingChoices from "./StreamingChoices";
@@ -37,14 +37,21 @@ export default function AvailabilityPanel({
   media: MediaRef;
   children?: ReactNode;
 }) {
-  const disclosure = useRef<HTMLDetailsElement>(null);
+  const watchPanelId = useId();
+  const checkOnOpen = useRef(false);
+  const [watchOpen, setWatchOpen] = useState(false);
   const result = useResource<Availability[]>(availabilityPath(media));
   const [updated, setUpdated] = useState<Availability[]>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const records = useAvailabilityExpiry(updated ?? result.data);
+  const regional = records?.find(record => record.provider === "tmdb");
+  const fresh = !!regional?.expires_at && Date.parse(regional.expires_at) > Date.now()
+    && !regional.last_error && ["available", "unavailable", "unknown", "ambiguous"].includes(regional.status);
+  const canChoose = fresh && regional.scope_status === "available" && ["available", "unknown"].includes(regional.status);
+  const cooldown = !!regional?.retry_after && Date.parse(regional.retry_after) > Date.now();
   async function check() {
-    if (disclosure.current) disclosure.current.open = true;
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
@@ -61,16 +68,40 @@ export default function AvailabilityPanel({
       setBusy(false);
     }
   }
+  function toggleWatch() {
+    checkOnOpen.current = !watchOpen;
+    setWatchOpen(!watchOpen);
+  }
+  // An opening click can precede the cached response. Wait for that result
+  // and consume the click once, including when effects are replayed.
+  useEffect(() => {
+    if (!watchOpen || result.loading || !checkOnOpen.current) return;
+    checkOnOpen.current = false;
+    if (!fresh && !cooldown && !busy && regional?.status !== "not_configured") void check();
+  });
   return (
     <section className="availability">
       <div className="button-row">
-        <button className="primary" onClick={check} disabled={busy}>
-          {busy ? "Checking…" : "Check availability"}
+        <button className="primary" type="button" onClick={toggleWatch}
+          aria-expanded={watchOpen} aria-controls={watchPanelId}>
+          <Icon name="cast" /> Watch on TV
         </button>
         {children}
       </div>
-      <details ref={disclosure}>
+      {watchOpen && (
+        <section className="watch-tv-panel" id={watchPanelId} aria-label="Watch on TV">
+          {busy || result.loading ? <p role="status">Checking streaming availability…</p> : error ? <Notice message={error} retry={check} />
+            : canChoose ? <StreamingChoices key={regional.region + regional.checked_at} lookup={{...availabilityArgs(media), region: regional.region}} />
+            : regional?.status === "not_configured" ? <p>Set up TMDB in <Link to="/settings">Settings</Link> to find streaming services.</p>
+            : <><p>{regional?.status === "unavailable" ? "No streaming offers reported" : "No current streaming listing"}{regional?.region ? " in " + regional.region : ""} for this selection.</p>
+              {cooldown ? <p>Check again after {dateTime(regional.retry_after!)}.</p>
+                : <button type="button" onClick={check}>Refresh streaming availability</button>}</>}
+          {!busy && regional && <Credit source={regional.attribution} />}
+        </section>
+      )}
+      <details>
         <summary>Viewing options &amp; download sources</summary>
+        <button type="button" onClick={check} disabled={busy}>{busy ? "Checking…" : "Check availability"}</button>
         <p className="hint">
           Regional availability
           {"series" in media ? " for the selected episode" : ""}.
@@ -102,10 +133,7 @@ export default function AvailabilityPanel({
             )}
             {r.status === "auth_required" && <p>Manage the provider connection in <Link to="/settings">Settings</Link>.</p>}
             {r.status === "ambiguous" && <p>Multiple provider listings match this selection.</p>}
-            {r.provider === "tmdb" && !busy && !error && !r.last_error && r.scope_status === "available" && (r.status === "available" || r.status === "unknown") && (
-              <StreamingChoices key={r.region + r.checked_at} lookup={{...availabilityArgs(media), region: r.region}} />
-            )}
-            {(r.provider !== "tmdb" || r.status === "stale") && r.offers?.length > 0 && (
+            {r.offers?.length > 0 && (
               <p>
                 {r.offers.map((o) => o.name + " (" + o.type + ")").join(" · ")}
               </p>

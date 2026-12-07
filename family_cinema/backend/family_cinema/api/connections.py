@@ -3,7 +3,10 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
+from ..availability import AvailabilityError
+from ..providers.budget import ProviderBudget
 from ..providers.connection import ConnectedProvider, ConnectionStatus
 
 router = APIRouter(prefix="/api/settings/providers")
@@ -50,6 +53,15 @@ async def change_connection(request: Request, provider_id: str, action: Literal[
     async for chunk in request.stream():
         if chunk:
             raise HTTPException(422, "This provider action takes no parameters")
-    with request.app.state.availability_coordinator.provider_lock(provider_id):
-        provider.set_connected(action == "connect")
-        return public_connection(provider, admin)
+
+    budget = ProviderBudget()
+
+    def change():
+        with request.app.state.availability_coordinator.provider_lock(provider_id, budget):
+            provider.set_connected(action == "connect")
+            return public_connection(provider, admin)
+
+    try:
+        return await run_in_threadpool(change)
+    except AvailabilityError:
+        raise HTTPException(503, "Provider is busy. Try again shortly.") from None

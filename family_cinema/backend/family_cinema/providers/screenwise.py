@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..models import RatingCacheRecord, TitleDetail
 from ..ratings import normalized_title, ref_key
+from .budget import ProviderBudget, QUEUE_SECONDS
 
 API = "https://screenwiseapp.com/api/v1/media"
 SOURCE = "screenwise"
@@ -39,25 +40,26 @@ class ScreenwiseClient:
         self.calls: deque[float] = deque()
         self.blocked_until = 0.0
 
-    def _get(self, client: httpx.Client, suffix: str, params: dict | None = None) -> httpx.Response:
+    def _get(self, client: httpx.Client, budget: ProviderBudget, suffix: str, params: dict | None = None):
         now = monotonic()
         while self.calls and self.calls[0] <= now - 60:
             self.calls.popleft()
         if len(self.calls) >= 20 or now < self.blocked_until:
             raise ValueError("Screenwise request budget exhausted")
+        timeout = budget.timeout(5)
         self.calls.append(now)
-        response = client.get(f"{API}/{suffix}", params=params)
-        if response.status_code == 429:
-            reset = response.headers.get("x-ratelimit-reset", "")
-            retry = response.headers.get("retry-after", "")
-            delay = float(retry) if retry.isascii() and retry.isdecimal() else 60
-            if reset.isascii() and reset.isdecimal():
-                delay = max(delay if retry else 0, float(reset) - time())
-            self.blocked_until = now + max(delay, 1)
-        response.raise_for_status()
-        return response
+        with client.stream("GET", f"{API}/{suffix}", params=params, timeout=timeout) as response:
+            if response.status_code == 429:
+                reset = response.headers.get("x-ratelimit-reset", "")
+                retry = response.headers.get("retry-after", "")
+                delay = float(retry) if retry.isascii() and retry.isdecimal() else 60
+                if reset.isascii() and reset.isdecimal():
+                    delay = max(delay if retry else 0, float(reset) - time())
+                self.blocked_until = now + max(delay, 1)
+            response.raise_for_status()
+            return budget.read_json(response), cache_age(response)
 
-    def _lookup(self, detail: TitleDetail, now: datetime) -> Snapshot:
+    def _lookup(self, detail: TitleDetail, now: datetime, budget: ProviderBudget) -> Snapshot:
         if detail.year is None:
             return Snapshot(max_age=0)
         kind = "show" if detail.ref.kind == "tv" else "movie"
@@ -73,10 +75,9 @@ class ScreenwiseClient:
         if detail.external_ids.imdb_id:
             queries.append({"imdb_id": detail.external_ids.imdb_id, "type": kind})
         queries.append({"q": detail.title[:200], "year": detail.year, "type": kind})
-        with httpx.Client(transport=self.transport, timeout=5, follow_redirects=False, trust_env=False) as client:
+        with httpx.Client(transport=self.transport, follow_redirects=False, trust_env=False) as client:
             for query in queries:
-                result = self._get(client, "search", query)
-                payload = result.json()
+                payload, age = self._get(client, budget, "search", query)
                 entries = payload.get("results") if isinstance(payload, dict) else None
                 if not isinstance(entries, list):
                     raise ValueError("Invalid Screenwise search")
@@ -91,11 +92,9 @@ class ScreenwiseClient:
                 if not candidates:
                     continue
                 if len(candidates) != 1:
-                    return Snapshot(max_age=cache_age(result))
+                    return Snapshot(max_age=age)
                 slug = next(iter(candidates))
-                response = self._get(client, slug)
-                media = response.json()
-                age = cache_age(response)
+                media, age = self._get(client, budget, slug)
                 if not matches(media) or media["slug"] != slug:
                     return Snapshot(max_age=age)
                 ages = media.get("ageRange")
@@ -113,22 +112,33 @@ class ScreenwiseClient:
                     age_low=low, age_high=high, wise_score=score,
                     source_url=f"https://screenwiseapp.com/media/{slug}", fetched_at=now,
                 ))
-            return Snapshot(max_age=cache_age(result))
+            return Snapshot(max_age=age)
 
-    def guidance(self, session: Session, detail: TitleDetail) -> ScreenwiseGuidance | None:
+    def guidance(self, session: Session, detail: TitleDetail, budget: ProviderBudget) -> ScreenwiseGuidance | None:
         key = ref_key(detail.ref)
-        with self.lock:
-            now = datetime.now(UTC)
+
+        def cached_snapshot() -> Snapshot | None:
             cached = session.get(RatingCacheRecord, (SOURCE, key), populate_existing=True)
             if cached and cached.version == CACHE_VERSION:
                 try:
                     snapshot = Snapshot.model_validate_json(cached.payload)
-                    if cached.fetched_at.replace(tzinfo=UTC) + timedelta(seconds=snapshot.max_age) > now:
-                        return snapshot.guidance
+                    if cached.fetched_at.replace(tzinfo=UTC) + timedelta(seconds=snapshot.max_age) > datetime.now(UTC):
+                        return snapshot
                 except ValidationError:
                     pass
+            return None
+
+        if not self.lock.acquire(blocking=False):
+            if cached := cached_snapshot():
+                return cached.guidance
+            if not self.lock.acquire(timeout=min(QUEUE_SECONDS, budget.remaining())):
+                return None
+        try:
+            if cached := cached_snapshot():
+                return cached.guidance
+            now = datetime.now(UTC)
             try:
-                snapshot = self._lookup(detail, now)
+                snapshot = self._lookup(detail, now, budget)
             except (httpx.HTTPError, ValueError):
                 return None
             if snapshot.max_age:
@@ -144,6 +154,8 @@ class ScreenwiseClient:
                 ))
                 session.commit()
             return snapshot.guidance
+        finally:
+            self.lock.release()
 
 
 def cache_age(response: httpx.Response) -> int:

@@ -23,7 +23,16 @@ Choose your household's services in **Settings**. These preferences help you cho
 
 Household service choices and saved Netflix title IDs are included in app state transfers. To import a bundle containing these choices, use a destination with streaming-service settings. Existing 0.1.13 bundles can still be imported.
 
-In **Title Details**, choose **Check availability** to request regional listings, then select a provider. A subscription offer can carry an additional fee for your plan. Rental, purchase, free and ad-supported offers are shown separately. A season listing does not establish coverage of a specific episode. The regional watch page can help you find the provider's own link. [TMDB watch providers and JustWatch attribution](https://developer.themoviedb.org/reference/movie-watch-providers)
+In **Title Details**, choose **Watch on TV** to open the provider and playback-target selector. Regional availability is checked if missing or stale. Select a provider, choose a playback target and explicitly request the title or app launch. **Check availability** in the separate viewing options rechecks listings. A subscription offer can carry an additional fee for your plan. Rental, purchase, free and ad-supported offers are shown separately. A season listing does not establish coverage of a specific episode. The regional watch page can help you find the provider's own link. [TMDB watch providers and JustWatch attribution](https://developer.themoviedb.org/reference/movie-watch-providers)
+
+### Pair your TV in Home Assistant
+
+1. Turn on your Android TV or Google TV and connect it to your home network. Ensure Android TV Remote Service is available.
+2. In Home Assistant, open **Settings → Devices & services → Add integration**, select **Android TV Remote**, choose your device and follow the pairing instructions, including any code displayed on the TV.
+3. Open each streaming app on the TV and sign in using its normal account flow. Family Cinema does not need your streaming password.
+4. For a Cast receiver, add the **Google Cast** integration in Home Assistant. Discovery requires local network mDNS. Use the provider app's Cast control for supported streaming titles.
+
+[Android TV Remote setup](https://www.home-assistant.io/integrations/androidtv_remote/#configuration) · [Google Cast setup](https://www.home-assistant.io/integrations/cast/#configuration)
 
 On a TV paired through Home Assistant's **Android TV Remote** integration, select the TV and use the displayed launch button. A successful request means Home Assistant accepted the command. Check the TV for the app, title, account and playback. For Netflix, an official title URL supplied by the household lets Family Cinema request that title page. The numeric ID comes from Netflix and must match the intended title. [Home Assistant Android TV launch support](https://www.home-assistant.io/integrations/androidtv_remote/#launching-activities)
 

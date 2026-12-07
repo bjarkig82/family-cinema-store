@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from ..availability import AvailabilityError, ProviderResult, Ref, WatchOffer, utc_now
 from ..models import Attribution, EpisodeRef
+from .budget import ProviderBudget
 
 WATCH_ATTRIBUTION = Attribution(
     provider="tmdb",
@@ -82,16 +83,18 @@ class TMDBWatchProviderAdapter:
     provider = "tmdb"
 
     def __init__(self, token: SecretStr | None, *, transport: httpx.BaseTransport | None = None,
-                 clock=utc_now):
+                 clock=utc_now, budget: ProviderBudget | None = None):
         self._token = token
         self._transport = transport
         self.clock = clock
+        self._budget = budget
 
     @property
     def configured(self) -> bool:
         return self._token is not None
 
     def check(self, ref: Ref, region: str) -> ProviderResult:
+        budget = self._budget or ProviderBudget()
         if self._token is None:
             raise AvailabilityError("provider_unauthorized")
         title = ref.series if isinstance(ref, EpisodeRef) else ref
@@ -104,10 +107,8 @@ class TMDBWatchProviderAdapter:
             with httpx.Client(
                 base_url="https://api.themoviedb.org/3/",
                 headers={"Authorization": f"Bearer {self._token.get_secret_value()}", "Accept": "application/json"},
-                timeout=httpx.Timeout(10.0, connect=5.0), transport=self._transport,
-                follow_redirects=False, trust_env=False,
-            ) as client:
-                response = client.get(path + "/watch/providers")
+                transport=self._transport, follow_redirects=False, trust_env=False,
+            ) as client, client.stream("GET", path + "/watch/providers", timeout=budget.timeout()) as response:
                 if response.status_code == 429:
                     raise AvailabilityError("provider_rate_limited", retry_time(response.headers.get("Retry-After"), self.clock()))
                 if response.status_code in (401, 403):
@@ -115,10 +116,12 @@ class TMDBWatchProviderAdapter:
                 if response.status_code == 404:
                     raise AvailabilityError("provider_not_found")
                 response.raise_for_status()
-                raw = WireResults.model_validate(response.json())
+                raw = WireResults.model_validate(budget.read_json(response))
             # Season endpoints identify the season, not necessarily the series ID.
             if not isinstance(ref, EpisodeRef) and raw.id != title.tmdb_id:
                 raise ValueError("Mismatched title ID")
+        except httpx.TimeoutException:
+            raise AvailabilityError("provider_timeout") from None
         except (httpx.HTTPError, ValidationError, ValueError):
             raise AvailabilityError() from None
         market = raw.results.get(region)

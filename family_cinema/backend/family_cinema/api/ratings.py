@@ -20,13 +20,14 @@ def ratings_service(request: Request, catalogue: Service) -> RatingsService:
     region = None
     if adapters is None:
         region = load_public_settings(catalogue.session).region
-        lookup = OMDbLookup(get_provider_key(catalogue.session, "omdb"), request.app.state.omdb_transport)
+        lookup = OMDbLookup(get_provider_key(catalogue.session, "omdb"), request.app.state.omdb_transport,
+                            budget=request.state.provider_budget)
         adapters = [
             OMDbIMDbAdapter(lookup), OMDbRottenTomatoesAdapter(lookup),
             OMDbMetacriticAdapter(lookup), OMDbClassificationAdapter(lookup), CommonSenseAdapter(catalogue=catalogue),
         ]
     return RatingsService(catalogue.session, catalogue, adapters, classification_region=region,
-                          imdb_cache=request.app.state.imdb_cache)
+                          imdb_cache=request.app.state.imdb_cache, budget=request.state.provider_budget)
 
 
 @router.get("/titles/{kind}/{tmdb_id}/ratings", response_model=list[Rating])
@@ -41,7 +42,7 @@ def title_screenwise(kind: TitleKind, tmdb_id: TMDBID, request: Request, catalog
         detail = catalogue.get_cached_detail(ref) or catalogue.detail(ref)
     except ProviderError:
         return None
-    return request.app.state.screenwise.guidance(catalogue.session, detail)
+    return request.app.state.screenwise.guidance(catalogue.session, detail, request.state.provider_budget)
 
 
 @router.post("/titles/{kind}/{tmdb_id}/ratings/refresh", response_model=list[Rating])

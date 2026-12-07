@@ -1,6 +1,7 @@
 """On-demand availability observations, independent of acquisition or entitlement."""
 from collections.abc import Callable
 from concurrent.futures import Future
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from threading import Condition, Lock
 from typing import Literal, Protocol
@@ -12,12 +13,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
 from .models import Attribution, EpisodeRef, TitleRef
+from .providers.budget import ProviderBudget, QUEUE_SECONDS
 
 Ref = TitleRef | EpisodeRef
 ObservedStatus = Literal["available", "unavailable", "unknown", "ambiguous"]
 Status = Literal["available", "unavailable", "unknown", "ambiguous", "auth_required", "not_checked", "not_configured", "unsupported", "stale", "error"]
 Scope = Literal["title", "series", "season", "episode"]
-ErrorCode = Literal["provider_error", "provider_not_found", "provider_unauthorized", "provider_rate_limited"]
+ErrorCode = Literal["provider_error", "provider_not_found", "provider_unauthorized", "provider_rate_limited", "provider_timeout"]
 OfferType = Literal["flatrate", "free", "ads", "rent", "buy"]
 
 
@@ -105,30 +107,40 @@ class AvailabilityCoordinator:
         self._provider_locks = {}
         self.waiters = 0
 
-    def provider_lock(self, provider: str):
+    @contextmanager
+    def provider_lock(self, provider: str, budget: ProviderBudget):
         with self.condition:
-            return self._provider_locks.setdefault(provider, Lock())
+            lock = self._provider_locks.setdefault(provider, Lock())
+        wait = min(QUEUE_SECONDS, budget.remaining())
+        if wait <= 0 or not lock.acquire(timeout=wait):
+            raise AvailabilityError("provider_timeout")
+        try:
+            yield
+        finally:
+            lock.release()
 
-    def run(self, key: tuple[str, str, str], task: Callable[[], AvailabilityRecord]) -> AvailabilityRecord:
+    def run(self, key: tuple[str, str, str], task: Callable[[], AvailabilityRecord],
+            budget: ProviderBudget) -> AvailabilityRecord:
         with self.condition:
             future = self._inflight.get(key)
             if future is None:
                 future = self._inflight[key] = Future()
                 owner = True
-                provider_lock = self._provider_locks.setdefault(key[0], Lock())
             else:
                 owner = False
                 self.waiters += 1
                 self.condition.notify_all()
         if not owner:
             try:
-                return future.result()
+                return future.result(timeout=min(QUEUE_SECONDS, budget.remaining()))
+            except TimeoutError:
+                raise AvailabilityError("provider_timeout") from None
             finally:
                 with self.condition:
                     self.waiters -= 1
         try:
             # Different references may share the same provider-wide rate limit.
-            with provider_lock:
+            with self.provider_lock(key[0], budget):
                 result = task()
             future.set_result(result)
             return result
@@ -234,7 +246,9 @@ class AvailabilityService:
         return AvailabilityRecord(provider=adapter.provider, ref=ref, region=region,
                                   status=getattr(adapter, "unconfigured_status", "not_configured"))
 
-    def get(self, ref: Ref, region: str, force_refresh: bool = False) -> list[AvailabilityRecord]:
+    def get(self, ref: Ref, region: str, force_refresh: bool = False, *,
+            budget: ProviderBudget | None = None) -> list[AvailabilityRecord]:
+        budget = budget or ProviderBudget()
         records = []
         for provider in dict.fromkeys(["tmdb", "flixtor", *self.adapters]):
             adapter = self.adapters.get(provider)
@@ -244,7 +258,18 @@ class AvailabilityService:
                 record = self._unconfigured(adapter, ref, region)
             elif force_refresh:
                 key = (provider, ref_key(ref), region)
-                record = self.coordinator.run(key, lambda: self._refresh(adapter, ref, region))
+                try:
+                    record = self.coordinator.run(key, lambda: self._refresh(adapter, ref, region), budget)
+                except AvailabilityError as error:
+                    # A refresh is still running. A waiting reader must never
+                    # overwrite the owner's observation or serve copy permission.
+                    cached = self.cached_record(provider, ref, region) if adapter.configured else None
+                    if cached and cached.checked_at:
+                        record = cached.model_copy(update={"status": "stale", "last_error": error.code,
+                                                           "source_id": None})
+                    else:
+                        record = AvailabilityRecord(provider=provider, ref=ref, region=region, status="error",
+                                                    last_error=error.code)
             else:
                 record = self.cached_record(provider, ref, region) or AvailabilityRecord(
                     provider=provider, ref=ref, region=region, status="not_checked",
