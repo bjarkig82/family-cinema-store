@@ -5,6 +5,7 @@ import { useResource } from "../api/useResource";
 import ProviderConnections from "../components/ProviderConnections";
 import ProviderWebsite from "../components/ProviderWebsite";
 import StateTransfer from "../components/StateTransfer";
+import ImdbRatingsCache from "../components/ImdbRatingsCache";
 import {
   type LibraryItem,
   type PublicSettings,
@@ -447,14 +448,17 @@ function Editor({
           canTest={!providers.error && providers.data?.some(p => p.can_manage) === true} />
         <ProviderConnections providers={providers} />
         {!providers.error && providers.data?.some(p => p.can_manage === true) && (
-          <StateTransfer onImported={() => {
-            setDraft({});
-            setPreview(undefined);
-            setMessage("");
-            setError("");
-            reload();
-            storage.reload();
-          }} />
+          <>
+            <ImdbRatingsCache />
+            <StateTransfer onImported={() => {
+              setDraft({});
+              setPreview(undefined);
+              setMessage("");
+              setError("");
+              reload();
+              storage.reload();
+            }} />
+          </>
         )}
         <section className="panel">
           <h2>Retention preview</h2>

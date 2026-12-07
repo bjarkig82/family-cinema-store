@@ -12,3 +12,7 @@ frontend/test-results
 **/.env
 **/.env.*
 **/*.sqlite3*
+**/imdb-cache
+**/imdb-cache-control
+**/title.ratings.tsv
+**/title.ratings.tsv.gz

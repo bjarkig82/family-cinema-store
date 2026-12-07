@@ -119,6 +119,61 @@ function LocalMedia({
   );
 }
 
+function DetailsRatings({ heading, path, ratings, onUpdated }: {
+  heading: string;
+  path: string;
+  ratings: ReturnType<typeof useResource<Rating[]>>;
+  onUpdated?: (updated: Rating[]) => void;
+}) {
+  const [refreshedRatings, setRefreshedRatings] = useState<Rating[]>();
+  const [refreshingRatings, setRefreshingRatings] = useState(false);
+  const [ratingsRefreshError, setRatingsRefreshError] = useState("");
+  const ratingsData = refreshedRatings ?? ratings.data;
+  const lastFetched = ratingsData
+    ?.filter((rating) => rating.status === "known" && (rating.kind === "user" || rating.kind === "critic"))
+    .flatMap((rating) => rating.fetched_at ? [rating.fetched_at] : [])
+    .sort()
+    .at(-1);
+
+  async function refreshRatings() {
+    if (refreshingRatings) return;
+    setRefreshingRatings(true);
+    setRatingsRefreshError("");
+    try {
+      const result = await send<Rating[]>(path + "/refresh", "POST");
+      setRefreshedRatings(result);
+      onUpdated?.(result);
+    } catch (error) {
+      setRatingsRefreshError(errorText(error));
+    } finally {
+      setRefreshingRatings(false);
+    }
+  }
+  return (
+    <>
+      <h2 className="small-heading">
+        {heading}
+      </h2>
+      <RatingBadges ratings={ratingsData} />
+      <div className="button-row">
+        <button onClick={() => void refreshRatings()} disabled={refreshingRatings || ratings.loading}>
+          {refreshingRatings ? "Refreshing ratings…" : "Refresh ratings"}
+        </button>
+        {lastFetched && (
+          <time className="hint" dateTime={lastFetched}>
+            Last fetched {new Date(lastFetched).toLocaleString()}
+          </time>
+        )}
+      </div>
+      <Notice message={ratingsRefreshError || (!refreshedRatings && ratings.error) || undefined}
+        retry={ratingsRefreshError ? undefined : ratings.reload} />
+      {refreshedRatings && !refreshingRatings && !ratingsRefreshError && (
+        <p className="hint" role="status">Ratings checked.</p>
+      )}
+    </>
+  );
+}
+
 export default function TitleDetails({
   preferred,
 }: {
@@ -134,28 +189,7 @@ export default function TitleDetails({
   const detail = useResource<Detail>(path);
   const ratings = useResource<Rating[]>(path && path + "/ratings");
   const screenwise = useResource<ScreenwiseGuidance | null>(path && detail.data ? path + "/screenwise" : null);
-  const [refreshedRatings, setRefreshedRatings] = useState<Rating[]>();
-  const [refreshingRatings, setRefreshingRatings] = useState(false);
-  const [ratingsRefreshError, setRatingsRefreshError] = useState("");
-  const ratingsData = refreshedRatings ?? ratings.data;
-  const lastFetched = ratingsData
-    ?.filter((rating) => rating.status === "known" && (rating.kind === "user" || rating.kind === "critic"))
-    .flatMap((rating) => rating.fetched_at ? [rating.fetched_at] : [])
-    .sort()
-    .at(-1);
-
-  async function refreshRatings() {
-    if (!path || refreshingRatings) return;
-    setRefreshingRatings(true);
-    setRatingsRefreshError("");
-    try {
-      setRefreshedRatings(await send<Rating[]>(path + "/ratings/refresh", "POST"));
-    } catch (error) {
-      setRatingsRefreshError(errorText(error));
-    } finally {
-      setRefreshingRatings(false);
-    }
-  }
+  const [refreshedSeries, setRefreshedSeries] = useState<Rating[]>();
   const watchlist = useResource<Title[]>(valid ? "watchlist" : null);
   const [season, setSeason] = useState("");
   const [episode, setEpisode] = useState("");
@@ -168,6 +202,10 @@ export default function TitleDetails({
   const selected = episodes.data?.find(
     (e) => String(e.ref.episode) === episode,
   );
+  const ratingsPath = selected
+    ? path + "/seasons/" + selected.ref.season + "/episodes/" + selected.ref.episode + "/ratings"
+    : path + "/ratings";
+  const episodeRatings = useResource<Rating[]>(selected ? ratingsPath : null);
   const media = selected?.ref ?? { kind: kind as Kind, tmdb_id: Number(id) };
   const saved = watchlist.data?.some(
     (t) => t.ref.kind === kind && t.ref.tmdb_id === Number(id),
@@ -184,7 +222,7 @@ export default function TitleDetails({
       setBusy(false);
     }
   }
-  const guidance = ratingsData?.find((r) => r.kind === "age_guidance");
+  const guidance = (refreshedSeries ?? ratings.data)?.find((r) => r.kind === "age_guidance");
   return (
     <section>
       <Link className="back" to="/">
@@ -262,25 +300,10 @@ export default function TitleDetails({
                   <p>{selected.overview}</p>
                 </div>
               )}
-              <h2 className="small-heading">
-                {kind === "tv" ? "Series ratings" : "Ratings"}
-              </h2>
-              <RatingBadges ratings={ratingsData} />
-              <div className="button-row">
-                <button onClick={() => void refreshRatings()} disabled={refreshingRatings || ratings.loading}>
-                  {refreshingRatings ? "Refreshing ratings…" : "Refresh ratings"}
-                </button>
-                {lastFetched && (
-                  <time className="hint" dateTime={lastFetched}>
-                    Last fetched {new Date(lastFetched).toLocaleString()}
-                  </time>
-                )}
-              </div>
-              <Notice message={ratingsRefreshError || (!refreshedRatings && ratings.error) || undefined}
-                retry={ratingsRefreshError ? undefined : ratings.reload} />
-              {refreshedRatings && !refreshingRatings && !ratingsRefreshError && (
-                <p className="hint" role="status">Ratings checked.</p>
-              )}
+              <DetailsRatings key={ratingsPath} path={ratingsPath}
+                heading={selected ? "Episode ratings" : kind === "tv" ? "Series ratings" : "Ratings"}
+                ratings={selected ? episodeRatings : { ...ratings, data: refreshedSeries ?? ratings.data }}
+                onUpdated={selected ? undefined : setRefreshedSeries} />
               <AvailabilityPanel key={refKey(media)} media={media}>
                 <button onClick={toggle} disabled={busy || !watchlist.data}>
                   <Icon name="watchlist" />

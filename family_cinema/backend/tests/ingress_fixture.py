@@ -1,5 +1,6 @@
 """Local-only nested Ingress simulation serving the real built app and API."""
 from contextlib import asynccontextmanager
+import gzip
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +22,13 @@ from test_ratings import omdb_fixture
 
 def no_screenwise():
     return httpx.MockTransport(lambda _: httpx.Response(503))
+
+
+def synthetic_imdb(request):
+    assert request.method == "GET" and str(request.url) == "https://datasets.imdbws.com/title.ratings.tsv.gz"
+    rows = (f"tt{i:07d}\t7.4\t123\n" for i in range(1, 100_001))
+    payload = gzip.compress(("tconst\taverageRating\tnumVotes\n" + "".join(rows)).encode())
+    return httpx.Response(200, stream=httpx.ByteStream(payload))
 
 
 def screenwise_fixture(request):
@@ -95,6 +103,13 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     ), tmdb_transport=httpx.MockTransport(rating_titles), omdb_transport=httpx.MockTransport(changing_ratings),
        screenwise_transport=no_screenwise())
 
+    imdb = create_app(Settings(
+        data_dir=root / "imdb-data", media_root=root / "imdb-media",
+        ingress_only=False, static_dir=embedded.state.settings.static_dir,
+    ), tmdb_transport=CatalogueFixture().transport(), imdb_transport=httpx.MockTransport(synthetic_imdb),
+       screenwise_transport=no_screenwise())
+    imdb.dependency_overrides[can_manage] = lambda: True
+
     guidance = create_app(Settings(
         data_dir=root / "guidance-data",
         media_root=root / "guidance-media" / "family_cinema",
@@ -102,6 +117,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
         static_dir=embedded.state.settings.static_dir,
     ), tmdb_transport=CatalogueFixture().transport(), screenwise_transport=httpx.MockTransport(screenwise_fixture),
        common_sense_transport=httpx.MockTransport(common_sense_fixture))
+    guidance.dependency_overrides[can_manage] = lambda: True
 
     provider_root = root / "provider-media" / "family_cinema"
     provider = create_app(Settings(
@@ -134,6 +150,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
             embedded.router.lifespan_context(embedded),
             catalogue.router.lifespan_context(catalogue),
             ratings.router.lifespan_context(ratings),
+            imdb.router.lifespan_context(imdb),
             guidance.router.lifespan_context(guidance),
             provider.router.lifespan_context(provider),
             source.router.lifespan_context(source),
@@ -149,6 +166,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     app.mount("/api/hassio_ingress/fake-session", embedded)
     app.mount("/api/hassio_ingress/catalogue-fixture", catalogue)
     app.mount("/api/hassio_ingress/ratings-fixture", ratings)
+    app.mount("/api/hassio_ingress/imdb-fixture", imdb)
     app.mount("/api/hassio_ingress/guidance-fixture", guidance)
     app.mount("/api/hassio_ingress/provider-fixture", provider)
     app.mount("/api/hassio_ingress/transfer-source", source)

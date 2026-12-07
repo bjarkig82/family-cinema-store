@@ -7,7 +7,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from .models import (
-    CatalogueDetailRecord, CatalogueQuery, EpisodeSummary, Page, TitleDetail,
+    CatalogueDetailRecord, CatalogueQuery, EpisodeRef, EpisodeSummary, Page, TitleDetail,
     TitleRef, TitleSummary,
 )
 
@@ -48,6 +48,7 @@ class CatalogueProvider(Protocol):
     def search(self, query: CatalogueQuery) -> Page[TitleSummary]: ...
     def detail(self, ref: TitleRef) -> TitleDetail: ...
     def episodes(self, ref: TitleRef, season: int) -> list[EpisodeSummary]: ...
+    def episode_detail(self, ref: EpisodeRef) -> EpisodeSummary: ...
 
 
 class CatalogueService:
@@ -95,3 +96,6 @@ class CatalogueService:
 
     def episodes(self, ref: TitleRef, season: int) -> list[EpisodeSummary]:
         return self._configured().episodes(ref, season)
+
+    def episode_detail(self, ref: EpisodeRef) -> EpisodeSummary:
+        return self._configured().episode_detail(ref)

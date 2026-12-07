@@ -22,3 +22,8 @@ map:
 options: {}
 schema: {}
 backup: cold
+backup_exclude:
+  - "imdb-cache"
+  - "imdb-cache/*"
+  - "imdb-cache-control"
+  - "imdb-cache-control/*"

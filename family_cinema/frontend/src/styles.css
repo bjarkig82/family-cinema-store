@@ -540,6 +540,16 @@ summary {
 .rating-list small {
   font-size: 0.73rem;
 }
+.dataset-credit,
+.imdb-attribution {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.imdb-attribution {
+  flex-basis: 100%;
+  grid-column: 1 / -1;
+  font-size: 0.73rem;
+}
 .poster-extra {
   border-top: 1px solid var(--line);
   padding: 10px;

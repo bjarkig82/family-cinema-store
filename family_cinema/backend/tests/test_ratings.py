@@ -158,7 +158,9 @@ def test_one_request_for_both_scores_and_cache_survives_restart(settings):
         assert client.get("/api/titles/movie/41/ratings").json()[:3] == result[:3]
         assert calls == ["/"]
         client.put("/api/settings/provider-keys/omdb", json={"key": ""})
-        assert all(r["status"] == "not_configured" for r in client.get("/api/titles/movie/41/ratings").json())
+        after_disconnect = client.get("/api/titles/movie/41/ratings").json()
+        assert all(r["status"] == "not_configured" for r in after_disconnect if r["source"] != "tmdb")
+        assert [(r["source"], r["value"]) for r in after_disconnect if r["status"] == "known"] == [("tmdb", 6.5)]
 
 
 def test_omdb_ratings_refresh_only_after_seven_days(settings, monkeypatch):

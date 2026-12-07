@@ -98,6 +98,7 @@ class EpisodeSummary(BaseModel):
     ref: EpisodeRef
     tmdb_id: int = Field(gt=0, strict=True)
     title: str
+    external_ids: ExternalIds = Field(default_factory=ExternalIds)
     air_date: date | None = None
     overview: str = ""
     runtime_minutes: int | None = Field(default=None, gt=0)
@@ -133,6 +134,8 @@ class Rating(BaseModel):
     fetched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     status: RatingStatus
     attribution: str | None = None
+    provenance: Literal["imdb_dataset"] | None = None
+    stale: bool = False
     setup: str | None = None
 
     @model_validator(mode="after")
@@ -142,11 +145,13 @@ class Rating(BaseModel):
             "rotten_tomatoes": {"critic": 100, "audience": 100},
             "metacritic": {"critic": 100},
             "common_sense_media": {"age_guidance": None},
-            "tmdb": {"classification": None},
+            "tmdb": {"classification": None, "user": 10},
             "omdb": {"classification": None},
         }[self.source]
         if self.kind not in expected:
             raise ValueError("Unexpected rating kind for source")
+        if self.provenance and (self.source != "imdb" or self.status != "known"):
+            raise ValueError("Dataset provenance requires a known IMDb score")
         community = (self.parents_age, self.parents_count, self.kids_age, self.kids_count)
         if (self.kind != "age_guidance" or self.status != "known") and any(v is not None for v in community):
             raise ValueError("Community ages require known Common Sense Media guidance")

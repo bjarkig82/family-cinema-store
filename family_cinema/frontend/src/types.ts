@@ -74,6 +74,8 @@ export interface Rating {
   attribution: string | null;
   setup: string | null;
   fetched_at?: string;
+  provenance?: "imdb_dataset" | null;
+  stale?: boolean;
 }
 export interface ScreenwiseGuidance {
   age_low: number | null;

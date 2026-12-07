@@ -1,5 +1,5 @@
 import type { Rating } from "../types";
-import { External } from "./ui";
+import { dateTime, External } from "./ui";
 
 const labels: Record<string, string> = {
   imdb: "IMDb",
@@ -41,7 +41,13 @@ export default function RatingBadges({
             <span className="rating-name">{label}</span>{" "}
             <strong>{value}</strong>
           </External>
-          {!compact && rating.kind !== "classification" && (
+          {rating.provenance === "imdb_dataset" ? (
+            <small className="dataset-credit">
+              IMDb dataset{rating.count != null && " · " + rating.count.toLocaleString() + " votes"}
+              {rating.stale && " · Stale"}
+              {rating.fetched_at && <> · <time dateTime={rating.fetched_at}>{dateTime(rating.fetched_at)}</time></>}
+            </small>
+          ) : !compact && rating.kind !== "classification" && (
             <small>
               {rating.attribution}
               {rating.count != null &&
@@ -51,6 +57,9 @@ export default function RatingBadges({
           )}
         </div>
       ))}
+      {scores.some(({rating}) => rating.provenance === "imdb_dataset") && (
+        <small className="imdb-attribution">Information courtesy of IMDb (https://www.imdb.com). Used with permission.</small>
+      )}
     </div>
   );
 }
