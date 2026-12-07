@@ -38,10 +38,12 @@ type Provider = keyof typeof providers;
 function CredentialCard({
   provider,
   settings,
+  canTest,
   reload,
 }: {
   provider: Provider;
   settings: PublicSettings;
+  canTest: boolean;
   reload: () => void;
 }) {
   const info = providers[provider];
@@ -50,15 +52,15 @@ function CredentialCard({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  async function checkOMDb() {
-    const result = await send<{
+  async function checkStoredKey() {
+    const result = await apiFetch<{
       status: string;
       message: string;
       sample_title?: string;
       imdb?: number | null;
       rotten_tomatoes?: number | null;
       metacritic?: number | null;
-    }>("settings/omdb/test", "POST");
+    }>(`api/settings/${provider}/test`, {method: "POST", headers: {"X-Family-Cinema-Check": "1"}});
     if (result.status !== "connected") {
       setError(result.message);
       return;
@@ -73,18 +75,12 @@ function CredentialCard({
       : "";
     setMessage(result.message + sample);
   }
-  async function checkCommonSense() {
-    const result = await send<{ status: string; message: string }>("settings/common_sense_media/test", "POST");
-    if (result.status === "connected") setMessage(result.message);
-    else setError(result.message);
-  }
   async function testConnection() {
     setBusy(true);
     setMessage("");
     setError("");
     try {
-      if (provider === "common_sense_media") await checkCommonSense();
-      else await checkOMDb();
+      await checkStoredKey();
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -103,7 +99,7 @@ function CredentialCard({
       setKey("");
       setMessage(remove ? "Credential removed." : "Credential saved.");
       reload();
-      if (provider === "omdb" && !remove) await checkOMDb();
+      if (canTest && provider === "omdb" && !remove) await checkStoredKey();
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -151,7 +147,7 @@ function CredentialCard({
             <button className="primary" disabled={!key.trim()}>
               {configured ? "Replace key" : "Add key"}
             </button>
-            {provider !== "tmdb" && configured && (
+            {canTest && configured && (
               <button type="button" onClick={() => void testConnection()}>Test connection</button>
             )}
             {configured && (
@@ -168,14 +164,14 @@ function CredentialCard({
   );
 }
 
-function Credentials({ settings, reload }: { settings: PublicSettings; reload: () => void }) {
+function Credentials({ settings, canTest, reload }: { settings: PublicSettings; canTest: boolean; reload: () => void }) {
   return (
     <section className="panel provider-panel">
       <h2>Provider credentials</h2>
       <p className="hint">Manage your cinema services. Stored API keys are kept private and can be replaced or removed.</p>
       <div className="provider-grid">
         {(Object.keys(providers) as Provider[]).map((provider) => (
-          <CredentialCard key={provider} provider={provider} settings={settings} reload={reload} />
+          <CredentialCard key={provider} provider={provider} settings={settings} canTest={canTest} reload={reload} />
         ))}
         <section className="provider-card" aria-labelledby="provider-screenwise">
           <div className="provider-heading">
@@ -447,7 +443,8 @@ function Editor({
         </fieldset>
       </form>
       <div className="settings-grid secondary-settings">
-        <Credentials settings={settings} reload={reload} />
+        <Credentials settings={settings} reload={reload}
+          canTest={!providers.error && providers.data?.some(p => p.can_manage) === true} />
         <ProviderConnections providers={providers} />
         {!providers.error && providers.data?.some(p => p.can_manage === true) && (
           <StateTransfer onImported={() => {

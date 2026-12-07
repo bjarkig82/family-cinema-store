@@ -8,6 +8,7 @@ from pydantic import SecretStr
 
 from ..models import EpisodeRef, ExternalIds, Rating, TitleRef
 from ..ratings import RatingLookupError, RatingRef, certification_label, unavailable
+from .private_http import private_http
 
 # The API requires its key in the query string. Never emit HTTP request URLs.
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -47,7 +48,7 @@ class OMDbLookup:
         cache_key = (ident, kind)
         if cache_key not in self._memo:
             try:
-                with httpx.Client(transport=self.transport, timeout=10, follow_redirects=False, trust_env=False) as client:
+                with private_http(), httpx.Client(transport=self.transport, timeout=10, follow_redirects=False, trust_env=False) as client:
                     response = client.get(URL, params={"apikey": self.key.get_secret_value(), "i": ident, "type": kind, "r": "json"})
                     if response.status_code == 429:
                         raise failure("rate_limited")
@@ -65,7 +66,7 @@ class OMDbLookup:
                         raise failure("invalid_key")
                     if "not found" in error:
                         raise failure("no_match")
-                if response.status_code == 401:
+                if response.status_code in (401, 403):
                     raise failure("invalid_key")
                 response.raise_for_status()
                 if not isinstance(data, dict) or data.get("Response") != "True" or data.get("imdbID") != ident or data.get("Type") != kind:

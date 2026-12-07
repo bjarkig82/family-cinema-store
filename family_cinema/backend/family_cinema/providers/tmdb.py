@@ -17,6 +17,7 @@ from ..models import (
 )
 
 from ..ratings import certification_label
+from .private_http import private_http
 
 TMDB_ATTRIBUTION = Attribution(
     provider="tmdb",
@@ -241,6 +242,10 @@ def search_page_filters(items: list[TitleSummary], query: CatalogueQuery, limita
     return items
 
 
+class ProviderTimeout(ProviderError):
+    pass
+
+
 class TMDBProvider:
     provider = "tmdb"
 
@@ -250,7 +255,7 @@ class TMDBProvider:
 
     def _get(self, path: str, params: dict | None = None):
         try:
-            with httpx.Client(
+            with private_http(), httpx.Client(
                 base_url="https://api.themoviedb.org/3/",
                 headers={"Authorization": f"Bearer {self._token.get_secret_value()}", "Accept": "application/json"},
                 timeout=httpx.Timeout(10.0, connect=5.0),
@@ -265,8 +270,25 @@ class TMDBProvider:
                     raise ProviderRateLimited()
                 response.raise_for_status()
                 return response.json()
-        except (httpx.HTTPError, ValueError):
+        except (httpx.TimeoutException, TimeoutError):
+            raise ProviderTimeout() from None
+        except (httpx.HTTPError, ValueError, OSError):
             raise ProviderError() from None
+
+    def test_connection(self) -> dict:
+        try:
+            data = self._get("authentication")
+            if not isinstance(data, dict) or data.get("success") is not True:
+                raise ProviderError()
+        except ProviderUnauthorized:
+            return {"status": "invalid_key", "message": "TMDB rejected the API Read Access Token."}
+        except ProviderRateLimited:
+            return {"status": "rate_limited", "message": "TMDB request limit reached. Try again later."}
+        except ProviderTimeout:
+            return {"status": "timeout", "message": "TMDB did not respond in time. Try again later."}
+        except ProviderError:
+            return {"status": "unavailable", "message": "TMDB could not confirm the connection. Try again later."}
+        return {"status": "connected", "message": "TMDB connection successful."}
 
     def search(self, query: CatalogueQuery) -> Page[TitleSummary]:
         params = {"page": str(query.page), "include_adult": "false"}

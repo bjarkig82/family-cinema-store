@@ -3,6 +3,8 @@ import { expect, it } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
 import { mount, screen, settings } from "./fixture";
 
+const adminConnections = [{ id: "mock", name: "Demo provider", status: "disconnected", can_manage: true }];
+
 it("keeps TMDB attribution available if the approved remote logo cannot load", async () => {
   mount("/settings");
   const credits = within(await screen.findByRole("region", { name: "Credits" }));
@@ -72,7 +74,11 @@ it("saves the receiver entity and registry identity together", async () => {
 });
 
 it("configures OMDb for both ratings without a dataset refresh", async () => {
-  const calls = mount("/settings", path => path === "settings/provider-keys/omdb" ? {configured: true} : path === "settings/omdb/test" ? {status: "connected", message: "OMDb connection successful.", sample_title: "The Shawshank Redemption", imdb: 9.3, rotten_tomatoes: 89} : undefined);
+  const calls = mount("/settings", path => {
+    if (path === "settings/providers") return adminConnections;
+    if (path === "settings/provider-keys/omdb") return {configured: true};
+    if (path === "settings/omdb/test") return {status: "connected", message: "OMDb connection successful.", sample_title: "The Shawshank Redemption", imdb: 9.3, rotten_tomatoes: 89};
+  });
   const omdb = within(await screen.findByRole("region", { name: "OMDb" }));
   expect(within(screen.getByRole("region", { name: "TMDB" })).getByText("Configured")).toBeTruthy();
   expect(omdb.getByText("Not configured")).toBeTruthy();
@@ -80,6 +86,7 @@ it("configures OMDb for both ratings without a dataset refresh", async () => {
   expect(within(screen.getByRole("region", { name: "Screenwise" })).getByText("No key required")).toBeTruthy();
   expect(screen.getByRole("link", {name:"Get an OMDb API key"})).toBeTruthy();
   expect(screen.queryByRole("button", {name:"Refresh IMDb ratings"})).toBeNull();
+  await within(screen.getByRole("region", {name: "TMDB"})).findByRole("button", {name: "Test connection"});
   fireEvent.change(omdb.getByLabelText("New provider key"), {target:{value:"synthetic-omdb"}});
   fireEvent.click(omdb.getByRole("button", {name:"Add key"}));
   await screen.findByText(/OMDb connection successful.*The Shawshank Redemption/);
@@ -89,9 +96,13 @@ it("configures OMDb for both ratings without a dataset refresh", async () => {
 
 
 it("tests a previously stored OMDb key and displays a rejected-key diagnostic", async () => {
-  const calls = mount("/settings", path => path === "settings" ? {...settings, provider_keys: {tmdb: true, omdb: true}} : path === "settings/omdb/test" ? {status: "invalid_key", message: "OMDb rejected the key. Check activation."} : undefined);
+  const calls = mount("/settings", path => {
+    if (path === "settings/providers") return adminConnections;
+    if (path === "settings") return {...settings, provider_keys: {tmdb: true, omdb: true}};
+    if (path === "settings/omdb/test") return {status: "invalid_key", message: "OMDb rejected the key. Check activation."};
+  });
   const omdb = within(await screen.findByRole("region", {name: "OMDb"}));
-  fireEvent.click(omdb.getByRole("button", {name: "Test connection"}));
+  fireEvent.click(await omdb.findByRole("button", {name: "Test connection"}));
   await screen.findByText("OMDb rejected the key. Check activation.");
   expect(calls.some(c => c.path === "settings/omdb/test" && c.init.method === "POST")).toBe(true);
   expect(calls.some(c => c.path === "settings/provider-keys/omdb")).toBe(false);

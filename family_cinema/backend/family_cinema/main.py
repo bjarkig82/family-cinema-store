@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .api.availability import router as availability_router
 from .api.connections import router as connections_router
+from .api.provider_checks import router as provider_checks_router
 from .api.state_transfer import router as state_transfer_router
 from .availability import AvailabilityCoordinator, utc_now
 from .api.catalogue import router as catalogue_router
@@ -35,11 +36,10 @@ from .api.progress import router as progress_router
 from .ratings import RatingAdapter
 from .providers.commonsense import CommonSenseSync, PROVIDER as COMMON_SENSE, public_sync_state
 from .providers.screenwise import ScreenwiseClient
-from .providers.omdb import test_connection as test_omdb_connection
 from .db import create_database, make_session_factory, migrate
 from .settings import (
     PROVIDERS, ProviderKeyInput, Settings, SettingsPatch,
-    get_public_settings, patch_public_settings, store_provider_key, get_provider_key,
+    get_public_settings, patch_public_settings, store_provider_key,
 )
 
 
@@ -192,16 +192,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                           else store_provider_key(session, provider, payload.key))
             return {"configured": configured}
 
-    @app.post("/api/settings/common_sense_media/test")
-    async def check_common_sense():
-        return await app.state.common_sense.test_connection()
-
-    @app.post("/api/settings/omdb/test")
-    def check_omdb():
-        with app.state.session_factory() as session:
-            key = get_provider_key(session, "omdb")
-        return test_omdb_connection(key, app.state.omdb_transport)
-
+    app.include_router(provider_checks_router)
     app.include_router(catalogue_router)
     app.include_router(availability_router)
     app.include_router(connections_router)

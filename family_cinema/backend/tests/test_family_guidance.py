@@ -84,8 +84,9 @@ def test_common_sense_key_sync_and_removal(settings):
         return httpx.Response(200, json={"data": movies if requests[-1] == "movie" else [],
                                         "pagination": {"nextPage": None}})
 
-    with TestClient(create_app(settings, tmdb_transport=httpx.MockTransport(tmdb_reply),
-                               common_sense_transport=httpx.MockTransport(common_sense_reply))) as client:
+    app = create_app(settings.model_copy(update={"ingress_only": True}), tmdb_transport=httpx.MockTransport(tmdb_reply),
+                     common_sense_transport=httpx.MockTransport(common_sense_reply))
+    with TestClient(app, client=("172.30.32.2", 12345)) as client:
         client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-tmdb"})
         assert client.put("/api/settings/provider-keys/common_sense_media", json={"key": "fixture-partner"}).is_success
         for _ in range(150):
@@ -96,7 +97,8 @@ def test_common_sense_key_sync_and_removal(settings):
         assert state["common_sense_media"]["last_synced_at"]
         assert "fixture-partner" not in str(state)
         assert set(requests) == {"movie", "tv"}
-        assert client.post("/api/settings/common_sense_media/test").json()["status"] == "connected"
+        result = client.post("/api/settings/common_sense_media/test", headers={"X-Family-Cinema-Check": "1"})
+        assert result.json()["status"] == "connected"
         ratings = client.get("/api/titles/movie/41/ratings").json()
         rating, = (entry for entry in ratings if entry["source"] == "common_sense_media")
         assert (rating["recommended_age"], rating["parents_age"], rating["kids_age"]) == (8, 9.4, 7)

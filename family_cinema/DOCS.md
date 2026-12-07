@@ -15,6 +15,8 @@ The app trusts the Supervisor TCP peer on its internal Ingress port 8099. The on
 
 In the app's **Settings**, all supported providers show their credential status. Under **TMDB**, enter your own **API Read Access Token** and choose **Add key** or **Replace key**. **Remove stored key** clears it. The backend stores the token in its private SQLite database and uses it for TMDB requests. A household installing its own copy supplies its own authorized credentials. This product uses the TMDB API but is not endorsed or certified by TMDB. [TMDB access and attribution](https://developer.themoviedb.org/docs/faq)
 
+Once a credential is saved, choose **Test connection** on its TMDB, OMDb or Common Sense Media card. The check uses the stored credential. Save a replacement before testing it. The result distinguishes a rejected credential, a rate limit, a timeout and a provider that could not confirm the connection.
+
 ## Provider website bookmarks
 
 In **Settings → Provider website**, enter a public HTTPS homepage and choose **Save homepage**. Open a movie or series in **Title Details** to save its page on the same website. Use ordinary page addresses without credentials, query strings or fragments. Choose **Open homepage** or **Open title page** to visit the displayed host in a new tab. Sign in and check availability on the provider’s website.

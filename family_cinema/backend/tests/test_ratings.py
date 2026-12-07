@@ -303,10 +303,12 @@ def test_omdb_connection_reports_real_result_without_exposing_key(settings, http
     def handle(request):
         calls.append(request.url.params["i"])
         return httpx.Response(http_status, json=body)
-    with TestClient(create_app(settings, omdb_transport=httpx.MockTransport(handle))) as client:
-        assert client.post("/api/settings/omdb/test").json()["status"] == "not_configured"
+    app = create_app(settings.model_copy(update={"ingress_only": True}), omdb_transport=httpx.MockTransport(handle))
+    with TestClient(app, client=("172.30.32.2", 12345)) as client:
+        check_headers = {"X-Family-Cinema-Check": "1"}
+        assert client.post("/api/settings/omdb/test", headers=check_headers).json()["status"] == "not_configured"
         assert client.put("/api/settings/provider-keys/omdb", json={"key": "fixture-secret"}).is_success
-        response = client.post("/api/settings/omdb/test")
+        response = client.post("/api/settings/omdb/test", headers=check_headers)
         assert response.is_success
         assert response.json()["status"] == expected
         assert "fixture-secret" not in response.text
@@ -319,9 +321,10 @@ def test_omdb_connection_reports_real_result_without_exposing_key(settings, http
 def test_omdb_connection_timeout_is_distinct(settings):
     def handle(request):
         raise httpx.ReadTimeout("fixture-secret", request=request)
-    with TestClient(create_app(settings, omdb_transport=httpx.MockTransport(handle))) as client:
+    app = create_app(settings.model_copy(update={"ingress_only": True}), omdb_transport=httpx.MockTransport(handle))
+    with TestClient(app, client=("172.30.32.2", 12345)) as client:
         client.put("/api/settings/provider-keys/omdb", json={"key": "fixture-secret"})
-        result = client.post("/api/settings/omdb/test")
+        result = client.post("/api/settings/omdb/test", headers={"X-Family-Cinema-Check": "1"})
         assert result.json()["status"] == "timeout"
         assert "fixture-secret" not in result.text
 
