@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
-import { mount, movie, ref, screen } from "./fixture";
+import { mount, movie, openSourceDetails, ref, screen } from "./fixture";
 
 const connection = { id: "mock", name: "Demo provider", can_manage: true };
 const source = { provider: "mock", source_id: "mock", region: "US", status: "available", offers: [] };
@@ -45,6 +45,7 @@ it.each([
   ["unknown", "unknown"],
 ])("shows %s without queuing an acquisition", async (status, label) => {
   const calls = mount("/title/movie/42", path => path === "availability/refresh" ? [{ ...source, status }] : undefined);
+  await openSourceDetails();
   fireEvent.click(await screen.findByRole("button", { name: "Check availability" }));
   const row = within(await screen.findByRole("region", { name: "Demo provider" }));
   expect(row.getByText(label)).toBeTruthy();
@@ -54,6 +55,7 @@ it.each([
 
 it("opens Downloads after queuing a synthetic movie clip", async () => {
   const calls = mount("/title/movie/42", path => path === "availability/refresh" ? [source] : undefined);
+  await openSourceDetails();
   fireEvent.click(await screen.findByRole("button", { name: "Check availability" }));
   expect(await screen.findByText(/transfer contains a synthetic demo clip/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Save for later" }));
@@ -73,12 +75,14 @@ it("sends the selected episode and keeps a rejected acquisition on Title Details
     if (path === "jobs" && init.method === "POST")
       return new Response(JSON.stringify({ detail: "Copy authorization not confirmed" }), { status: 409 });
   });
+  await openSourceDetails();
   fireEvent.click(await screen.findByRole("button", { name: "Check availability" }));
   await screen.findByRole("region", { name: "Demo provider" });
   expect(screen.queryByRole("button", { name: "Watch and save" })).toBeNull();
   fireEvent.change(screen.getByLabelText("Season"), { target: { value: "0" } });
   await screen.findByRole("option", { name: /Winter special/ });
   fireEvent.change(screen.getByLabelText("Episode"), { target: { value: "2" } });
+  await openSourceDetails();
   fireEvent.click(screen.getByRole("button", { name: "Check availability" }));
   fireEvent.click(await screen.findByRole("button", { name: "Watch and save" }));
   await screen.findByText("Copy authorization not confirmed");

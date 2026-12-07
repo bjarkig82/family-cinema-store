@@ -27,6 +27,7 @@ test("tablet household searches, checks availability and reopens its saved movie
 
   await page.goto(base);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.getByRole("link", { name: "Shared Name (2001)" })).toBeVisible();
   const search = page.waitForResponse((res) => {
     const url = new URL(res.url());
     return url.pathname === base + "api/catalogue" &&
@@ -38,7 +39,7 @@ test("tablet household searches, checks availability and reopens its saved movie
   await page.getByRole("link", { name: /Shared Name.*2001/ }).click();
   await expect(page.getByRole("heading", { name: "Shared Name", level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "Add to Watchlist" }).click();
-  await page.getByRole("button", { name: "Check availability" }).click();
+  await page.getByRole("button", { name: "Watch on TV", exact: true }).click();
   const services = page.getByRole("combobox", {name: "Streaming service"});
   await expect(services).toBeVisible();
   await expect(services.locator("option").filter({hasText: "Fixture Cinema"})).toHaveCount(1);

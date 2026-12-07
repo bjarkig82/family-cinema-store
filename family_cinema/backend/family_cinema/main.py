@@ -3,7 +3,7 @@ import asyncio
 import os
 import logging
 import stat
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 
 import httpx
@@ -169,17 +169,11 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
         with app.state.session_factory() as session:
             return public_settings(session)
 
-    @app.patch("/api/settings")
-    async def update_settings(patch: SettingsPatch):
-        if selection := patch.preferred_receiver:
-            try:
-                receiver = await app.state.playback_service.ha.receiver_state(selection.entity_id)
-                if receiver.registry_id != selection.registry_id:
-                    raise HAError('Cast receiver identity changed; select again')
-            except HAError as error:
-                raise HTTPException(409, str(error)) from None
+    def save_settings(patch: SettingsPatch):
+        independent = {"region", "theme", "availability_cache_hours", "preferred_receiver"}
+        guard = nullcontext() if patch.model_fields_set <= independent else STORAGE_LOCK
         with app.state.session_factory() as session:
-            with STORAGE_LOCK:
+            with guard:
                 if patch.storage_selection is not None:
                     manager = storage_from_settings(session, settings, selection=patch.storage_selection)
                     try:
@@ -191,14 +185,28 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                 patch_public_settings(session, patch)
                 return public_settings(session)
 
+    @app.patch("/api/settings")
+    async def update_settings(patch: SettingsPatch):
+        if selection := patch.preferred_receiver:
+            try:
+                receiver = await app.state.playback_service.ha.receiver_state(selection.entity_id)
+                if receiver.registry_id != selection.registry_id:
+                    raise HAError('Cast receiver identity changed; select again')
+            except HAError as error:
+                raise HTTPException(409, str(error)) from None
+        return await asyncio.to_thread(save_settings, patch)
+
+    def save_key(provider: str, payload: ProviderKeyInput):
+        with app.state.session_factory() as session:
+            return store_provider_key(session, provider, payload.key)
+
     @app.put("/api/settings/provider-keys/{provider}")
     async def put_key(provider: str, payload: ProviderKeyInput):
         if provider not in PROVIDERS:
             raise HTTPException(status_code=404, detail="Unsupported provider")
-        with app.state.session_factory() as session:
-            configured = (app.state.common_sense.store_key(session, payload.key) if provider == COMMON_SENSE
-                          else store_provider_key(session, provider, payload.key))
-            return {"configured": configured}
+        configured = (await app.state.common_sense.set_key(payload.key) if provider == COMMON_SENSE
+                      else await asyncio.to_thread(save_key, provider, payload))
+        return {"configured": configured}
 
     app.include_router(provider_checks_router)
     app.include_router(catalogue_router)

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
-import { mount, screen, movie } from "./fixture";
+import { mount, screen, movie, openSourceDetails } from "./fixture";
 it("requests an exact episode and reports stale availability", async () => {
   const series = { kind: "tv", tmdb_id: 9 };
   const episode = { series, season: 0, episode: 2 };
@@ -30,6 +30,7 @@ it("requests an exact episode and reports stale availability", async () => {
   fireEvent.change(await screen.findByLabelText("Episode"), {
     target: { value: "2" },
   });
+  await openSourceDetails();
   fireEvent.click(screen.getByRole("button", { name: "Check availability" }));
   await waitFor(() =>
     expect(
@@ -125,9 +126,8 @@ it("expires the manually refreshed snapshot without a second provider refresh", 
         ]
       : undefined,
   );
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Check availability" }),
-  );
+  await openSourceDetails();
+  fireEvent.click(await screen.findByRole("button", { name: "Check availability" }));
   await screen.findByText("available", { exact: true });
   await screen.findByText("stale", { exact: true });
   expect(calls.filter((c) => c.init.method === "POST")).toHaveLength(1);
