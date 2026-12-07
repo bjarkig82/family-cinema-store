@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12
+
+- Save a provider homepage in Settings and a page for an individual movie or series in Title Details. Links stay in the current browser and open the chosen website in a new tab.
+
 ## 0.1.11
 
 - Administrators can connect, renew and disconnect the credential-free demo provider in Settings.

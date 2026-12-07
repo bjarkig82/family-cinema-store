@@ -26,6 +26,7 @@ import {
   Notice,
 } from "../components/ui";
 import AvailabilityPanel from "../components/AvailabilityPanel";
+import ProviderWebsite from "../components/ProviderWebsite";
 import {
   useCast,
   ReceiverPicker,
@@ -289,6 +290,7 @@ export default function TitleDetails({
                   View on TMDB <Icon name="external" />
                 </External>
               </AvailabilityPanel>
+              <ProviderWebsite title={title.ref} />
               <Notice
                 message={error || watchlist.error}
                 retry={watchlist.error ? watchlist.reload : undefined}

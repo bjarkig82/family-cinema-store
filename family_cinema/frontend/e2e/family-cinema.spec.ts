@@ -214,7 +214,7 @@ test("shows public guidance and adds partner review ages after setup", async ({ 
     "href", "https://www.commonsensemedia.org/search/Shared%20Name%20movie",
   );
   await expect(page.getByText("Common Sense Says")).toHaveCount(0);
-  await page.getByRole("link", { name: "Settings" }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "Settings", exact: true }).click();
   const commonSense = page.getByRole("region", { name: "Common Sense Media" });
   await expect(commonSense.getByText("Not configured")).toBeVisible();
   await expect(page.getByRole("link", { name: "Request partner access" })).toBeVisible();

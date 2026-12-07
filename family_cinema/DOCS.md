@@ -15,6 +15,12 @@ The app trusts the Supervisor TCP peer on its internal Ingress port 8099. The on
 
 In the app's **Settings**, all supported providers show their credential status. Under **TMDB**, enter your own **API Read Access Token** and choose **Add key** or **Replace key**. **Remove stored key** clears it. The backend stores the token in its private SQLite database and uses it for TMDB requests. A household installing its own copy supplies its own authorized credentials. This product uses the TMDB API but is not endorsed or certified by TMDB. [TMDB access and attribution](https://developer.themoviedb.org/docs/faq)
 
+## Provider website bookmarks
+
+In **Settings → Provider website**, enter a public HTTPS homepage and choose **Save homepage**. Open a movie or series in **Title Details** to save its page on the same website. Use ordinary page addresses without credentials, query strings or fragments. Choose **Open homepage** or **Open title page** to visit the displayed host in a new tab. Sign in and check availability on the provider’s website.
+
+Bookmarks stay in the current browser profile for this Home Assistant address. **Remove title page** clears one bookmark. Replacing or removing the homepage clears its title bookmarks. Family Cinema cannot see your account or sign-in status on the provider’s website.
+
 ## Optional ratings sources and watchlist
 
 Ratings never substitute TMDB's score for IMDb, audience for critic, or a certification for editorial age. Each response distinguishes known, unknown and not-configured sources, includes a source link and attribution when known, and retains fetch times. The ratings cache is private and source-specific.
@@ -74,8 +80,8 @@ Restore the app data with the app stopped, reconnect the original disk and check
 
 For a planned migration or update, select **Keep** and save it first if you want ordinary imports held during inspection. Record the installed revision, cold-back up data and retain media separately. For local development, install the reviewed source in the same local app directory and use a newer manifest version for an update, then check for updates and install it. Startup applies database migrations. Check the watchlist, library, storage and progress afterward. To roll back a migration, restore the matching cold backup and compatible app revision on the test system. [HA local update procedure](https://contributors.home-assistant.io/apps/first-app/)
 
-## Repository installation after publication
+## Repository installation
 
-Once the repository is published, open **Settings → Apps → Install app → Repositories** and add the published repository URL. Select Family Cinema, review the requested permissions, and install it. Later versions from that repository appear as updates. Each household supplies its own provider credentials.
+In **Settings → Apps → Install app → Repositories**, add `https://github.com/bjarkig82/family-cinema-store`. Select Family Cinema in that repository, review the permissions, and choose **Install**. Future store versions appear as updates for this installation.
 
-Home Assistant assigns a new app identity to a repository installation. An existing local installation keeps its own data and options. Before switching, verify backup and restore in an isolated test instance and confirm that the target installation can access the intended media. [Home Assistant repository guide](https://contributors.home-assistant.io/apps/guides/repository/)
+**Already using the local app?** Home Assistant gives the store installation a new app ID and a separate private database. A Supervisor backup restores the app ID recorded in the backup. Family Cinema 0.1.12 has no cross-installation import for settings, provider keys, watchlist, playback progress or library records. Keep your local installation and its encrypted backup if you need that state. Keep only one instance active against the same media library. [Home Assistant repository identity](https://contributors.home-assistant.io/apps/guides/repository/#the-repository-id) · [Supervisor backup restore](https://contributors.home-assistant.io/apps/supervisor-api/backups/#post-backupsbackuprestorepartial)

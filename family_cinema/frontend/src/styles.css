@@ -924,6 +924,9 @@ td button {
 .provider-panel {
   grid-column: 1 / -1;
 }
+.provider-host {
+  overflow-wrap: anywhere;
+}
 .provider-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
