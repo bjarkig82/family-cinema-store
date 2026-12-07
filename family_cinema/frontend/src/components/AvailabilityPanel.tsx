@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import QueueSource from "./QueueSource";
+import StreamingChoices from "./StreamingChoices";
 import { useAvailabilityExpiry } from "../api/useAvailabilityExpiry";
 import { useResource } from "../api/useResource";
 import { errorText, send } from "../api/client";
@@ -101,7 +102,10 @@ export default function AvailabilityPanel({
             )}
             {r.status === "auth_required" && <p>Manage the provider connection in <Link to="/settings">Settings</Link>.</p>}
             {r.status === "ambiguous" && <p>Multiple provider listings match this selection.</p>}
-            {r.offers?.length > 0 && (
+            {r.provider === "tmdb" && !busy && !error && !r.last_error && r.scope_status === "available" && (r.status === "available" || r.status === "unknown") && (
+              <StreamingChoices key={r.region + r.checked_at} lookup={{...availabilityArgs(media), region: r.region}} />
+            )}
+            {(r.provider !== "tmdb" || r.status === "stale") && r.offers?.length > 0 && (
               <p>
                 {r.offers.map((o) => o.name + " (" + o.type + ")").join(" · ")}
               </p>
@@ -121,7 +125,7 @@ export default function AvailabilityPanel({
             {safeLink(r.link) && (
               <p>
                 <External href={r.link}>
-                  Open provider information <Icon name="external" />
+                  {r.provider === "tmdb" ? "View regional watch listing on TMDB" : "Open provider information"} <Icon name="external" />
                 </External>
               </p>
             )}

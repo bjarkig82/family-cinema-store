@@ -20,6 +20,7 @@ from ..db import Base
 from ..models import EpisodeRef, ExternalIds, Rating, TitleDetail
 from ..ratings import LocalLookupAdapter, RatingRef, normalized_title, unavailable
 from ..settings import SettingRecord, get_provider_key, store_provider_key
+from .private_http import private_http
 
 PROVIDER = "common_sense_media"
 SYNC_SETTING = "common_sense_media_sync"
@@ -29,6 +30,7 @@ MESSAGES = {
     "connected": "Common Sense Media connection successful.",
     "invalid_key": "Common Sense Media rejected the key. Verify that it has partner access.",
     "rate_limited": "Common Sense Media request limit reached. The app will retry later.",
+    "timeout": "Common Sense Media did not respond in time. Try again later.",
     "unavailable": "Common Sense Media did not return usable data. The app will retry later.",
 }
 
@@ -227,7 +229,8 @@ class CommonSenseSync:
                 await asyncio.sleep(delay)
             self.next_request = monotonic() + .65
             try:
-                response = await client.get(REVIEWS, params=params)
+                with private_http():
+                    response = await client.get(REVIEWS, params=params)
                 if response.status_code in (401, 403):
                     raise SyncError("invalid_key", retry_in=86400)
                 if response.status_code == 429:
@@ -239,15 +242,20 @@ class CommonSenseSync:
                 data = response.json()
             except SyncError:
                 raise
-            except (httpx.HTTPError, ValueError):
+            except (httpx.TimeoutException, TimeoutError):
+                raise SyncError("timeout") from None
+            except (httpx.HTTPError, ValueError, OSError):
                 raise SyncError("unavailable") from None
         if not isinstance(data, dict) or not isinstance(data.get("data"), list):
             raise SyncError("unavailable")
         return data
 
     def _client(self, key: SecretStr) -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=self.transport, timeout=15, follow_redirects=False, trust_env=False,
-                                 headers={"x-api-key": key.get_secret_value()})
+        try:
+            return httpx.AsyncClient(transport=self.transport, timeout=15, follow_redirects=False, trust_env=False,
+                                     headers={"x-api-key": key.get_secret_value()})
+        except ValueError:
+            raise SyncError("invalid_key") from None
 
     async def test_connection(self) -> dict:
         with self.sessions() as session:

@@ -10,14 +10,21 @@ from sqlalchemy.orm import Session
 
 from .catalogue import CatalogueService, ProviderError
 from .models import (
-    CatalogueQuery, EpisodeRef, ExternalIds, Page, Rating, RatingCacheRecord,
-    RatingKind, RatingSource, RatingStatus, TitleRef, TitleSummary,
+    CatalogueDetailRecord, CatalogueQuery, EpisodeRef, EpisodeSummary, ExternalIds, Page, Rating, RatingCacheRecord,
+    RatingKind, RatingSource, RatingStatus, TitleDetail, TitleRef, TitleSummary,
 )
 
 RatingRef = TitleRef | EpisodeRef
 RatingLookup = Callable[[RatingRef, ExternalIds], list[Rating]]
 RATING_LIST = TypeAdapter(list[Rating])
 RATING_CACHE_TTL = timedelta(days=7)
+
+
+class IMDbRatingStore(Protocol):
+    @property
+    def enabled(self) -> bool: ...
+
+    def rating(self, tconst: str) -> tuple[float, int, datetime, bool] | None: ...
 
 
 class RatingLookupError(ValueError):
@@ -87,21 +94,45 @@ class LocalLookupAdapter:
 
 class RatingsService:
     def __init__(self, session: Session, catalogue: CatalogueService, adapters: list[RatingAdapter],
-                 classification_region: str | None = None):
+                 classification_region: str | None = None, imdb_cache: IMDbRatingStore | None = None):
         self.session = session
         self.catalogue = catalogue
         self.adapters = adapters
         self.classification_region = classification_region
+        self.imdb_cache = imdb_cache
+        self._details: dict[RatingRef, TitleDetail | EpisodeSummary | None] = {}
 
-    def _external_ids(self, ref: RatingRef) -> ExternalIds:
-        # The episode contract currently exposes no episode IMDb ID. Never reuse the series ID.
-        if isinstance(ref, EpisodeRef):
-            return ExternalIds()
-        try:
-            detail = self.catalogue.get_cached_detail(ref) or self.catalogue.detail(ref)
-            return detail.external_ids
-        except ProviderError:
-            return ExternalIds()
+    def _detail(self, ref: RatingRef) -> TitleDetail | EpisodeSummary | None:
+        if ref not in self._details:
+            cached = None if isinstance(ref, EpisodeRef) else self.catalogue.get_cached_detail(ref)
+            try:
+                if isinstance(ref, EpisodeRef):
+                    detail = self.catalogue.episode_detail(ref)
+                elif cached is not None and (cached.certifications is not None or not self.catalogue.provider):
+                    detail = cached
+                else:
+                    detail = self.catalogue.detail(ref)
+            except ProviderError:
+                detail = cached
+            self._details[ref] = detail
+        return self._details[ref]
+
+    def _dataset_score(self, ref: RatingRef, *, cached_ids_only: bool = False) -> Rating | None:
+        if self.imdb_cache is None or not self.imdb_cache.enabled:
+            return None
+        if cached_ids_only and isinstance(ref, TitleRef):
+            detail = self.catalogue.get_cached_detail(ref)
+        else:
+            detail = self._detail(ref)
+        ident = detail.external_ids.imdb_id if detail else None
+        row = self.imdb_cache.rating(ident) if ident else None
+        if row is None:
+            return None
+        score, votes, published, stale = row
+        return Rating(source="imdb", kind="user", status="known", value=score, scale=10, count=votes,
+                      fetched_at=published, stale=stale, provenance="imdb_dataset",
+                      source_url=f"https://www.imdb.com/title/{ident}/",
+                      attribution="Information courtesy of IMDb (https://www.imdb.com). Used with permission.")
 
     @staticmethod
     def _valid(adapter: RatingAdapter, ratings: list[Rating]) -> bool:
@@ -110,13 +141,34 @@ class RatingsService:
                 and all(r.source == adapter.source for r in ratings))
 
     def get(self, ref: RatingRef, *, force_refresh: bool = False) -> list[Rating]:
-        if force_refresh and not any(
+        local = self._dataset_score(ref)
+        if force_refresh and local is None and not any(
             adapter.configured and not getattr(adapter, "local_only", False) for adapter in self.adapters
-        ):
+        ) and not self.catalogue.provider:
             raise RatingLookupError("not_configured", "Save an OMDb API key in Settings to refresh ratings.")
         regional = self._regional_classification(ref)
-        adapters = [adapter for adapter in self.adapters if regional is None or adapter.source != "omdb"]
+        adapters = [adapter for adapter in self.adapters if (regional is None or adapter.source != "omdb")
+                    and (local is None or adapter.source != "imdb")]
         result = self._get(ref, adapters, force_refresh=force_refresh)
+        if local is not None:
+            # Return the snapshot result directly. It must never enter the regular ratings cache.
+            result.insert(0, local)
+        elif self.imdb_cache is not None and self.imdb_cache.enabled:
+            result = [r.model_copy(update={"status": "unknown", "setup": "No matching local IMDb rating."})
+                      if r.source == "imdb" and r.status == "not_configured" else r for r in result]
+        if self.classification_region is not None and not any(
+            r.source == "imdb" and r.kind == "user" and r.status == "known" for r in result
+        ):
+            detail = self._detail(ref)
+            if detail and detail.vote_average is not None and detail.vote_count:
+                fetched = datetime.now(UTC)
+                if isinstance(ref, TitleRef):
+                    row = self.session.get(CatalogueDetailRecord, ("tmdb", ref.kind, ref.tmdb_id))
+                    if row is not None:
+                        fetched = row.fetched_at.replace(tzinfo=UTC)
+                result.append(Rating(source="tmdb", kind="user", status="known", value=detail.vote_average,
+                                     scale=10, count=detail.vote_count, source_url=detail.source_url, fetched_at=fetched,
+                                     attribution="TMDB user score"))
         result = [rating for rating in result if rating.kind != "classification" or rating.status == "known"]
         if regional:
             result.append(regional)
@@ -126,9 +178,8 @@ class RatingsService:
         region = self.classification_region
         if region is None or isinstance(ref, EpisodeRef) or self.catalogue.provider is None:
             return None
-        try:
-            detail = self.catalogue.detail(ref)
-        except ProviderError:
+        detail = self._detail(ref)
+        if not isinstance(detail, TitleDetail):
             return None
         label = (detail.certifications or {}).get(region)
         if label:
@@ -148,6 +199,12 @@ class RatingsService:
                 result.extend(adapter.get(ref, ExternalIds()))
                 continue
             version = adapter.version
+            if isinstance(ref, EpisodeRef) and getattr(adapter, "cache_group", None) == "omdb":
+                # An episode may be renumbered or its external ID corrected.
+                # Only reuse an OMDb response for the same currently resolved ID.
+                episode = self._detail(ref)
+                ids = episode.external_ids if episode else ExternalIds()
+                version = f"{version}:{ids.imdb_id or 'missing'}"
             cached = None if force_refresh else self.session.get(RatingCacheRecord, (adapter.source, key))
             if cached and cached.version == version and cached.fetched_at > (
                 datetime.now(UTC).replace(tzinfo=None) - RATING_CACHE_TTL
@@ -160,7 +217,8 @@ class RatingsService:
                 except ValidationError:
                     pass
             if ids is None:
-                ids = self._external_ids(ref)
+                detail = self._detail(ref)
+                ids = detail.external_ids if detail else ExternalIds()
             successful = False
             try:
                 ratings = RATING_LIST.validate_python(adapter.get(ref, ids))
@@ -216,9 +274,22 @@ class RatingsService:
         # An absent required source cannot match. Avoid detail lookups when the filter
         # is known to be impossible, and never query unrelated enrichment sources.
         configured = {adapter.source for adapter in adapters if adapter.configured}
+        dataset_enabled = self.imdb_cache is not None and self.imdb_cache.enabled
+        if dataset_enabled:
+            configured.add("imdb")
         candidates = page.items if required_sources <= configured else []
+        wants_imdb = selected[0] == "imdb" and query.min_rating is not None
         for item in candidates:
-            ratings = {(r.source, r.kind): r for r in self._get(item.ref, adapters) if r.status == "known"}
+            local = self._dataset_score(item.ref, cached_ids_only=True) if wants_imdb else None
+            pending = ([a for a in adapters if a.source in required_sources and a.source != "imdb"]
+                       if local else adapters)
+            ratings = {(r.source, r.kind): r for r in self._get(item.ref, pending) if r.status == "known"}
+            # An existing OMDb fallback lookup may just have resolved this ID.
+            # Apply the same preference without issuing another metadata request.
+            if wants_imdb and not local and self._details.get(item.ref):
+                local = self._dataset_score(item.ref)
+            if local:
+                ratings[("imdb", "user")] = local
             score = ratings.get(selected)
             age = ratings.get(("common_sense_media", "age_guidance"))
             if query.min_rating is not None and (
@@ -233,6 +304,8 @@ class RatingsService:
         limitations = list(page.limitations)
         if query.min_rating is not None:
             limitations.append(f"min_rating: filters {query.rating_source} on this returned page only.")
+            if wants_imdb and dataset_enabled:
+                limitations.append("Local IMDb ratings require an exact IMDb ID. Opening a title can supply its missing ID.")
         if query.max_age is not None:
             limitations.append("max_age: filters Common Sense Media editorial age on this returned page only, not certification.")
         limitations.append("Titles with unknown requested ratings or age are excluded; provider totals are unfiltered and may include nonmatches on other pages.")

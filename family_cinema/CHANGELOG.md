@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.14
+
+- Optional private IMDb ratings cache, nightly refresh and last-good snapshot recovery. Enabled only from administrator settings.
+- Test saved TMDB, OMDb and Common Sense Media credentials.
+- Choose household streaming services and regional offers, with supported Android TV Remote app handoffs and manual provider Cast guidance.
+- New installations default to Iceland; saved regions and settings are preserved.
+
 ## 0.1.13
 
 - Administrators can export household settings, the watchlist, watch progress and authorized local library references in Settings. Preview checks the file and the destination before import.

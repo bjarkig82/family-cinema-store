@@ -1,0 +1,164 @@
+import { useState } from "react";
+import { errorText } from "../api/client";
+import { streamingAction, type StreamingChoice, type StreamingOptions, type StreamingReceiver } from "../api/streaming";
+import { useResource } from "../api/useResource";
+import { Loading, Notice } from "./ui";
+
+type Lookup = { kind: "movie" | "tv"; id: number; season?: number; episode?: number; region: string };
+const categories = { flatrate: "Subscription", free: "Free", ads: "Ad-supported", rent: "Rent", buy: "Buy" };
+
+function publicNetflixTitle(raw: string) {
+  // Send only the public title ID. A shared link can include tracking parameters.
+  const match = /^https:\/\/(?:www\.)?netflix\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?title\/([1-9][0-9]{0,15})\/?(?:\?[^#\s\\]*)?$/.exec(raw);
+  return match ? "https://www.netflix.com/title/" + match[1] : null;
+}
+
+function ReceiverAction({ receiver, choice, lookup }: {
+  receiver: StreamingReceiver; choice: StreamingChoice; lookup: Lookup;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  if (receiver.platform === "cast") return (
+    <p>Open {choice.name} on your phone or tablet. If the provider supports Cast for this title and device, use its Cast button to choose {receiver.name} there. You must select the device again in the provider app.</p>
+  );
+  if (receiver.platform !== "androidtv_remote" || !receiver.can_launch)
+    return <p>This device cannot receive an app launch in its current state ({receiver.state}).</p>;
+  if (!choice.launch_kind)
+    return <p>Open {choice.name} on the TV and search for the title.</p>;
+  const titleLaunch = choice.launch_kind === "title";
+  if (titleLaunch && !choice.title_version)
+    return <p>Check availability again to confirm the saved title link.</p>;
+  async function launch() {
+    if (busy || message) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await streamingAction<{ status: string; launch_kind: string }>("streaming/launch", "POST", {
+        ...lookup, provider_id: choice.provider_id, receiver_id: receiver.entity_id,
+        registry_id: receiver.registry_id, launch_kind: choice.launch_kind,
+        ...(titleLaunch ? {title_version: choice.title_version} : {}),
+      });
+      if (result.status !== "requested" || result.launch_kind !== choice.launch_kind)
+        throw new Error("Unexpected launch response.");
+      setMessage(titleLaunch ? "Title launch requested." : "App launch requested.");
+    } catch (e) {
+      setError(errorText(e) + " Check the TV before trying again.");
+    } finally { setBusy(false); }
+  }
+  return (
+    <>
+      <p>{titleLaunch
+        ? <>Open the household-supplied Netflix title link on {receiver.name}. Family Cinema cannot verify its title match or your account access.</>
+        : <>Open {choice.app_name || choice.name} on {receiver.name}, then choose your title in the app.</>}</p>
+      <button type="button" disabled={busy || !!message} onClick={() => void launch()}>Request TV launch</button>
+      {message && <p role="status">{message} Check the TV for playback.</p>}
+      <Notice message={error} />
+    </>
+  );
+}
+
+function PlaybackTargets({ choice, lookup }: {
+  choice: StreamingChoice; lookup: Lookup;
+}) {
+  const receivers = useResource<StreamingReceiver[]>("streaming/receivers");
+  const [target, setTarget] = useState("");
+  const receiver = receivers.data?.find(r => r.registry_id === target);
+  if (receivers.loading) return <Loading />;
+  if (receivers.error) return <Notice message={receivers.error} retry={receivers.reload} />;
+  if (!receivers.data?.length) return <p>No playback targets found. Open {choice.name} on your device.</p>;
+  return (
+    <>
+      <label>Playback target
+        <select value={target} onChange={event => setTarget(event.target.value)}>
+          <option value="">Choose a device</option>
+          {receivers.data.map(r => <option key={r.registry_id} value={r.registry_id}>{r.name} · {r.platform === "cast" ? "Cast in provider app" : "Android TV"} · {r.state}</option>)}
+        </select>
+      </label>
+      {receiver && <ReceiverAction key={receiver.registry_id} receiver={receiver} choice={choice} lookup={lookup} />}
+    </>
+  );
+}
+
+function OfferDetails({ choice, lookup, admin, reload }: {
+  choice: StreamingChoice; lookup: Lookup; admin: boolean; reload: () => void;
+}) {
+  const [url, setUrl] = useState(choice.title_url ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const savedLink = choice.accepts_title_link && choice.service === "netflix" && choice.title_url && publicNetflixTitle(choice.title_url);
+  async function saveLink(value: string | null) {
+    if (busy) return;
+    const canonical = value === null ? null : publicNetflixTitle(value);
+    if (value !== null && !canonical) {
+      setError("Enter a public Netflix title URL.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await streamingAction("streaming/netflix-link", "PUT", { ...lookup, provider_id: choice.provider_id, url: canonical });
+      reload();
+    } catch (e) {
+      setError(errorText(e));
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <p className="hint">Check access and any price with {choice.name}.</p>
+      {savedLink && <p><a href={savedLink} target="_blank" rel="noopener noreferrer">Open household-supplied Netflix title link</a></p>}
+      {lookup.episode !== undefined && choice.scope !== "episode" && <p>This {choice.scope} listing does not confirm availability of the selected episode.</p>}
+      {choice.accepts_title_link && choice.service === "netflix" && admin && lookup.episode === undefined && (
+        <form onSubmit={event => { event.preventDefault(); void saveLink(url.trim()); }}>
+          <label>Netflix title URL
+            <input type="url" maxLength={256} value={url} autoComplete="off" disabled={busy} placeholder="https://www.netflix.com/title/…" onChange={event => setUrl(event.target.value)} />
+          </label>
+          <div className="button-row">
+            <button disabled={busy || !url.trim() || url.trim() === choice.title_url}>Save Netflix title link</button>
+            {choice.title_url && <button type="button" disabled={busy} onClick={() => void saveLink(null)}>Remove Netflix title link</button>}
+          </div>
+          <Notice message={error} />
+        </form>
+      )}
+      {!busy && (admin ? <PlaybackTargets choice={choice} lookup={lookup} /> : <p>Open {choice.name} in the provider app. An administrator can choose a playback target here.</p>)}
+    </>
+  );
+}
+
+function Listings({ lookup, selected, select, reload }: {
+  lookup: Lookup; selected: string; select: (value: string) => void; reload: () => void;
+}) {
+  const query = new URLSearchParams(Object.entries(lookup).map(([key, value]) => [key, String(value)]));
+  const options = useResource<StreamingOptions>("streaming/options?" + query);
+  if (options.loading) return <Loading />;
+  if (options.error) return <Notice message={options.error} retry={options.reload} />;
+  if (options.data?.region !== lookup.region || !options.data.choices?.length)
+    return <p>No current service choices for this selection in {lookup.region}.</p>;
+  const choice = options.data.choices.find(c => String(c.provider_id) === selected);
+  const sorted = [...options.data.choices].sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name));
+  return (
+    <>
+      <label>Streaming service
+        <select value={choice ? selected : ""} onChange={event => select(event.target.value)}>
+          <option value="">Choose a service</option>
+          {sorted.map(c => <option key={c.provider_id} value={c.provider_id}>
+            {c.name} · {c.offer_types.map(type => categories[type]).join(" / ")}{c.configured && " · Household service"}
+          </option>)}
+        </select>
+      </label>
+      {choice && <OfferDetails key={choice.provider_id} choice={choice} lookup={lookup} admin={options.data.can_manage} reload={reload} />}
+    </>
+  );
+}
+
+export default function StreamingChoices({ lookup }: { lookup: Lookup }) {
+  const [selected, select] = useState("");
+  const [revision, setRevision] = useState(0);
+  return (
+    <section aria-label="Streaming choices" className="streaming-choices">
+      <h3>Streaming choices</h3>
+      <Listings key={revision} lookup={lookup} selected={selected} select={select} reload={() => setRevision(n => n + 1)} />
+    </section>
+  );
+}

@@ -14,7 +14,10 @@ from fastapi.staticfiles import StaticFiles
 
 from .api.availability import router as availability_router
 from .api.connections import router as connections_router
+from .api.provider_checks import router as provider_checks_router
+from .api.imdb_cache import router as imdb_cache_router
 from .api.state_transfer import router as state_transfer_router
+from .api.streaming import router as streaming_router
 from .availability import AvailabilityCoordinator, utc_now
 from .api.catalogue import router as catalogue_router
 from .api.ratings import router as ratings_router
@@ -35,11 +38,12 @@ from .api.progress import router as progress_router
 from .ratings import RatingAdapter
 from .providers.commonsense import CommonSenseSync, PROVIDER as COMMON_SENSE, public_sync_state
 from .providers.screenwise import ScreenwiseClient
-from .providers.omdb import test_connection as test_omdb_connection
+from .providers.imdb_snapshot import IMDbSnapshot
+from .imdb_cache import IMDbCacheService
 from .db import create_database, make_session_factory, migrate
 from .settings import (
     PROVIDERS, ProviderKeyInput, Settings, SettingsPatch,
-    get_public_settings, patch_public_settings, store_provider_key, get_provider_key,
+    get_public_settings, patch_public_settings, store_provider_key,
 )
 
 
@@ -49,6 +53,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                acquisition_sources: list[AcquisitionSource] | None = None,
                ha_adapter: HAAdapter | None = None, monitor_playback: bool = False,
                omdb_transport: httpx.BaseTransport | None = None,
+               imdb_transport: httpx.BaseTransport | None = None,
                screenwise_transport: httpx.BaseTransport | None = None,
                common_sense_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     @asynccontextmanager
@@ -66,6 +71,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
             except OSError:
                 logging.getLogger(__name__).warning("Could not remove obsolete IMDb dataset")
             app.state.session_factory = make_session_factory(engine)
+            app.state.imdb_cache = IMDbCacheService(settings.data_dir, IMDbSnapshot(settings.data_dir, transport=imdb_transport))
             app.state.common_sense = CommonSenseSync(app.state.session_factory, common_sense_transport)
 
             def library_factory(session):
@@ -89,9 +95,11 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                        if monitor_playback and (settings.supervisor_token or ha_adapter) else None)
             sync = asyncio.create_task(app.state.playback_service.sync_worker()) if monitor is not None else None
             common_sense_worker = asyncio.create_task(app.state.common_sense.worker())
+            app.state.imdb_cache.start()
             try:
                 yield
             finally:
+                await asyncio.to_thread(app.state.imdb_cache.close)
                 common_sense_worker.cancel()
                 try:
                     await common_sense_worker
@@ -192,20 +200,13 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                           else store_provider_key(session, provider, payload.key))
             return {"configured": configured}
 
-    @app.post("/api/settings/common_sense_media/test")
-    async def check_common_sense():
-        return await app.state.common_sense.test_connection()
-
-    @app.post("/api/settings/omdb/test")
-    def check_omdb():
-        with app.state.session_factory() as session:
-            key = get_provider_key(session, "omdb")
-        return test_omdb_connection(key, app.state.omdb_transport)
-
+    app.include_router(provider_checks_router)
     app.include_router(catalogue_router)
     app.include_router(availability_router)
     app.include_router(connections_router)
+    app.include_router(imdb_cache_router)
     app.include_router(state_transfer_router)
+    app.include_router(streaming_router)
     app.include_router(ratings_router)
     app.include_router(watchlist_router)
     app.include_router(library_router)

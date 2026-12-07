@@ -14,3 +14,7 @@ test-results/
 *.sqlite3-*
 .dev-data/
 .dev-media/
+imdb-cache/
+imdb-cache-control/
+title.ratings.tsv
+title.ratings.tsv.gz

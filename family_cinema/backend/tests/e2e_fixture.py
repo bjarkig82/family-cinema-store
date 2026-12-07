@@ -33,8 +33,8 @@ class CatalogueFixture:
                              external_ids={"imdb_id": "tt0000042"})
             return httpx.Response(200, json={**movie, "poster_path": None, "backdrop_path": None})
         if request.url.path == "/3/movie/41/watch/providers":
-            return httpx.Response(self.availability_status, json={"id": 41, "results": {"US": {
-                "link": "https://www.themoviedb.org/movie/41/watch?locale=US",
+            return httpx.Response(self.availability_status, json={"id": 41, "results": {"IS": {
+                "link": "https://www.themoviedb.org/movie/41/watch?locale=IS",
                 "flatrate": [{"provider_id": 1, "provider_name": "Fixture Cinema", "display_priority": 1}],
             }}})
         raise AssertionError(request.url.path)

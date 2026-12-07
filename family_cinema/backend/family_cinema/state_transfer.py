@@ -173,6 +173,9 @@ def export_state(session: Session, settings: Settings) -> bytes:
                                   progress=_checkpoints(session), media=export_media(session, settings),
                                   reauthorization=sorted(_credential_names(session, _setting_names(session))))
             body = state.model_dump(mode="json")
+            if not state.settings.streaming.enabled_services and not state.settings.streaming.netflix_titles:
+                # Preserve compatibility with readers that predate streaming preferences.
+                del body["settings"]["streaming"]
             result = _canonical({"format": FORMAT, "version": VERSION, "state": body,
                                  "sha256": sha256(_canonical(body)).hexdigest()})
         except (TransferError, MediaTransferError):

@@ -1,0 +1,143 @@
+// @vitest-environment jsdom
+import { expect, it } from "vitest";
+import { fireEvent, waitFor, within } from "@testing-library/react";
+import { mount, movie, screen, type Handler } from "./fixture";
+
+const netflix = {
+  provider_id: 8, name: "Netflix", service: "netflix", offer_types: ["flatrate"], scope: "title", app_name: "Netflix",
+  accepts_title_link: true, configured: true, title_url: null, launch_kind: "app",
+};
+const rental = {
+  ...netflix, provider_id: 337, name: "Disney Plus", service: "disney_plus", offer_types: ["rent", "buy"],
+  app_name: "Disney+", accepts_title_link: false, configured: false,
+};
+const receiver = {entity_id: "media_player.tv", registry_id: "tv", platform: "androidtv_remote", name: "TV", state: "on", can_launch: true};
+const cast = {...receiver, entity_id: "media_player.cast", registry_id: "cast", platform: "cast", name: "Cast receiver", can_launch: false};
+
+async function openStreaming(admin = true, custom: Handler = () => undefined) {
+  const calls = mount("/title/movie/42", (path, init) => {
+    const result = custom(path, init);
+    if (result !== undefined) return result;
+    if (path === "availability/refresh") return [{
+      region: "US", provider: "tmdb", status: "available", scope_status: "available", scope: "title",
+      checked_at: new Date().toISOString(), expires_at: new Date(Date.now()+3600000).toISOString(),
+      offers: [], link: "https://www.themoviedb.org/movie/42/watch?locale=US",
+    }];
+    if (path.startsWith("streaming/options?")) return {region: "US", choices: [rental, netflix], can_manage: admin};
+    if (path === "streaming/receivers") return [cast, receiver, {...receiver, registry_id: "offline", state: "off", can_launch: false}];
+  });
+  fireEvent.click(await screen.findByRole("button", {name: "Check availability"}));
+  const select = await screen.findByLabelText("Streaming service");
+  return {calls, select, panel: within(screen.getByRole("region", {name: "Streaming choices"}))};
+}
+const choose = (element: HTMLElement, value: string) => fireEvent.change(element, {target: {value}});
+
+it("saves household preferences explicitly and removes a saved link even without current offers", async () => {
+  let enabled: string[] = [];
+  let saved = true;
+  const calls = mount("/settings", (path, init) => {
+    if (path === "streaming/netflix-link") { saved = false; return new Response(null, {status: 204}); }
+    if (path === "settings/streaming") {
+      if (init.method === "PUT") enabled = JSON.parse(String(init.body)).enabled_services;
+      return {services: [{id: "netflix", name: "Netflix"}], enabled_services: enabled, can_manage: true,
+        saved_links: saved ? [{id: 42, kind: "movie", region: "US", url: "https://www.netflix.com/title/23"}] : []};
+    }
+  });
+  fireEvent.click(await screen.findByRole("checkbox", {name: "Netflix"}));
+  expect(calls.some(c => c.init.method === "PUT")).toBe(false);
+  fireEvent.click(screen.getByRole("button", {name: "Save streaming services"}));
+  await screen.findByText("Streaming services saved.");
+  const put = calls.find(c => c.init.method === "PUT")!.init;
+  expect(JSON.parse(String(put.body))).toEqual({enabled_services: ["netflix"]});
+  expect(new Headers(put.headers).get("X-Family-Cinema-Streaming")).toBe("1");
+  fireEvent.click(screen.getByRole("button", {name: "Remove Netflix link for movie 42 in US"}));
+  await screen.findByText("Netflix title link removed.");
+  expect(JSON.parse(String(calls.find(c => c.init.method === "DELETE")!.init.body))).toEqual({kind: "movie", id: 42, region: "US"});
+});
+
+it("compares offers, leaves selection manual, and dispatches an unmarked rental's app only on request", async () => {
+  const {calls, select, panel} = await openStreaming(true, path => path === "streaming/launch" ? {status: "requested", launch_kind: "app"} : undefined);
+  expect(within(select).getAllByRole("option").map(o => o.textContent)).toEqual([
+    "Choose a service", "Netflix · Subscription · Household service", "Disney Plus · Rent / Buy",
+  ]);
+  choose(select, "337");
+  const target = await panel.findByLabelText("Playback target");
+  choose(target, "cast");
+  expect(panel.getByText(/select the device again in the provider app/i)).toBeTruthy();
+  expect(panel.queryByText("Request TV launch")).toBeNull();
+  choose(target, "offline");
+  expect(panel.getByText(/cannot receive an app launch/)).toBeTruthy();
+  choose(target, "tv");
+  expect(calls.some(c => c.path === "streaming/launch")).toBe(false);
+  fireEvent.click(panel.getByRole("button", {name: "Request TV launch"}));
+  await panel.findByText(/App launch requested/);
+  const launch = calls.find(c => c.path === "streaming/launch")!.init;
+  expect(JSON.parse(String(launch.body))).toEqual({kind: "movie", id: 42, region: "US", provider_id: 337,
+    receiver_id: receiver.entity_id, registry_id: receiver.registry_id, launch_kind: "app"});
+  expect(new Headers(launch.headers).get("X-Family-Cinema-Streaming")).toBe("1");
+  choose(select, "8");
+  expect(panel.queryByText(/App launch requested/)).toBeNull();
+});
+
+it("validates the Netflix link before saving, removes tracking and labels the household link at launch", async () => {
+  let url: string | null = null;
+  const {calls, select, panel} = await openStreaming(true, (path, init) => {
+    if (path.startsWith("streaming/options?")) return {region: "US", choices: [{...netflix, title_url: url, title_version: url ? "a".repeat(64) : null, launch_kind: url ? "title" : "app"}], can_manage: true};
+    if (path === "streaming/netflix-link") { url = JSON.parse(String(init.body)).url; return new Response(null, {status: 204}); }
+    if (path === "streaming/launch") return new Response(null, {status: 502});
+  });
+  choose(select, "8");
+  const input = await panel.findByLabelText("Netflix title URL");
+  choose(input, "https://example.invalid/title/12");
+  fireEvent.click(panel.getByRole("button", {name: "Save Netflix title link"}));
+  await panel.findByText("Enter a public Netflix title URL.");
+  expect(calls.some(c => c.path === "streaming/netflix-link")).toBe(false);
+  choose(input, "https://www.netflix.com/is/title/12?trkid=fixture");
+  fireEvent.click(panel.getByRole("button", {name: "Save Netflix title link"}));
+  expect((await panel.findByRole("link", {name: "Open household-supplied Netflix title link"})).getAttribute("href")).toBe("https://www.netflix.com/title/12");
+  expect(JSON.parse(String(calls.find(c => c.path === "streaming/netflix-link")!.init.body)).url).toBe("https://www.netflix.com/title/12");
+  choose(await panel.findByLabelText("Playback target"), "tv");
+  expect(panel.getByText(/cannot verify its title match/)).toBeTruthy();
+  fireEvent.click(panel.getByRole("button", {name: "Request TV launch"}));
+  await panel.findByText(/Check the TV before trying again/);
+  expect(calls.filter(c => c.path === "streaming/launch")).toHaveLength(1);
+  expect(JSON.parse(String(calls.find(c => c.path === "streaming/launch")!.init.body)).title_version).toBe("a".repeat(64));
+});
+
+it("lets a viewer inspect the offer without requesting administrative controls or device discovery", async () => {
+  const {calls, select, panel} = await openStreaming(false);
+  choose(select, "8");
+  await panel.findByText(/An administrator can choose a playback target/);
+  expect(panel.queryByLabelText("Netflix title URL")).toBeNull();
+  expect(calls.some(c => c.path === "streaming/receivers")).toBe(false);
+});
+
+it("avoids showing a service selector for an expired regional result", async () => {
+  const calls = mount("/title/movie/42", path => path === "availability/refresh" ? [{
+    provider: "tmdb", region: "US", status: "stale", scope: "title", scope_status: "available",
+    observed_status: "available", offers: [{name: "Netflix", type: "flatrate"}],
+  }] : undefined);
+  fireEvent.click(await screen.findByRole("button", {name: "Check availability"}));
+  await waitFor(() => expect(screen.getByText("stale", {exact:true})).toBeTruthy());
+  expect(screen.queryByLabelText("Streaming service")).toBeNull();
+  expect(calls.some(c => c.path.startsWith("streaming/options"))).toBe(false);
+});
+
+it("preserves the exact episode selection but labels a season-only listing", async () => {
+  const series = {kind: "tv", tmdb_id: 9};
+  const calls = mount("/title/tv/9", path => {
+    if (path === "titles/tv/9") return {...movie, ref: series, seasons: [{season: 0, name: "Specials"}]};
+    if (path.endsWith("seasons/0")) return [{ref: {series, season: 0, episode: 2}, title: "B"}];
+    if (path === "availability/refresh") return [{provider: "tmdb", region: "US", status: "unknown", scope_status: "available",
+      scope: "season", checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 3600000).toISOString(), offers: []}];
+    if (path.startsWith("streaming/options?")) return {region: "US", can_manage: true, choices: [{...netflix, scope: "season", accepts_title_link: false}]};
+    if (path === "streaming/receivers") return [];
+  });
+  choose(await screen.findByLabelText("Season"), "0");
+  choose(await screen.findByLabelText("Episode"), "2");
+  fireEvent.click(screen.getByRole("button", {name: "Check availability"}));
+  choose(await screen.findByLabelText("Streaming service"), "8");
+  await screen.findByText(/season listing does not confirm availability of the selected episode/i);
+  expect(screen.queryByLabelText("Netflix title URL")).toBeNull();
+  expect(calls.some(c => c.path === "streaming/options?kind=tv&id=9&season=0&episode=2&region=US")).toBe(true);
+});

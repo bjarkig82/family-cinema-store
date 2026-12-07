@@ -17,6 +17,7 @@ from ..models import (
 )
 
 from ..ratings import certification_label
+from .private_http import private_http
 
 TMDB_ATTRIBUTION = Attribution(
     provider="tmdb",
@@ -108,6 +109,7 @@ class WireEpisode(WireModel):
     still_path: str | None = None
     vote_average: Vote | None = None
     vote_count: NonnegativeInt | None = None
+    external_ids: WireExternalIds = Field(default_factory=WireExternalIds)
 
 
 class WireEpisodes(WireModel):
@@ -128,6 +130,21 @@ def image_url(path: str | None, size: str) -> str | None:
 
 def title_url(ref: TitleRef) -> str:
     return f"https://www.themoviedb.org/{ref.kind}/{ref.tmdb_id}"
+
+
+def normalize_episode(raw: WireEpisode, ref: EpisodeRef) -> EpisodeSummary:
+    if (raw.season_number != ref.season or raw.episode_number != ref.episode
+            or raw.show_id is not None and raw.show_id != ref.series.tmdb_id):
+        raise ValueError("Mismatched episode identity")
+    return EpisodeSummary(
+        ref=ref, tmdb_id=raw.id, title=raw.name, overview=raw.overview or "",
+        external_ids=ExternalIds(imdb_id=raw.external_ids.imdb_id, tvdb_id=raw.external_ids.tvdb_id),
+        air_date=parse_date(raw.air_date), runtime_minutes=raw.runtime or None,
+        still_url=image_url(raw.still_path, "w780"), vote_count=raw.vote_count,
+        vote_average=raw.vote_average if raw.vote_count else None,
+        source_url=f"{title_url(ref.series)}/season/{ref.season}/episode/{ref.episode}",
+        attribution=TMDB_ATTRIBUTION,
+    )
 
 
 def normalize_summary(raw: WireTitle, kind: TitleKind) -> TitleSummary:
@@ -241,6 +258,10 @@ def search_page_filters(items: list[TitleSummary], query: CatalogueQuery, limita
     return items
 
 
+class ProviderTimeout(ProviderError):
+    pass
+
+
 class TMDBProvider:
     provider = "tmdb"
 
@@ -250,7 +271,7 @@ class TMDBProvider:
 
     def _get(self, path: str, params: dict | None = None):
         try:
-            with httpx.Client(
+            with private_http(), httpx.Client(
                 base_url="https://api.themoviedb.org/3/",
                 headers={"Authorization": f"Bearer {self._token.get_secret_value()}", "Accept": "application/json"},
                 timeout=httpx.Timeout(10.0, connect=5.0),
@@ -265,8 +286,25 @@ class TMDBProvider:
                     raise ProviderRateLimited()
                 response.raise_for_status()
                 return response.json()
-        except (httpx.HTTPError, ValueError):
+        except (httpx.TimeoutException, TimeoutError):
+            raise ProviderTimeout() from None
+        except (httpx.HTTPError, ValueError, OSError):
             raise ProviderError() from None
+
+    def test_connection(self) -> dict:
+        try:
+            data = self._get("authentication")
+            if not isinstance(data, dict) or data.get("success") is not True:
+                raise ProviderError()
+        except ProviderUnauthorized:
+            return {"status": "invalid_key", "message": "TMDB rejected the API Read Access Token."}
+        except ProviderRateLimited:
+            return {"status": "rate_limited", "message": "TMDB request limit reached. Try again later."}
+        except ProviderTimeout:
+            return {"status": "timeout", "message": "TMDB did not respond in time. Try again later."}
+        except ProviderError:
+            return {"status": "unavailable", "message": "TMDB could not confirm the connection. Try again later."}
+        return {"status": "connected", "message": "TMDB connection successful."}
 
     def search(self, query: CatalogueQuery) -> Page[TitleSummary]:
         params = {"page": str(query.page), "include_adult": "false"}
@@ -324,20 +362,19 @@ class TMDBProvider:
             results = []
             seen = set()
             for episode in raw.episodes:
-                if episode.season_number != season or (episode.show_id is not None and episode.show_id != ref.tmdb_id):
-                    raise ValueError("Mismatched episode identity")
                 episode_ref = EpisodeRef(series=ref, season=season, episode=episode.episode_number)
                 if episode_ref in seen:
                     raise ValueError("Duplicate episode identity")
                 seen.add(episode_ref)
-                results.append(EpisodeSummary(
-                    ref=episode_ref, tmdb_id=episode.id, title=episode.name, overview=episode.overview or "",
-                    air_date=parse_date(episode.air_date), runtime_minutes=episode.runtime or None,
-                    still_url=image_url(episode.still_path, "w780"), vote_count=episode.vote_count,
-                    vote_average=episode.vote_average if episode.vote_count else None,
-                    source_url=f"{title_url(ref)}/season/{season}/episode/{episode.episode_number}",
-                    attribution=TMDB_ATTRIBUTION,
-                ))
+                results.append(normalize_episode(episode, episode_ref))
             return results
+        except (ValidationError, ValueError):
+            raise ProviderError() from None
+
+    def episode_detail(self, ref: EpisodeRef) -> EpisodeSummary:
+        try:
+            path = f"tv/{ref.series.tmdb_id}/season/{ref.season}/episode/{ref.episode}"
+            raw = WireEpisode.model_validate(self._get(path, {"append_to_response": "external_ids"}))
+            return normalize_episode(raw, ref)
         except (ValidationError, ValueError):
             raise ProviderError() from None

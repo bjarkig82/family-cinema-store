@@ -15,6 +15,29 @@ The app trusts the Supervisor TCP peer on its internal Ingress port 8099. The on
 
 In the app's **Settings**, all supported providers show their credential status. Under **TMDB**, enter your own **API Read Access Token** and choose **Add key** or **Replace key**. **Remove stored key** clears it. The backend stores the token in its private SQLite database and uses it for TMDB requests. A household installing its own copy supplies its own authorized credentials. This product uses the TMDB API but is not endorsed or certified by TMDB. [TMDB access and attribution](https://developer.themoviedb.org/docs/faq)
 
+Once a credential is saved, choose **Test connection** on its TMDB, OMDb or Common Sense Media card. The check uses the stored credential. Save a replacement before testing it. The result distinguishes a rejected credential, a rate limit, a timeout and a provider that could not confirm the connection.
+
+## Household streaming services
+
+Choose your household's services in **Settings**. These preferences help you choose between competing offers. Sign in and manage subscriptions, rentals and purchases in the provider's own app. New installations use Iceland (IS) for availability. Existing installations keep their saved region.
+
+Household service choices and saved Netflix title IDs are included in app state transfers. To import a bundle containing these choices, use a destination with streaming-service settings. Existing 0.1.13 bundles can still be imported.
+
+In **Title Details**, choose **Check availability** to request regional listings, then select a provider. A subscription offer can carry an additional fee for your plan. Rental, purchase, free and ad-supported offers are shown separately. A season listing does not establish coverage of a specific episode. The regional watch page can help you find the provider's own link. [TMDB watch providers and JustWatch attribution](https://developer.themoviedb.org/reference/movie-watch-providers)
+
+On a TV paired through Home Assistant's **Android TV Remote** integration, select the TV and use the displayed launch button. A successful request means Home Assistant accepted the command. Check the TV for the app, title, account and playback. For Netflix, an official title URL supplied by the household lets Family Cinema request that title page. The numeric ID comes from Netflix and must match the intended title. [Home Assistant Android TV launch support](https://www.home-assistant.io/integrations/androidtv_remote/#launching-activities)
+
+| Provider on a current regional listing | Action on a powered-on Android TV Remote device |
+| --- | --- |
+| Netflix | Open the app, or open the household's saved Netflix title page for the selected movie or series. |
+| Prime Video, Disney+ | Open the provider app. Select the title in the app. |
+| Crunchyroll, Apple TV, HBO Max | Request the installed Android TV app by its published package ID. Some devices decline this request. |
+| Other listings, including channels sold through another provider | Follow the regional watch listing when TMDB supplies one. |
+
+Only recognized direct-provider IDs and names enable the corresponding TV action. Provider plans and regional catalogs can change. Home Assistant documents device-dependent limits for app launches by package ID. [Android TV Remote app launches](https://www.home-assistant.io/integrations/androidtv_remote/#launching-apps) · [Crunchyroll](https://play.google.com/store/apps/details?id=com.crunchyroll.crunchyroid) · [Apple TV](https://play.google.com/store/apps/details?id=com.apple.atve.androidtv.appletv) · [HBO Max](https://play.google.com/store/apps/details?id=com.wbd.stream)
+
+For a classic Chromecast, start playback in the provider's app and use its Cast control when available for your plan and device. Choose the receiver again in that app. Local-library Cast continues to use the existing playback controls. [Netflix device and plan support](https://help.netflix.com/en/node/100131) · [Prime Video Chromecast instructions](https://www.primevideo.com/help/?nodeId=GLK7BRU8S9LCUV8K) · [Disney+ casting](https://help.disneyplus.com/article/disneyplus-cast-airplay-tv) · [Crunchyroll Chromecast support](https://help.crunchyroll.com/article/how-can-i-fix-video-playing-issues-on-chromecast)
+
 ## Provider website bookmarks
 
 In **Settings → Provider website**, enter a public HTTPS homepage and choose **Save homepage**. Open a movie or series in **Title Details** to save its page on the same website. Use ordinary page addresses without credentials, query strings or fragments. Choose **Open homepage** or **Open title page** to visit the displayed host in a new tab. Sign in and check availability on the provider’s website.
@@ -25,7 +48,15 @@ Bookmarks stay in the current browser profile for this Home Assistant address. *
 
 Ratings never substitute TMDB's score for IMDb, audience for critic, or a certification for editorial age. Each response distinguishes known, unknown and not-configured sources, includes a source link and attribution when known, and retains fetch times. The ratings cache is private and source-specific.
 
-- **IMDb, Metacritic and Rotten Tomatoes critic:** Request a personal non-commercial [OMDb API key](https://www.omdbapi.com/apikey.aspx), activate it, then enter it under **OMDb** in Settings → Provider credentials and choose **Add key** or **Replace key**. Saving automatically tests a known movie and shows sample ratings or a safe error; use **Test connection** to recheck an existing key. Scores are looked up by exact IMDb ID on demand and cached per title with their original fetch timestamps for seven days, including valid responses with missing scores. Ratings refresh when a title is next requested after expiry. Choose **Refresh ratings** in the title details to check OMDb immediately. Connection failures do not replace the cache or count as a successful refresh. The old local IMDb dataset and refresh controls are removed. OMDb is separate from TMDB, which remains required for discovery, artwork and availability. OMDb data is provided under CC BY-NC 4.0. Discover and title details show available scores and link each one to its source. A score opens the provider’s title search when a direct title link is unavailable.
+In **Settings → IMDb ratings cache**, choose **Enable IMDb cache** to download the ratings file for your individual, personal, non-commercial use. Family Cinema downloads from the official IMDb dataset host into private app storage. IMDb updates the file daily. Review the terms before enabling. [IMDb datasets](https://developer.imdb.com/non-commercial-datasets/) · [IMDb licensing and attribution](https://help.imdb.com/article/imdb/general-information/can-i-use-imdb-data-in-my-software/G5JTRESSHJBBHTGX)
+
+The cache checks nightly at 03:00 UTC. Settings shows the row count, last check, last snapshot update and next check. **Refresh IMDb cache** checks earlier, subject to a cooldown. An interrupted or invalid download leaves the last good snapshot available. **Disable IMDb cache** stops checks and use of its ratings. The private snapshot stays on disk for the next opt-in. Both the snapshot and opt-in are excluded from state transfers and Home Assistant app backups. After restoration, enable the cache again to rebuild it.
+
+For scale, a 1.75-million-row synthetic file produced a 47.35 MiB database. During replacement the two snapshots together occupied 94.70 MiB. The importer also keeps a 96 MiB free-space reserve. On that workload, allow about 145 MiB free before a refresh, in addition to any existing snapshot. Actual dataset size and refresh time depend on the file and host.
+
+Title Details uses an exact IMDb title or episode ID to display a rating and vote count. If a match is unavailable, the usual provider fallbacks apply. Metacritic, Rotten Tomatoes and content guidance still use their own sources. Dataset ratings display the required credit: Information courtesy of IMDb (https://www.imdb.com). Used with permission.
+
+- **IMDb, Metacritic and Rotten Tomatoes critic:** Request a personal non-commercial [OMDb API key](https://www.omdbapi.com/apikey.aspx), activate it, then enter it under **OMDb** in Settings → Provider credentials and choose **Add key** or **Replace key**. Saving automatically tests a known movie and shows sample ratings or a safe error; use **Test connection** to recheck an existing key. Scores are looked up by exact IMDb ID on demand and cached per title with their original fetch timestamps for seven days, including valid responses with missing scores. Ratings refresh when a title is next requested after expiry. Choose **Refresh ratings** in the title details to check OMDb immediately. Connection failures do not replace the cache or count as a successful refresh. OMDb is separate from TMDB, which remains required for discovery, artwork and availability. OMDb data is provided under CC BY-NC 4.0. Discover and title details show available scores and link each one to its source. A score opens the provider’s title search when a direct title link is unavailable.
 
 - **Rotten Tomatoes audience:** Displayed separately when OMDb supplies an audience percentage.
 - **Content classifications:** Discover and title details use TMDB’s certification for the configured region, then the OMDb classification when available.
