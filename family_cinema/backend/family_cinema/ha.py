@@ -14,15 +14,15 @@ from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 import httpx
 from pydantic import SecretStr
-from websockets.asyncio.client import connect
 
 from .ha_streaming import ENTITY, StreamingReceiver, registered_players, registered_video_states
+from .ha_transport import (HACommandUncertain, HAError, REST_TIMEOUT, WS, WS_SEND_TIMEOUT,
+                           SupervisorWebSocketConnect, discovery_deadline, supervisor_websocket)
 from .models import Receiver
 from .storage import SELECTION_PATH
 from .streaming import LaunchTarget, valid_target
 
 REST = 'http://supervisor/core/api/'
-WS = 'ws://supervisor/core/websocket'
 CORE_MEDIA_ORIGIN = 'http://homeassistant:8123'
 MAX_PROOF_BYTES = 128*1024**3
 PROOF_TIMEOUT = 120
@@ -33,14 +33,6 @@ MIMES = {'mp4': 'video/mp4', 'webm': 'video/webm'}
 FEATURES = {'play_media': 512, 'pause': 1, 'seek': 2, 'stop': 4096, 'play': 16384}
 OFFLINE = {'unavailable', 'unknown', 'standby'}
 ACTIVE_STATES = {'playing', 'paused', 'buffering'}
-
-
-class HAError(RuntimeError):
-    """Safe message only; never include response body, credentials or URLs."""
-
-
-class HACommandUncertain(HAError):
-    """A service call was attempted but its outcome isn't proven."""
 
 
 def number(value):
@@ -114,12 +106,6 @@ class PlayerState:
                         supported_features=self.supported_features)
 
 
-class SupervisorWebSocketConnect(connect):
-    """Pinned websockets 15.0.1 hook: never follow any HTTP redirect."""
-    def process_redirect(self, exc):
-        return exc
-
-
 @dataclass(frozen=True)
 class ContentProof:
     size: int
@@ -135,18 +121,6 @@ class VerifiedMedia:
     content: ContentProof
     origins: tuple[str,...]
     issued_at: float
-
-
-@asynccontextmanager
-async def supervisor_websocket(url):
-    # Fixed Supervisor endpoint only. Ignore ambient proxy settings.
-    if url != WS:
-        raise HAError("Unsupported Home Assistant WebSocket endpoint")
-    logger = logging.getLogger("family_cinema.ha.websocket")
-    logger.setLevel(logging.WARNING)  # never debug-log authentication frames
-    async with SupervisorWebSocketConnect(url, proxy=None, logger=logger, open_timeout=10, close_timeout=2,
-                       ping_interval=20, ping_timeout=20, max_size=16*1024*1024) as socket:
-        yield socket
 
 
 class HAAdapter:
@@ -165,20 +139,23 @@ class HAAdapter:
     async def _rest(self, method, path, payload=None):
         self._configured()
         try:
-            async with httpx.AsyncClient(transport=self._transport, trust_env=False,
-                                         follow_redirects=False, timeout=10,
-                                         headers={'Authorization': f'Bearer {self._token}'}) as client:
+            async with asyncio.timeout(REST_TIMEOUT), httpx.AsyncClient(
+                transport=self._transport, trust_env=False, follow_redirects=False, timeout=REST_TIMEOUT,
+                headers={'Authorization': f'Bearer {self._token}'}
+            ) as client:
                 response = await client.request(method, REST + path, json=payload)
                 response.raise_for_status()
-                return response.json()
-        except (httpx.HTTPError, ValueError):
+                return await asyncio.to_thread(response.json)
+        except (httpx.HTTPError, TimeoutError, ValueError):
             if method == 'POST':
                 raise HACommandUncertain('Home Assistant command outcome unknown') from None
             raise HAError('Home Assistant API unavailable') from None
 
     @staticmethod
     async def _receive(socket, timeout=15):
-        data = json.loads(await asyncio.wait_for(socket.recv(), timeout))
+        raw = await asyncio.wait_for(socket.recv(), timeout)
+        # Registry responses can be several MB. Keep small state events on their fast path.
+        data = await asyncio.to_thread(json.loads, raw) if len(raw) >= 65536 else json.loads(raw)
         if not isinstance(data, dict):
             raise HAError('Invalid Home Assistant message')
         return data
@@ -190,7 +167,7 @@ class HAAdapter:
             async with self._connect(WS) as socket:
                 if (await self._receive(socket)).get('type') != 'auth_required':
                     raise HAError('Home Assistant authentication unavailable')
-                await socket.send(json.dumps({'type':'auth', 'access_token':self._token}))
+                await asyncio.wait_for(socket.send(json.dumps({'type':'auth', 'access_token':self._token})), WS_SEND_TIMEOUT)
                 if (await self._receive(socket)).get('type') != 'auth_ok':
                     raise HAError('Home Assistant authentication unavailable')
                 yield socket
@@ -201,7 +178,7 @@ class HAAdapter:
 
     @classmethod
     async def _command(cls, socket, msg_id, command, **payload):
-        await socket.send(json.dumps({'id':msg_id, 'type':command, **payload}))
+        await asyncio.wait_for(socket.send(json.dumps({'id':msg_id, 'type':command, **payload})), WS_SEND_TIMEOUT)
         response = await cls._receive(socket)
         if response.get('type') != 'result' or response.get('id') != msg_id or response.get('success') is not True:
             raise HAError('Home Assistant request unavailable')
@@ -212,21 +189,24 @@ class HAAdapter:
         result = await cls._command(socket, 1, 'config/entity_registry/list')
         if not isinstance(result, list):
             raise HAError('Home Assistant entity registry unavailable')
-        return registered_players(result, platforms)
+        return await asyncio.to_thread(registered_players, result, platforms)
 
     @classmethod
     async def _registry(cls, socket):
         entries = await cls._registry_entries(socket, ('cast',))
         return {entity: entry[0] for entity, entry in entries.items()}
 
+    @discovery_deadline()
     async def _registered_states(self, platforms):
         async with self._socket() as socket:
             entries = await self._registry_entries(socket, platforms)
         result = await self._rest('GET','states')
         if not isinstance(result,list):
             raise HAError('Home Assistant player states unavailable')
-        return [(PlayerState.from_ha(raw, identity), platform)
-                for raw, identity, platform in registered_video_states(result, entries)]
+        def players():
+            return [(PlayerState.from_ha(raw, identity), platform)
+                    for raw, identity, platform in registered_video_states(result, entries)]
+        return await asyncio.to_thread(players)
 
     async def _states(self):
         return [state for state, _ in await self._registered_states(('cast',))]
@@ -246,12 +226,9 @@ class HAAdapter:
         if not any(r.entity_id == receiver_id and r.registry_id == registry_id and r.can_launch for r in receivers):
             raise HAError('Reselect a powered-on Android TV Remote receiver that supports app launches')
         # Recheck identity after the state read, immediately before dispatch by entity ID.
-        async with self._socket() as socket:
-            entries = await self._registry_entries(socket, ('androidtv_remote',))
-            if entries.get(receiver_id) != (registry_id, 'androidtv_remote'):
-                raise HAError('Streaming receiver identity changed')
+        await self._confirm_registry(receiver_id, registry_id, platform='androidtv_remote')
         if before_send is not None:
-            before_send()
+            await asyncio.to_thread(before_send)
         result = await self._rest('POST', 'services/media_player/play_media', {
             'entity_id': receiver_id, 'media_content_type': target.media_type, 'media_content_id': target.media_id})
         if not isinstance(result, list):
@@ -281,10 +258,13 @@ class HAAdapter:
         await self._confirm_registry(receiver_id, registry_id)
         return state
 
-    async def _confirm_registry(self, receiver_id, registry_id):
+    @discovery_deadline()
+    async def _confirm_registry(self, receiver_id, registry_id, platform='cast'):
         async with self._socket() as socket:
-            if (await self._registry(socket)).get(receiver_id) != registry_id:
-                raise HAError("Original Cast receiver identity changed")
+            entries = await self._registry_entries(socket, (platform,))
+            if entries.get(receiver_id) != (registry_id, platform):
+                raise HAError("Original Cast receiver identity changed" if platform == 'cast'
+                              else "Streaming receiver identity changed")
 
     @staticmethod
     def _require_content(content):

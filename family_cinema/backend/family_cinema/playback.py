@@ -440,6 +440,129 @@ class PlaybackService:
             self._resume_confirmation.pop(session_id,None)
             return self.get(session_id)
 
+    @staticmethod
+    async def _ordered_write(operation, *args):
+        # The caller holds _commands. Finish the database step before releasing
+        # that ordering constraint, including during monitor shutdown.
+        task = asyncio.create_task(asyncio.to_thread(operation, *args))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+
+    def _record_event(self, event):
+        with STORAGE_LOCK,self.session_factory() as session:
+            query = select(CastSessionRecord).where(CastSessionRecord.active.is_(True))
+            if event.entity_id is None or self._sync_lost:
+                self._resume.clear()
+                self._resume_confirmation.clear()
+                for row in session.scalars(query):
+                    self._unknown(row,'Receiver event stream disconnected or checkpoint unavailable')
+                session.commit()
+                self._sync_lost = False
+                return None
+            row = session.scalar(query.where(CastSessionRecord.receiver_id==event.entity_id))
+            if row is None:
+                return None
+            observed = event.updated_at.astimezone(UTC).replace(tzinfo=None) if event.updated_at and event.updated_at.tzinfo else None
+            if observed is not None and (observed <= row.started_at or
+                    (row.observed_at is not None and observed <= row.observed_at) or
+                    (row.loss_at is not None and observed <= row.loss_at)):
+                return None
+            origins = json.loads(row.origins_json)
+            departure = (event.registry_id == row.registry_id and observed is not None and
+                event.state == 'idle' and event.previous_state in ACTIVE_STATES and
+                matches_media(event.previous_media_id,row.media_id,origins) and
+                (event.media_id is None or matches_media(event.media_id,row.media_id,origins)))
+            if row.status == 'unknown':
+                self._resume.pop(row.id,None)
+                self._resume_confirmation.pop(row.id,None)
+                # Never rewrite unknown history as confirmed playback. A
+                # later exact departure may only release the deletion pin.
+                if departure:
+                    row.active,row.reason,row.updated_at = False,'Receiver left exact media; earlier continuity unknown',now()
+                else:
+                    if observed is not None:
+                        row.observed_at = observed
+                    else:
+                        self._unknown(row,"Receiver observation undated")
+                    session.commit()
+                    return None
+            elif (event.registry_id != row.registry_id or observed is None or
+                    event.state in ('unknown','unavailable','off','standby')):
+                self._unknown(row,'Receiver identity or playback state unknown',observed=observed)
+            elif (row.status == 'starting' and event.state in ('idle','on') and event.media_id is None):
+                # Cast may report idle while the receiver app launches.
+                # There is still no evidence of playing or completion.
+                row.updated_at = now()
+            elif event.state in ACTIVE_STATES and matches_media(event.media_id,row.media_id,origins):
+                row.status,row.reason = event.state,None
+                sample = position_stamp(row,event,observed)
+                previous = row.position_observed_at
+                valid = sample is not None and valid_sample(event.position,event.duration)
+                # A repeated identical sample may be displayed but never
+                # counted as a new watch observation. Conflicts are unknown.
+                current = valid and (previous is None or sample > previous or
+                    (sample == previous and row.position == event.position and row.duration == event.duration))
+                row.duration = event.duration if event.duration and math.isfinite(event.duration) and event.duration > 0 else None
+                row.position = event.position if current else None
+                row.updated_at = now()
+            elif departure and row.status in ACTIVE_STATES:
+                row.status,row.active,row.reason = 'ended',False,'Receiver left verified playback; completion not established'
+                row.position=row.duration=None
+                row.updated_at=now()
+            else:
+                self._unknown(row,'Receiver media identity or playback continuity unknown',observed=observed)
+            if observed is not None:
+                row.observed_at=observed
+            seek = None
+            if row.active and row.status in ACTIVE_STATES:
+                progress = ProgressService(session)
+                checkpoint = self._resume.get(row.id)
+                confirmation = self._resume_confirmation.get(row.id)
+                if checkpoint is not None:
+                    if (row.status in ("playing","paused") and row.duration is not None and row.position is not None):
+                        self._resume.pop(row.id,None)
+                        current = progress.get(HOUSEHOLD,self._public(row).ref)
+                        if (current == checkpoint and row.duration == checkpoint.duration and
+                                event.supported_features & FEATURES["seek"]):
+                            seek = (row.receiver_id,checkpoint.position,row.registry_id,row.media_id,origins,checkpoint)
+                            row.reason = "Waiting for verified resume position"
+                        else:
+                            row.reason = "Resume unavailable: checkpoint or receiver duration/seek support changed"
+                    # Buffering and initial play never overwrite the saved
+                    # checkpoint; retain independent per-cast evidence.
+                    progress.observe(self._public(row),event,commit=False,update_household=False)
+                elif confirmation is not None:
+                    current = progress.get(HOUSEHOLD,self._public(row).ref)
+                    if current != confirmation or (row.status in ("playing","paused") and
+                            row.duration == confirmation.duration and row.position is not None and
+                            row.position >= max(0,confirmation.position-1)):
+                        self._resume_confirmation.pop(row.id,None)
+                        progress.observe(self._public(row),event,commit=False)
+                    else:
+                        row.reason = "Resume not yet confirmed; saved checkpoint retained"
+                        progress.observe(self._public(row),event,commit=False,update_household=False)
+                else:
+                    progress.observe(self._public(row),event,commit=False)
+            elif row.status != "starting":
+                self._resume.pop(row.id,None)
+                self._resume_confirmation.pop(row.id,None)
+            session.commit()
+            return self._public(row), seek
+
+    def _resume_failure(self, session_id, uncertain):
+        self._resume_confirmation.pop(session_id, None)
+        with STORAGE_LOCK, self.session_factory() as session:
+            row = session.get(CastSessionRecord, session_id)
+            if uncertain:
+                self._unknown(row, "Resume seek outcome unknown; no automatic retry")
+            else:
+                row.reason = "Resume seek unavailable; saved checkpoint retained"
+            session.commit()
+            return self._public(row)
+
     async def observe(self,event: PlayerState) -> CastSession | None:
         """Persist only matching, ordered observations; no completion inference.
 
@@ -448,124 +571,19 @@ class PlaybackService:
         no position or duration can be attributed after continuity is lost.
         """
         async with self._commands:
-            with STORAGE_LOCK,self.session_factory() as session:
-                query = select(CastSessionRecord).where(CastSessionRecord.active.is_(True))
-                if event.entity_id is None or self._sync_lost:
-                    self._resume.clear()
-                    self._resume_confirmation.clear()
-                    for row in session.scalars(query):
-                        self._unknown(row,'Receiver event stream disconnected or checkpoint unavailable')
-                    session.commit()
-                    self._sync_lost = False
-                    return None
-                row = session.scalar(query.where(CastSessionRecord.receiver_id==event.entity_id))
-                if row is None:
-                    return None
-                observed = event.updated_at.astimezone(UTC).replace(tzinfo=None) if event.updated_at and event.updated_at.tzinfo else None
-                if observed is not None and (observed <= row.started_at or
-                        (row.observed_at is not None and observed <= row.observed_at) or
-                        (row.loss_at is not None and observed <= row.loss_at)):
-                    return None
-                origins = json.loads(row.origins_json)
-                departure = (event.registry_id == row.registry_id and observed is not None and
-                    event.state == 'idle' and event.previous_state in ACTIVE_STATES and
-                    matches_media(event.previous_media_id,row.media_id,origins) and
-                    (event.media_id is None or matches_media(event.media_id,row.media_id,origins)))
-                if row.status == 'unknown':
-                    self._resume.pop(row.id,None)
-                    self._resume_confirmation.pop(row.id,None)
-                    # Never rewrite unknown history as confirmed playback. A
-                    # later exact departure may only release the deletion pin.
-                    if departure:
-                        row.active,row.reason,row.updated_at = False,'Receiver left exact media; earlier continuity unknown',now()
-                    else:
-                        if observed is not None:
-                            row.observed_at = observed
-                        else:
-                            self._unknown(row,"Receiver observation undated")
-                        session.commit()
-                        return None
-                elif (event.registry_id != row.registry_id or observed is None or
-                        event.state in ('unknown','unavailable','off','standby')):
-                    self._unknown(row,'Receiver identity or playback state unknown',observed=observed)
-                elif (row.status == 'starting' and event.state in ('idle','on') and event.media_id is None):
-                    # Cast may report idle while the receiver app launches.
-                    # There is still no evidence of playing or completion.
-                    row.updated_at = now()
-                elif event.state in ACTIVE_STATES and matches_media(event.media_id,row.media_id,origins):
-                    row.status,row.reason = event.state,None
-                    sample = position_stamp(row,event,observed)
-                    previous = row.position_observed_at
-                    valid = sample is not None and valid_sample(event.position,event.duration)
-                    # A repeated identical sample may be displayed but never
-                    # counted as a new watch observation. Conflicts are unknown.
-                    current = valid and (previous is None or sample > previous or
-                        (sample == previous and row.position == event.position and row.duration == event.duration))
-                    row.duration = event.duration if event.duration and math.isfinite(event.duration) and event.duration > 0 else None
-                    row.position = event.position if current else None
-                    row.updated_at = now()
-                elif departure and row.status in ACTIVE_STATES:
-                    row.status,row.active,row.reason = 'ended',False,'Receiver left verified playback; completion not established'
-                    row.position=row.duration=None
-                    row.updated_at=now()
-                else:
-                    self._unknown(row,'Receiver media identity or playback continuity unknown',observed=observed)
-                if observed is not None:
-                    row.observed_at=observed
-                seek = None
-                if row.active and row.status in ACTIVE_STATES:
-                    progress = ProgressService(session)
-                    checkpoint = self._resume.get(row.id)
-                    confirmation = self._resume_confirmation.get(row.id)
-                    if checkpoint is not None:
-                        if (row.status in ("playing","paused") and row.duration is not None and row.position is not None):
-                            self._resume.pop(row.id,None)
-                            current = progress.get(HOUSEHOLD,self._public(row).ref)
-                            if (current == checkpoint and row.duration == checkpoint.duration and
-                                    event.supported_features & FEATURES["seek"]):
-                                seek = (row.receiver_id,checkpoint.position,row.registry_id,row.media_id,origins,checkpoint)
-                                row.reason = "Waiting for verified resume position"
-                            else:
-                                row.reason = "Resume unavailable: checkpoint or receiver duration/seek support changed"
-                        # Buffering and initial play never overwrite the saved
-                        # checkpoint; retain independent per-cast evidence.
-                        progress.observe(self._public(row),event,commit=False,update_household=False)
-                    elif confirmation is not None:
-                        current = progress.get(HOUSEHOLD,self._public(row).ref)
-                        if current != confirmation or (row.status in ("playing","paused") and
-                                row.duration == confirmation.duration and row.position is not None and
-                                row.position >= max(0,confirmation.position-1)):
-                            self._resume_confirmation.pop(row.id,None)
-                            progress.observe(self._public(row),event,commit=False)
-                        else:
-                            row.reason = "Resume not yet confirmed; saved checkpoint retained"
-                            progress.observe(self._public(row),event,commit=False,update_household=False)
-                    else:
-                        progress.observe(self._public(row),event,commit=False)
-                elif row.status != "starting":
-                    self._resume.pop(row.id,None)
-                    self._resume_confirmation.pop(row.id,None)
-                session.commit()
-                result = self._public(row)
+            recorded = await self._ordered_write(self._record_event, event)
+            if recorded is None:
+                return None
+            result, seek = recorded
             if seek:
                 receiver,position,registry,media_id,origins,checkpoint = seek
                 try:
                     await self.ha.control(receiver,"seek",position,expected_registry=registry,
                                           expected_media=media_id,expected_origins=origins)
                 except HACommandUncertain:
-                    self._resume_confirmation.pop(result.id,None)
-                    with STORAGE_LOCK,self.session_factory() as session:
-                        row = session.get(CastSessionRecord,result.id)
-                        self._unknown(row,"Resume seek outcome unknown; no automatic retry")
-                        session.commit()
-                        result = self._public(row)
+                    result = await self._ordered_write(self._resume_failure, result.id, True)
                 except HAError:
-                    self._resume_confirmation.pop(result.id,None)
-                    with STORAGE_LOCK,self.session_factory() as session:
-                        row = session.get(CastSessionRecord,result.id)
-                        row.reason = "Resume seek unavailable; saved checkpoint retained"
-                        session.commit()
-                        result = self._public(row)
+                    result = await self._ordered_write(self._resume_failure, result.id, False)
                 else:
                     # Suppress pre-seek samples only after actual dispatch was
                     # acknowledged. A known no-dispatch/refusal preserves the
@@ -585,6 +603,35 @@ class PlaybackService:
                 continuity_lost = True
                 await asyncio.sleep(1)
 
+    def _sync_snapshots(self, cursor):
+        with self.session_factory() as session:
+            return session.execute(select(CastSessionRecord.id, CastSessionRecord.receiver_id,
+                CastSessionRecord.updated_at).where(CastSessionRecord.active.is_(True),
+                CastSessionRecord.status != "unknown").order_by(
+                CastSessionRecord.id <= cursor, CastSessionRecord.id).limit(4)).all()
+
+    def _record_sync(self, session_id, version, event):
+        with STORAGE_LOCK,self.session_factory() as session:
+            row = session.get(CastSessionRecord,session_id)
+            if row is None or not row.active or row.updated_at != version or row.status == "unknown":
+                return
+            stamp = event.updated_at.astimezone(UTC).replace(tzinfo=None) if (
+                event and event.updated_at and event.updated_at.tzinfo) else None
+            if stamp is not None and (stamp <= row.started_at or
+                    (row.observed_at and stamp < row.observed_at)):
+                return
+            unknown = (event is None or stamp is None or event.registry_id != row.registry_id or
+                       event.state in ("unknown","unavailable","off","standby") or
+                       (event.state in ACTIVE_STATES and not matches_media(
+                           event.media_id,row.media_id,json.loads(row.origins_json))))
+            if unknown:
+                self._resume.pop(row.id,None)
+                self._resume_confirmation.pop(row.id,None)
+                self._unknown(row,"Periodic receiver continuity check unavailable or mismatched",observed=stamp)
+                boundary = stamp or row.loss_at
+                row.observed_at = max(row.observed_at or boundary,boundary)
+                session.commit()
+
     async def sync_once(self):
         """Bounded receiver reconciliation without overtaking ordered WS events.
 
@@ -593,11 +640,7 @@ class PlaybackService:
         WS events, so it can invalidate but never advance watch progress or
         release a pin. Check up to four sessions per tick, rotating fairly.
         """
-        with STORAGE_LOCK,self.session_factory() as session:
-            rows = session.scalars(select(CastSessionRecord).where(CastSessionRecord.active.is_(True),
-                CastSessionRecord.status != "unknown").order_by(CastSessionRecord.id)).all()
-            ordered = [r for r in rows if r.id > self._sync_cursor] + [r for r in rows if r.id <= self._sync_cursor]
-            snapshots = [(r.id,r.receiver_id,r.updated_at) for r in ordered[:4]]
+        snapshots = await asyncio.to_thread(self._sync_snapshots, self._sync_cursor)
         for session_id,receiver,version in snapshots:
             self._sync_cursor = session_id
             try:
@@ -606,26 +649,7 @@ class PlaybackService:
             except (TimeoutError,HAError):
                 event = None
             async with self._commands:
-                with STORAGE_LOCK,self.session_factory() as session:
-                    row = session.get(CastSessionRecord,session_id)
-                    if row is None or not row.active or row.updated_at != version or row.status == "unknown":
-                        continue
-                    stamp = event.updated_at.astimezone(UTC).replace(tzinfo=None) if (
-                        event and event.updated_at and event.updated_at.tzinfo) else None
-                    if stamp is not None and (stamp <= row.started_at or
-                            (row.observed_at and stamp < row.observed_at)):
-                        continue
-                    unknown = (event is None or stamp is None or event.registry_id != row.registry_id or
-                               event.state in ("unknown","unavailable","off","standby") or
-                               (event.state in ACTIVE_STATES and not matches_media(
-                                   event.media_id,row.media_id,json.loads(row.origins_json))))
-                    if unknown:
-                        self._resume.pop(row.id,None)
-                        self._resume_confirmation.pop(row.id,None)
-                        self._unknown(row,"Periodic receiver continuity check unavailable or mismatched",observed=stamp)
-                        boundary = stamp or row.loss_at
-                        row.observed_at = max(row.observed_at or boundary,boundary)
-                        session.commit()
+                await self._ordered_write(self._record_sync, session_id, version, event)
 
     async def sync_worker(self):
         while True:

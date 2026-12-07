@@ -8,6 +8,7 @@ from pydantic import SecretStr
 
 from ..models import EpisodeRef, ExternalIds, Rating, TitleRef
 from ..ratings import RatingLookupError, RatingRef, certification_label, unavailable
+from .budget import ProviderBudget
 from .private_http import private_http
 
 # The API requires its key in the query string. Never emit HTTP request URLs.
@@ -33,8 +34,10 @@ def failure(code: str) -> RatingLookupError:
 
 
 class OMDbLookup:
-    def __init__(self, key: SecretStr | None, transport: httpx.BaseTransport | None = None):
+    def __init__(self, key: SecretStr | None, transport: httpx.BaseTransport | None = None, *,
+                 budget: ProviderBudget | None = None):
         self.key = key
+        self.budget = budget
         self.transport = transport
         self._memo: dict[tuple[str, str], dict | str] = {}
 
@@ -47,13 +50,16 @@ class OMDbLookup:
             raise failure("missing_id")
         cache_key = (ident, kind)
         if cache_key not in self._memo:
+            budget = self.budget or ProviderBudget()
+            params = {"apikey": self.key.get_secret_value(), "i": ident, "type": kind, "r": "json"}
             try:
-                with private_http(), httpx.Client(transport=self.transport, timeout=10, follow_redirects=False, trust_env=False) as client:
-                    response = client.get(URL, params={"apikey": self.key.get_secret_value(), "i": ident, "type": kind, "r": "json"})
+                with private_http(), httpx.Client(
+                    transport=self.transport, follow_redirects=False, trust_env=False,
+                ) as client, client.stream("GET", URL, params=params, timeout=budget.timeout()) as response:
                     if response.status_code == 429:
                         raise failure("rate_limited")
                     try:
-                        data = response.json()
+                        data = budget.read_json(response)
                     except ValueError:
                         data = None
                 if isinstance(data, dict) and data.get("Response") == "False":

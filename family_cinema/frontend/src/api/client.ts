@@ -2,6 +2,17 @@ export class RejectedImportDescriptor extends Error {
   constructor(message: string, readonly operationId: string) { super(message); }
 }
 
+export const SETTINGS_READ_TIMEOUT_MS = 15_000;
+
+function gatewayMessage(status: number, method = "GET") {
+  const timeout = status === 504 || status === 522 || status === 524;
+  if (!timeout && ![502, 503, 520, 521, 523, 525, 526, 527, 530].includes(status)) return;
+  const advice = method.toUpperCase() === "GET"
+    ? "Try loading this information again."
+    : "Check the current state before repeating this action.";
+  return (timeout ? "The gateway timed out" : "The gateway could not complete the request") + " (HTTP " + status + "). " + advice;
+}
+
 /** Keep credentials inside the current Ingress session. */
 export async function apiResponse(
   path: string,
@@ -29,6 +40,10 @@ export async function apiResponse(
     );
   }
   if (!response.ok) {
+    const gatewayError = gatewayMessage(response.status, init.method);
+    // Proxy pages can contain Ingress URLs and diagnostics. Never render them.
+    if (gatewayError && !response.headers.get("Content-Type")?.toLowerCase().includes("json"))
+      throw new Error(gatewayError);
     if (path.startsWith("api/state-transfer/")) {
       const reason = ({
         403: "Administrator access is required.",
@@ -40,6 +55,7 @@ export async function apiResponse(
       throw new Error(reason ?? "The transfer request failed.");
     }
     const body = await response.json().catch(() => null);
+    if (gatewayError && !body?.detail) throw new Error(gatewayError);
     const detail = body?.detail;
     const message = typeof detail === "string" ? detail : detail?.message;
     // Non-JSON proxy errors and original inputs (including write-only keys) are never rendered.
@@ -59,9 +75,42 @@ export async function apiResponse(
   return response;
 }
 
-export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function readJson<T>(path: string, init: RequestInit): Promise<T> {
   const response = await apiResponse(path, init);
-  return response.status === 204 ? (undefined as T) : response.json();
+  if (response.status === 204) return undefined as T;
+  try {
+    return await response.json();
+  } catch (error) {
+    if (init.signal?.aborted) throw error;
+    throw new Error((init.method ?? "GET").toUpperCase() === "GET"
+      ? "Family Cinema returned an unreadable response. Try loading this information again."
+      : "Family Cinema returned an unreadable response. Check the current state before repeating this action.");
+  }
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const settingsRead = (init.method ?? "GET").toUpperCase() === "GET"
+    && /^api\/(settings(?:\/[^?]*)?|storage|receivers|retention\/preview)(?:\?|$)/.test(path);
+  if (!settingsRead) return readJson<T>(path, init);
+
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (init.signal?.aborted) cancel();
+  else init.signal?.addEventListener("abort", cancel, { once: true });
+  let timedOut = false;
+  const deadline = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, SETTINGS_READ_TIMEOUT_MS);
+  try {
+    return await readJson<T>(path, {...init, signal: controller.signal});
+  } catch (error) {
+    if (timedOut) throw new Error("Family Cinema took too long to respond. Try loading this information again.");
+    throw error;
+  } finally {
+    window.clearTimeout(deadline);
+    init.signal?.removeEventListener("abort", cancel);
+  }
 }
 export const send = <T>(path: string, method: string, body?: unknown) =>
   apiFetch<T>("api/" + path, {

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import timedelta
 import json
 
@@ -41,7 +42,7 @@ class FixtureHA:
             raise HAError("Receiver changed")
         if self.on_dispatch:
             self.on_dispatch()
-        before_send()
+        await asyncio.to_thread(before_send)
         self.commands.append(target)
         if self.uncertain:
             raise HACommandUncertain("Fixture uncertain")
@@ -125,6 +126,29 @@ def test_region_rechecked_after_device_lookup(household):
     ha.on_dispatch = switch_region
     assert client.post(LAUNCH, json=TARGET, headers=HEADERS).status_code == 409
     assert ha.commands == []
+
+
+def test_both_launch_offer_reads_run_off_the_http_event_loop(household, monkeypatch):
+    from family_cinema.api import streaming
+    from test_ha_streaming import REGISTRY, TV, StreamingFixture
+
+    client, _, _, _ = household
+    refresh(client)
+    fixture = StreamingFixture()
+    client.app.state.playback_service.ha = fixture.adapter()
+    selected = streaming._selected
+    checks = []
+
+    def observe(*args):
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        checks.append(True)
+        return selected(*args)
+
+    monkeypatch.setattr(streaming, "_selected", observe)
+    response = client.post(LAUNCH, json={**TARGET, "receiver_id": TV, "registry_id": REGISTRY}, headers=HEADERS)
+    assert response.status_code == 200
+    assert len(checks) == 2 and len(fixture.posts()) == 1
 
 
 def test_cached_actions_never_select_credentials_and_refuse_removed_provider(household):

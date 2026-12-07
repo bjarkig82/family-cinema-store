@@ -3,6 +3,7 @@ import asyncio
 import os
 import logging
 import stat
+from time import monotonic
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 
@@ -145,7 +146,22 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
         # never a caller-supplied forwarding header.
         if settings.ingress_only and (not request.client or request.client.host != "172.30.32.2"):
             return JSONResponse({"detail": "Supervisor ingress required"}, status_code=403)
-        response = await call_next(request)
+        started = monotonic()
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+        finally:
+            elapsed = monotonic() - started
+            if elapsed >= 1.0:
+                route = request.scope.get("route")
+                template = getattr(route, "path", "")
+                if template.startswith("/api/"):
+                    method = request.method if request.method in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"} else "OTHER"
+                    logging.getLogger(__name__).warning(
+                        "Slow API request method=%s route=%s status=%d elapsed_ms=%d",
+                        method, template, status, round(elapsed * 1000),
+                    )
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -177,8 +193,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                 if patch.storage_selection is not None:
                     manager = storage_from_settings(session, settings, selection=patch.storage_selection)
                     try:
-                        if patch.storage_selection not in manager.available_roots():
-                            raise StorageError("Media mount unavailable")
+                        # bind validates the selected mount, namespace, and ownership itself.
                         manager.bind(explicit=True)
                     except StorageError:
                         raise HTTPException(409, "Selected media mount unavailable") from None

@@ -9,6 +9,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from .catalogue import CatalogueService, ProviderError
+from .providers.budget import ProviderBudget
 from .models import (
     CatalogueDetailRecord, CatalogueQuery, EpisodeRef, EpisodeSummary, ExternalIds, Page, Rating, RatingCacheRecord,
     RatingKind, RatingSource, RatingStatus, TitleDetail, TitleRef, TitleSummary,
@@ -94,12 +95,14 @@ class LocalLookupAdapter:
 
 class RatingsService:
     def __init__(self, session: Session, catalogue: CatalogueService, adapters: list[RatingAdapter],
-                 classification_region: str | None = None, imdb_cache: IMDbRatingStore | None = None):
+                 classification_region: str | None = None, imdb_cache: IMDbRatingStore | None = None,
+                 budget: ProviderBudget | None = None):
         self.session = session
         self.catalogue = catalogue
         self.adapters = adapters
         self.classification_region = classification_region
         self.imdb_cache = imdb_cache
+        self.budget = budget
         self._details: dict[RatingRef, TitleDetail | EpisodeSummary | None] = {}
 
     def _detail(self, ref: RatingRef) -> TitleDetail | EpisodeSummary | None:
@@ -279,7 +282,10 @@ class RatingsService:
             configured.add("imdb")
         candidates = page.items if required_sources <= configured else []
         wants_imdb = selected[0] == "imdb" and query.min_rating is not None
+        limitations = list(page.limitations)
         for item in candidates:
+            if self.budget and not self.budget.remaining():
+                break
             local = self._dataset_score(item.ref, cached_ids_only=True) if wants_imdb else None
             pending = ([a for a in adapters if a.source in required_sources and a.source != "imdb"]
                        if local else adapters)
@@ -301,7 +307,8 @@ class RatingsService:
             ):
                 continue
             items.append(item)
-        limitations = list(page.limitations)
+        if candidates and self.budget and not self.budget.remaining():
+            limitations.append("Provider lookups timed out. These filter results may be incomplete.")
         if query.min_rating is not None:
             limitations.append(f"min_rating: filters {query.rating_source} on this returned page only.")
             if wants_imdb and dataset_enabled:

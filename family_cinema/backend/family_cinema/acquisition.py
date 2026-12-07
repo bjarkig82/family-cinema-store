@@ -8,8 +8,8 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from .library import CHUNK_BYTES, MAX_IMPORT_BYTES, REF, LibraryError, LibraryService, PendingImport, valid_name
-from .models import DownloadJob, DownloadJobRecord, JobIntent, LibraryItem, MediaRef, TitleRef
+from .library import CHUNK_BYTES, MAX_IMPORT_BYTES, RECOVERABLE_STATES, REF, LibraryError, LibraryService, PendingImport, valid_name
+from .models import DownloadJob, DownloadJobRecord, JobIntent, LibraryItem, LibraryRecord, MediaRef, TitleRef
 from .providers.acquisition import AcquisitionSource, AuthorizedMediaStream
 from .storage import STORAGE_LOCK, StorageError
 
@@ -42,6 +42,7 @@ class JobService:
                 raise ValueError("Invalid acquisition registration")
             self.sources[source.source_id] = source
         self._active_id = None
+        self._preparing = False
         self._transfer_task = None
         self._wake = asyncio.Event()
 
@@ -230,6 +231,13 @@ class JobService:
         not begun, and can be processed normally after rechecking entitlement.
         """
         try:
+            # Do not touch mounted storage when neither jobs nor library intents need recovery.
+            with self.session_factory() as session:
+                pending_jobs = session.scalar(select(DownloadJobRecord.id).where(
+                    DownloadJobRecord.status.in_(PENDING)).limit(1))
+                if not pending_jobs and not session.scalar(select(LibraryRecord.id).where(
+                    LibraryRecord.reference_json.is_(None), LibraryRecord.state.in_(RECOVERABLE_STATES)).limit(1)):
+                    return
             with STORAGE_LOCK, self.session_factory() as session:
                 library = self.library_factory(session)
                 library.reconcile()
@@ -263,11 +271,12 @@ class JobService:
             # A database/storage outage cannot establish nonpublication.
             return
 
-    async def run_next(self):
-        """Process at most one queued job, with cancellation isolated to it."""
-        if self._active_id is not None:
-            return
+    def _prepare_next(self):
         self.reconcile()
+        with self.session_factory() as session:
+            queued = session.scalar(select(DownloadJobRecord.id).where(DownloadJobRecord.status == "queued").limit(1))
+        if not queued:
+            return None
         with STORAGE_LOCK, self.session_factory() as session:
             row = session.scalars(select(DownloadJobRecord).where(
                 DownloadJobRecord.status == "queued").order_by(
@@ -280,6 +289,37 @@ class JobService:
             row.status, row.stage_id = "running", uuid4().hex
             session.commit()
             self._active_id = job_id
+            return job_id
+
+    def _unclaim(self, job_id):
+        # Shutdown raced the claim. No source or stage has been opened.
+        with STORAGE_LOCK, self.session_factory() as session:
+            row = self._get(session, job_id)
+            if row.status in ("running", "cancelling"):
+                row.status = "queued" if row.status == "running" else "cancelled"
+                row.stage_id = None
+                session.commit()
+
+    async def run_next(self):
+        """Process at most one queued job, with cancellation isolated to it."""
+        if self._active_id is not None or self._preparing:
+            return False
+        self._preparing = True
+        prepare = asyncio.create_task(asyncio.to_thread(self._prepare_next))
+        try:
+            job_id = await asyncio.shield(prepare)
+        except asyncio.CancelledError:
+            job_id = await prepare
+            if job_id:
+                try:
+                    await asyncio.to_thread(self._unclaim, job_id)
+                finally:
+                    self._active_id = None
+            raise
+        finally:
+            self._preparing = False
+        if job_id is None:
+            return False
         self._transfer_task = asyncio.create_task(self._transfer(job_id))
         try:
             # API cancellation targets the transfer, not the enclosing
@@ -297,6 +337,7 @@ class JobService:
         finally:
             self._transfer_task = None
             self._active_id = None
+        return True
 
     async def _transfer(self, job_id):
         stream = stage = None
@@ -400,12 +441,8 @@ class JobService:
         while True:
             self._wake.clear()
             try:
-                await self.run_next()
-                self.reconcile()
-                with self.session_factory() as session:
-                    if session.scalar(select(DownloadJobRecord.id).where(
-                            DownloadJobRecord.status == "queued").limit(1)):
-                        continue
+                if await self.run_next():
+                    continue
             except (SQLAlchemyError, StorageError):
                 pass
             try:

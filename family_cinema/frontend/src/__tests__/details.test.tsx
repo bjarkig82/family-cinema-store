@@ -146,9 +146,7 @@ it("labels last-known playback, blocks controls on polling loss and restores con
   const calls = mount("/library", (p) =>
     p === "playback"
       ? offline
-        ? new Response(JSON.stringify({ detail: "Playback offline" }), {
-            status: 503,
-          })
+        ? Response.json({ detail: "Playback offline" }, { status: 503 })
         : [session]
       : p === "receivers"
         ? [
@@ -200,9 +198,7 @@ it("treats a failed individual session GET as unknown even when session-list pol
     if (p === "playback/start") return session;
     if (p === "playback/" + session.id)
       return lost
-        ? new Response(JSON.stringify({ detail: "Session offline" }), {
-            status: 503,
-          })
+        ? Response.json({ detail: "Session offline" }, { status: 503 })
         : session;
   });
   const select = await screen.findByLabelText("Cast receiver");
