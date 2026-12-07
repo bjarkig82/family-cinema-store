@@ -119,6 +119,7 @@ export interface LibraryItem {
   ref: MediaRef;
   size: number;
   protected: boolean;
+  read_only?: boolean;
   state: string;
   created_at: string;
 }

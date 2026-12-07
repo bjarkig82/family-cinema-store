@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.13
+
+- Administrators can export household settings, the watchlist, watch progress and authorized local library references in Settings. Preview checks the file and the destination before import.
+- A migrated library entry keeps its original media file as a protected read-only reference. Provider connections require separate setup on the destination.
+
 ## 0.1.12
 
 - Save a provider homepage in Settings and a page for an individual movie or series in Title Details. Links stay in the current browser and open the chosen website in a new tab.

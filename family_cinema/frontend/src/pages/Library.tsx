@@ -109,13 +109,13 @@ function Row({
               }
             </ProgressStatus>
           )}
-          <button disabled={busy} onClick={protect}>
+          {!item.read_only && <button disabled={busy} onClick={protect}>
             {item.protected ? "Unprotect file" : "Protect file"}
-          </button>
+          </button>}
           <Notice message={error} />
         </details>
         {!item.cast_candidate && <small>{item.cast_reason}</small>}
-        {item.protected && <small>Protected</small>}
+        {item.read_only ? <small>Read-only reference</small> : item.protected && <small>Protected</small>}
       </td>
       <td>{"series" in item.ref ? "Episode" : "Movie"}</td>
       <td>{bytes(item.size)}</td>
@@ -160,6 +160,7 @@ export default function Library({
   const [sort, setSort] = useState("date");
   const canDelete = (item: LibraryItem) =>
     item.state === "ready" &&
+    !item.read_only &&
     !item.protected &&
     cast.sessions.data !== undefined &&
     !cast.sessions.error &&

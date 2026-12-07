@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { errorText, send } from "../api/client";
-import { useResource } from "../api/useResource";
+import type { useResource } from "../api/useResource";
 import type { ProviderConnection } from "../types";
 import { Loading, Notice } from "./ui";
 
@@ -56,8 +56,9 @@ function ConnectionCard({ connection, reload }: {
   );
 }
 
-export default function ProviderConnections() {
-  const providers = useResource<ProviderConnection[]>("settings/providers");
+export default function ProviderConnections({ providers }: {
+  providers: ReturnType<typeof useResource<ProviderConnection[]>>;
+}) {
   return (
     <section className="panel provider-panel">
       <h2>Media providers</h2>

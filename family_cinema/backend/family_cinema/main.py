@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .api.availability import router as availability_router
 from .api.connections import router as connections_router
+from .api.state_transfer import router as state_transfer_router
 from .availability import AvailabilityCoordinator, utc_now
 from .api.catalogue import router as catalogue_router
 from .api.ratings import router as ratings_router
@@ -151,7 +152,9 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
         return {"status": "ok"}
 
     def public_settings(session):
-        return {**get_public_settings(session, settings), "common_sense_media": public_sync_state(session)}
+        public = get_public_settings(session, settings)
+        public["common_sense_media"] = public_sync_state(session, configured=public["provider_keys"][COMMON_SENSE])
+        return public
 
     @app.get("/api/settings")
     def read_settings():
@@ -202,6 +205,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     app.include_router(catalogue_router)
     app.include_router(availability_router)
     app.include_router(connections_router)
+    app.include_router(state_transfer_router)
     app.include_router(ratings_router)
     app.include_router(watchlist_router)
     app.include_router(library_router)

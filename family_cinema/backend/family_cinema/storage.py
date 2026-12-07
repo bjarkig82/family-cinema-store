@@ -11,7 +11,8 @@ from typing import Callable
 from uuid import uuid4
 
 GIB = 1024**3
-SELECTION_PATTERN = r"^(?:[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}/)?family_cinema$"
+SELECTION_PATH = r"(?:[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}/)?family_cinema(?:_store)?"
+SELECTION_PATTERN = "^" + SELECTION_PATH + "$"
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 STORAGE_LOCK = RLock()
 OWNER_MARKER = ".family-cinema-owner"
@@ -131,7 +132,7 @@ class StorageManager:
             base = os.open(self.media_mount, DIRECTORY_FLAGS)
             try:
                 self._trusted_parent(self.media_mount, base)
-                choices = ["family_cinema"]
+                choices = self._choices(base, "")
                 for name in os.listdir(base):
                     choice = f"{name}/family_cinema"
                     if re.fullmatch(SELECTION_PATTERN, choice) and is_media_mount(self.media_mount / name):
@@ -139,7 +140,7 @@ class StorageManager:
                             child = os.open(name, DIRECTORY_FLAGS, dir_fd=base)
                             try:
                                 self._trusted_parent(self.media_mount / name, child)
-                                choices.append(choice)
+                                choices.extend(self._choices(child, name + "/"))
                             finally:
                                 os.close(child)
                         except (OSError, StorageError):
@@ -150,9 +151,32 @@ class StorageManager:
         except (OSError, StorageError):
             return ()
 
+    def _verified_existing(self, selection, *, foreign):
+        probe = StorageManager(self.media_mount, selection=selection, owner_id=self.owner_id)
+        try:
+            with probe._open_root(read_only_reference=foreign, discover=True):
+                return True
+        except StorageError:
+            return False
+
+    def _choices(self, parent_fd, prefix):
+        original, sibling = prefix + "family_cinema", prefix + "family_cinema_store"
+        try:
+            os.stat("family_cinema_store", dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            offer = self._verified_existing(original, foreign=True)
+        else:
+            offer = self._verified_existing(sibling, foreign=False)
+        return [original, sibling] if offer else [original]
+
+    def open_root(self, *, create=False, explicit=False, read_only_reference=False):
+        return self._open_root(create=create, explicit=explicit, read_only_reference=read_only_reference)
+
     @contextmanager
-    def open_root(self, *, create=False, explicit=False):
+    def _open_root(self, *, create=False, explicit=False, read_only_reference=False, discover=False):
         """Return (directory fd, persistent identity), never following a symlink."""
+        if read_only_reference and (create or explicit or (not discover and not self.expected_root_id)):
+            raise StorageError("Read-only references require an existing bound root")
         fds = []
         try:
             if not is_media_mount(self.media_mount):
@@ -162,6 +186,7 @@ class StorageManager:
             base_snapshot = self._trusted_parent(self.media_mount, base)
             parent = base
             parts = self.selection.split("/")
+            leaf = parts[-1]
             if len(parts) == 2:
                 if not is_media_mount(self.media_mount / parts[0]):
                     raise StorageError("Selected media mount unavailable")
@@ -171,20 +196,29 @@ class StorageManager:
                     raise StorageError("Selected media mount changed")
             parent_path = self.root.parent
             parent_snapshot = self._trusted_parent(parent_path, parent)
-            if os.fstatvfs(parent).f_flag & os.ST_RDONLY:
+            if not read_only_reference and os.fstatvfs(parent).f_flag & os.ST_RDONLY:
                 raise StorageError("Media mount is read-only")
             created = False
-            if create and (self.expected_root_id is None or explicit):
+            provision = create and (self.expected_root_id is None or explicit)
+            if provision and leaf == "family_cinema_store":
                 try:
-                    os.mkdir("family_cinema", mode=0o700, dir_fd=parent)
+                    os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+                    provision = False
+                except FileNotFoundError:
+                    original = self.selection.removesuffix("_store")
+                    if not explicit or not self._verified_existing(original, foreign=True):
+                        raise StorageError("Select the separate storage root in Settings first")
+            if provision:
+                try:
+                    os.mkdir(leaf, mode=0o700, dir_fd=parent)
                     created = True
                 except FileExistsError:
                     pass
-            root = os.open("family_cinema", DIRECTORY_FLAGS, dir_fd=parent)
+            root = os.open(leaf, DIRECTORY_FLAGS, dir_fd=parent)
             fds.append(root)
-            if os.fstatvfs(root).f_flag & os.ST_RDONLY or not os.access(
+            if not read_only_reference and (os.fstatvfs(root).f_flag & os.ST_RDONLY or not os.access(
                 ".", os.W_OK | os.X_OK, dir_fd=root, effective_ids=True
-            ):
+            )):
                 raise StorageError("Media root is not writable")
             p, r = os.fstat(parent), os.fstat(root)
             # Mounted subdirectories cannot silently cross to another filesystem.
@@ -198,9 +232,11 @@ class StorageManager:
             # edit entries. Never chmod/chown/adopt an existing shared directory.
             if r.st_uid != os.geteuid() or stat.S_IMODE(r.st_mode) != 0o700:
                 raise StorageError("Managed directory must be private and app-owned")
-            identity = hashlib.sha256(
-                f"{self.owner_id}:{self.selection}:{p.st_dev}:{p.st_ino}:{r.st_dev}:{r.st_ino}".encode()
-            ).hexdigest()
+            def root_identity(owner):
+                return hashlib.sha256(
+                    f"{owner}:{self.selection}:{p.st_dev}:{p.st_ino}:{r.st_dev}:{r.st_ino}".encode()
+                ).hexdigest()
+            identity = root_identity(self.owner_id)
             if created:
                 marker = os.open(OWNER_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
                                  os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=root)
@@ -220,15 +256,28 @@ class StorageManager:
             try:
                 info = os.fstat(marker)
                 if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or
-                        stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or
-                        os.read(marker, 256) != f"{self.owner_id}:{identity}".encode()):
+                        stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                    raise StorageError("Managed directory ownership mismatch")
+                content = os.read(marker, 256)
+                owner = self.owner_id
+                if read_only_reference:
+                    # Derive the owner ONLY from the local private marker. Never install
+                    # it as this app's storage owner or accept one from a transfer file.
+                    prefix = content.partition(b":")[0]
+                    if not re.fullmatch(b"[0-9a-f]{32}", prefix):
+                        raise StorageError("Original media ownership cannot be verified")
+                    owner = prefix.decode("ascii")
+                    if owner == self.owner_id:
+                        raise StorageError("Source and destination share a storage owner")
+                    identity = root_identity(owner)
+                if content != f"{owner}:{identity}".encode():
                     raise StorageError("Managed directory ownership mismatch")
             finally:
                 os.close(marker)
-            if self.expected_root_id != identity and not (create and
+            if not discover and self.expected_root_id != identity and not (create and
                     (self.expected_root_id is None or (explicit and created))):
                 raise StorageError("Managed root identity changed")
-            visible_root = os.stat("family_cinema", dir_fd=parent, follow_symlinks=False)
+            visible_root = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
             if (visible_root.st_dev, visible_root.st_ino, visible_root.st_uid, stat.S_IMODE(visible_root.st_mode)) != (
                     r.st_dev, r.st_ino, r.st_uid, stat.S_IMODE(r.st_mode)):
                 raise StorageError("Managed root changed")

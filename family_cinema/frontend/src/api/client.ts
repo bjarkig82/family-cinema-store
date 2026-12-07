@@ -3,10 +3,10 @@ export class RejectedImportDescriptor extends Error {
 }
 
 /** Keep credentials inside the current Ingress session. */
-export async function apiFetch<T>(
+export async function apiResponse(
   path: string,
   init: RequestInit = {},
-): Promise<T> {
+): Promise<Response> {
   const root = new URL("./", window.location.href);
   const url = new URL(path.replace(/^\//, ""), root);
   if (!url.href.startsWith(new URL("api/", root).href))
@@ -29,6 +29,16 @@ export async function apiFetch<T>(
     );
   }
   if (!response.ok) {
+    if (path.startsWith("api/state-transfer/")) {
+      const reason = ({
+        403: "Administrator access is required.",
+        409: "The app state prevents this transfer. Check that the destination is fresh and that no work is in progress.",
+        413: "The transfer file exceeds 8 MiB.",
+        415: "Select a JSON transfer file.",
+        422: "Family Cinema could not validate this transfer.",
+      } as Record<number, string>)[response.status];
+      throw new Error(reason ?? "The transfer request failed.");
+    }
     const body = await response.json().catch(() => null);
     const detail = body?.detail;
     const message = typeof detail === "string" ? detail : detail?.message;
@@ -46,6 +56,11 @@ export async function apiFetch<T>(
     }
     throw new Error("Request failed (" + response.status + ").");
   }
+  return response;
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await apiResponse(path, init);
   return response.status === 204 ? (undefined as T) : response.json();
 }
 export const send = <T>(path: string, method: string, body?: unknown) =>

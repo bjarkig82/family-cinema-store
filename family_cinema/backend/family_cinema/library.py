@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .models import DownloadJobRecord, LibraryItem, LibraryRecord, MediaRef, TitleRef
 from .ha import MIMES
+from .media_reference import MediaBinding, ReadOnlyMediaRoot
 from .settings import Settings, SettingRecord, load_public_settings
 from .storage import STORAGE_LOCK, StorageError, StorageManager, StoragePolicy
 
@@ -139,7 +140,8 @@ class LibraryService:
         return LibraryItem(cast_candidate=candidate, cast_reason=reason, id=record.id,
                            root_id=record.root_id, relative_path=record.relative_path,
                            name=record.name, ref=REF.validate_json(record.ref_json), size=record.size,
-                           protected=bool(record.protected), state=state,
+                           protected=bool(record.protected) or record.reference_json is not None,
+                           read_only=record.reference_json is not None, state=state,
                            created_at=record.created_at.replace(tzinfo=UTC))
 
     @staticmethod
@@ -165,10 +167,21 @@ class LibraryService:
         try:
             stage, final = cls._names(record)
             expected = stage if record.state in ("staging", "finalizing", "discarding") else final
-            return record.relative_path == expected and cls._file_status(
-                fd, expected, record, check_size=check_size) == "matching"
-        except (OSError, LibraryError):
+            if record.relative_path != expected or cls._file_status(fd, expected, record, check_size=check_size) != "matching":
+                return False
+            if record.reference_json is not None:
+                binding = MediaBinding.model_validate_json(record.reference_json)
+                return binding.matches_times(os.stat(expected, dir_fd=fd, follow_symlinks=False))
+            return True
+        except (OSError, ValueError):
             return False
+
+    def media_root(self, row):
+        """The normal storage manager, or a read-only view bound to one source root."""
+        if row.reference_json is None:
+            return self.storage
+        binding = MediaBinding.model_validate_json(row.reference_json)
+        return ReadOnlyMediaRoot(self.storage.media_mount, binding.selection, row.root_id)
 
     def _publish_record(self, fd, record):
         stage, final = self._names(record)
@@ -193,6 +206,8 @@ class LibraryService:
         return self._item(record)
 
     def _remove_record(self, fd, record):
+        if record.reference_json is not None:
+            raise LibraryError("Transferred references are read-only")
         stage, final = self._names(record)
         expected = stage if record.state == "discarding" else final
         if record.state not in ("discarding", "deleting", "retaining") or record.relative_path != expected:
@@ -221,6 +236,7 @@ class LibraryService:
                 with self.storage.open_root() as (fd, root_id):
                     records = self.session.scalars(select(LibraryRecord).where(
                         LibraryRecord.root_id == root_id,
+                        LibraryRecord.reference_json.is_(None),
                         LibraryRecord.state.in_(("staging", "finalizing", "deleting", "discarding", "retaining")))).all()
                     for record in records:
                         if record.id in ACTIVE_RESERVATIONS:
@@ -262,12 +278,18 @@ class LibraryService:
             records = self.session.scalars(select(LibraryRecord).where(
                 LibraryRecord.state.in_(("ready", "retaining"))
             ).order_by(LibraryRecord.created_at.desc(), LibraryRecord.id)).all()
-            try:
-                with self.storage.open_root() as (fd, root_id):
-                    return [self._item(row, "ready" if row.root_id == root_id and self._matches(fd, row)
-                                       else "unavailable") for row in records]
-            except StorageError:
-                return [self._item(row, "unavailable") for row in records]
+            # Keep the household's sort order while checking each bound root once.
+            groups = {}
+            for row in records:
+                groups.setdefault((row.root_id, row.reference_json is not None), []).append(row)
+            ready = set()
+            for rows in groups.values():
+                try:
+                    with self.media_root(rows[0]).open_root() as (fd, root_id):
+                        ready.update(row.id for row in rows if row.root_id == root_id and self._matches(fd, row))
+                except (StorageError, ValueError):
+                    continue
+            return [self._item(row, "ready" if row.id in ready else "unavailable") for row in records]
 
     def get_item(self, item_id: str) -> LibraryItem | None:
         return next((item for item in self.list_items() if item.id == item_id), None)
@@ -321,6 +343,8 @@ class LibraryService:
             row = self.session.get(LibraryRecord, item_id, populate_existing=True)
             if row is None or row.state != "ready":
                 raise LibraryError("Library item not found")
+            if row.reference_json is not None and not protected:
+                raise LibraryError("Transferred references are read-only")
             row.protected = protected
             self.session.commit()
             return self.get_item(item_id)
@@ -394,6 +418,9 @@ class LibraryService:
                     continue
                 if row.state == "deleted":
                     result.deleted.append(item_id)
+                    continue
+                if row.reference_json is not None:
+                    result.blocked[item_id] = "Transferred references are read-only"
                     continue
                 if row.protected or self.is_active(item_id):
                     result.blocked[item_id] = "Protected or active"

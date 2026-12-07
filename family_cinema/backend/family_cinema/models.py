@@ -263,6 +263,7 @@ class LibraryItem(BaseModel):
     ref: MediaRef
     size: int = Field(ge=0)
     protected: bool = False
+    read_only: bool = False
     cast_candidate: bool
     cast_reason: str
     state: Literal["ready", "unavailable", "staging"]
@@ -284,6 +285,9 @@ class LibraryRecord(Base):
     file_inode: Mapped[int] = mapped_column(Integer)
     # A non-null value binds this ID to the client's original manual transfer.
     manual_expected_size: Mapped[int | None] = mapped_column(Integer)
+    # Imported references can only be opened for playback. They never give
+    # this installation authority to write, remove or adopt the source root.
+    reference_json: Mapped[str | None] = mapped_column(Text)
 
 
 JobIntent = Literal["watch_now", "watch_and_save", "save_for_later"]

@@ -4,7 +4,7 @@ from threading import RLock
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
-from sqlalchemy import String, Text
+from sqlalchemy import String, Text, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base
@@ -94,10 +94,11 @@ def load_public_settings(session: Session) -> PublicSettings:
 
 def get_public_settings(session: Session, settings: Settings) -> dict:
     public = load_public_settings(session)
+    configured = set(session.scalars(select(ProviderKey.provider).where(ProviderKey.provider.in_(PROVIDERS))))
     return {
         **public.model_dump(),
         "media_root": str(settings.media_root.parent / public.storage_selection),
-        "provider_keys": {provider: session.get(ProviderKey, provider) is not None for provider in PROVIDERS},
+        "provider_keys": {provider: provider in configured for provider in PROVIDERS},
         "acquisition": {"flixtor": "unsupported", "third_party": "disabled"},
     }
 

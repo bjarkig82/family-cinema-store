@@ -19,7 +19,7 @@ it("warns before changing root and saves deliberate retention choice", async () 
   const root = await screen.findByLabelText("Storage root");
   await waitFor(() => expect(root.querySelectorAll("option").length).toBe(2));
   fireEvent.change(root, { target: { value: "disk/family_cinema" } });
-  expect(screen.getByText(/old files/i)).toBeTruthy();
+  expect(screen.getByText(/Transferred read-only references stay available/i)).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Retention policy"), {
     target: { value: "watched" },
   });

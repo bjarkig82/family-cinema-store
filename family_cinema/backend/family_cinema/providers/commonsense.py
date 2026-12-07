@@ -190,9 +190,9 @@ def sync_state(session: Session) -> dict:
     return json.loads(record.value) if record else {}
 
 
-def public_sync_state(session: Session) -> dict:
+def public_sync_state(session: Session, *, configured: bool) -> dict:
     state = sync_state(session)
-    status = state.get("status", "pending") if get_provider_key(session, PROVIDER) else "not_configured"
+    status = state.get("status", "pending") if configured else "not_configured"
     return {"status": status, "last_synced_at": state.get("last_synced_at"),
             "has_editorial_ages": state.get("has_editorial_ages", False),
             "message": MESSAGES.get(status) if status not in {"not_configured", "connected"} else None}

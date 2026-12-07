@@ -128,3 +128,39 @@ def test_provisioning_rechecks_parent_before_marker(tmp_path, monkeypatch):
     with pytest.raises(StorageError):
         StorageManager(media).bind()
     assert not (media / "family_cinema" / ".family-cinema-owner").exists()
+
+
+def test_sibling_is_explicit_and_requires_a_verified_foreign_default(storage):
+    original, _, media = storage
+    assert original.available_roots() == ("family_cinema",)
+    with pytest.raises(StorageError):
+        StorageManager(media, selection="family_cinema_store", owner_id=original.owner_id).bind(explicit=True)
+    other = StorageManager(media, selection="family_cinema_store")
+    assert "family_cinema_store" in other.available_roots()
+    with pytest.raises(StorageError):
+        other.bind()
+    assert not (media / "family_cinema_store").exists()
+    (media / "family_cinema" / ".family-cinema-owner").write_bytes(b"unverified marker")
+    assert "family_cinema_store" not in other.available_roots()
+    with pytest.raises(StorageError):
+        other.bind(explicit=True)
+    assert not (media / "family_cinema_store").exists()
+
+
+@pytest.mark.parametrize("occupied", ["unmarked", "symlink", "third_owner"])
+def test_sibling_never_adopts_or_clobbers_existing_directory(storage, occupied):
+    original, _, media = storage
+    sibling = media / "family_cinema_store"
+    if occupied == "symlink":
+        sibling.symlink_to(original.root, target_is_directory=True)
+    elif occupied == "third_owner":
+        StorageManager(media, selection="family_cinema_store").bind(explicit=True)
+    else:
+        sibling.mkdir(mode=0o700)
+    private = sibling / "existing.mp4"
+    private.write_bytes(b"original household content")
+    other = StorageManager(media, selection="family_cinema_store")
+    assert "family_cinema_store" not in other.available_roots()
+    with pytest.raises(StorageError):
+        other.bind(explicit=True)
+    assert private.read_bytes() == b"original household content"

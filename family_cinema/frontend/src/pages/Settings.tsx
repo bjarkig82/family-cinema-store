@@ -4,9 +4,11 @@ import { apiFetch, errorText, send } from "../api/client";
 import { useResource } from "../api/useResource";
 import ProviderConnections from "../components/ProviderConnections";
 import ProviderWebsite from "../components/ProviderWebsite";
+import StateTransfer from "../components/StateTransfer";
 import {
   type LibraryItem,
   type PublicSettings,
+  type ProviderConnection,
   type Receiver,
   type Storage,
 } from "../types";
@@ -207,6 +209,7 @@ function Editor({
   reload: () => void;
 }) {
   const storage = useResource<Storage>("storage");
+  const providers = useResource<ProviderConnection[]>("settings/providers");
   const receivers = useResource<Receiver[]>("receivers");
   const [draft, setDraft] = useState<Partial<Editable>>({});
   const current = { ...settings, ...draft };
@@ -367,8 +370,9 @@ function Editor({
               <small>Current root · {settings.media_root}</small>
               {current.storage_selection !== settings.storage_selection && (
                 <p className="warning-text">
-                  Changing the root leaves old files on their original drive.
-                  They become unavailable until that root is selected again.
+                    New imports use the selected root. To use files owned by this installation
+                    on its previous root, select that root again. Transferred read-only
+                    references stay available while their original media is mounted.
                 </p>
               )}
               <Notice message={storage.error} retry={storage.reload} />
@@ -444,7 +448,17 @@ function Editor({
       </form>
       <div className="settings-grid secondary-settings">
         <Credentials settings={settings} reload={reload} />
-        <ProviderConnections />
+        <ProviderConnections providers={providers} />
+        {!providers.error && providers.data?.some(p => p.can_manage === true) && (
+          <StateTransfer onImported={() => {
+            setDraft({});
+            setPreview(undefined);
+            setMessage("");
+            setError("");
+            reload();
+            storage.reload();
+          }} />
+        )}
         <section className="panel">
           <h2>Retention preview</h2>
           <p>Inspect files currently eligible under the saved policy.</p>

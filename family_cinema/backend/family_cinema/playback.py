@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from .ha import (HAAdapter, HAError, HACommandUncertain, PlayerState, ACTIVE_STATES,
                  FEATURES, ContentProof, MAX_PROOF_BYTES, PROOF_CHUNK, PROOF_TIMEOUT, local_path, matches_media)
 from .library import REF
+from .media_reference import MediaBinding
 from .progress import HOUSEHOLD, ProgressService, position_stamp, valid_sample
 from .models import CastSession, CastSessionRecord, DownloadJobRecord, LibraryRecord
 from .settings import load_public_settings
@@ -133,7 +134,8 @@ class PlaybackService:
             raise PlaybackError('Completed managed file unavailable')
         if item.relative_path.rsplit('.',1)[0] != item.id:
             raise PlaybackError('Managed file identity mismatch')
-        media_id = f'media-source://media_source/local/{library.storage.selection}/{item.relative_path}'
+        row = library.session.get(LibraryRecord, item.id)
+        media_id = f'media-source://media_source/local/{library.media_root(row).selection}/{item.relative_path}'
         try:
             _, mime = local_path(media_id)
         except HAError:
@@ -147,8 +149,10 @@ class PlaybackService:
         # This is container validation, not a codec or decoder guarantee.
         row = library.session.get(LibraryRecord,item.id,populate_existing=True)
         try:
-            with library.storage.open_root() as (root_fd,root_id):
-                if row is None or root_id != item.root_id:
+            if row is None:
+                raise PlaybackError('Managed file identity changed')
+            with library.media_root(row).open_root() as (root_fd,root_id):
+                if root_id != item.root_id:
                     raise PlaybackError('Managed file identity changed')
                 fd = os.open(item.relative_path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK,dir_fd=root_fd)
                 try:
@@ -191,7 +195,9 @@ class PlaybackService:
                 item,_,_,fingerprint = self._ready(library,item_id)
                 if fingerprint != expected:
                     raise PlaybackError('Managed file identity changed')
-                with library.storage.open_root() as (root_fd,root_id):
+                row = session.get(LibraryRecord, item.id)
+                expected_digest = MediaBinding.model_validate_json(row.reference_json).sha256 if row.reference_json else None
+                with library.media_root(row).open_root() as (root_fd,root_id):
                     if root_id != item.root_id:
                         raise PlaybackError('Managed file identity changed')
                     fd = os.open(item.relative_path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK,dir_fd=root_fd)
@@ -210,7 +216,10 @@ class PlaybackService:
                 digest.update(chunk)
             if os.read(fd,1) or self._fingerprint(os.fstat(fd)) != expected:
                 raise PlaybackError('Managed file content changed during verification')
-            return ContentProof(expected[2],digest.hexdigest())
+            checksum = digest.hexdigest()
+            if expected_digest is not None and expected_digest != checksum:
+                raise PlaybackError('Referenced media content changed')
+            return ContentProof(expected[2],checksum)
         except (StorageError,OSError):
             raise PlaybackError('Managed file content verification unavailable') from None
         finally:

@@ -114,6 +114,20 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     mount = catalogue.state.settings.media_root.parent
     mount.mkdir()
 
+    def transfer_fixture(name):
+        titles = CatalogueFixture()
+        titles.expected_key = name + "-fixture-key"
+        instance = create_app(Settings(
+            data_dir=root / name / "data", media_root=root / name / "media" / "family_cinema",
+            ingress_only=False, static_dir=embedded.state.settings.static_dir,
+        ), tmdb_transport=titles.transport(), screenwise_transport=no_screenwise(),
+           ha_adapter=EventReceiver().adapter())
+        instance.dependency_overrides[can_manage] = lambda: True
+        return instance
+
+    source = transfer_fixture("transfer-source")
+    destination = transfer_fixture("transfer-destination")
+
     @asynccontextmanager
     async def lifespan(_app):
         async with (
@@ -122,6 +136,8 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
             ratings.router.lifespan_context(ratings),
             guidance.router.lifespan_context(guidance),
             provider.router.lifespan_context(provider),
+            source.router.lifespan_context(source),
+            destination.router.lifespan_context(destination),
         ):
             # Only these dedicated temporary directories are fixture mounts.
             with (patch("family_cinema.storage.is_media_mount", lambda path, fd=None: path in (mount, provider_root.parent)),
@@ -135,4 +151,6 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     app.mount("/api/hassio_ingress/ratings-fixture", ratings)
     app.mount("/api/hassio_ingress/guidance-fixture", guidance)
     app.mount("/api/hassio_ingress/provider-fixture", provider)
+    app.mount("/api/hassio_ingress/transfer-source", source)
+    app.mount("/api/hassio_ingress/transfer-destination", destination)
     uvicorn.run(app, host="127.0.0.1", port=8177, proxy_headers=False)

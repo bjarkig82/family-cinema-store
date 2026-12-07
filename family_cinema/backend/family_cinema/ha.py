@@ -16,6 +16,7 @@ from pydantic import SecretStr
 from websockets.asyncio.client import connect
 
 from .models import Receiver
+from .storage import SELECTION_PATH
 
 REST = 'http://supervisor/core/api/'
 WS = 'ws://supervisor/core/websocket'
@@ -25,7 +26,7 @@ PROOF_TIMEOUT = 120
 PROOF_CHUNK = 1024**2
 ENTITY = re.compile(r'^media_player\.[a-z0-9_]+$')
 # Only generated, completed library filenames and supported local selections.
-MEDIA = re.compile(r'^media-source://media_source/local/(?:[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}/)?family_cinema/[0-9a-f]{32}\.(mp4|webm)$')
+MEDIA = re.compile(r'^media-source://media_source/local/' + SELECTION_PATH + r'/[0-9a-f]{32}\.(mp4|webm)$')
 MIMES = {'mp4': 'video/mp4', 'webm': 'video/webm'}
 FEATURES = {'play_media': 512, 'pause': 1, 'seek': 2, 'stop': 4096, 'play': 16384}
 OFFLINE = {'unavailable', 'unknown', 'standby'}

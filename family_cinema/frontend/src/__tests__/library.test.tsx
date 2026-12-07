@@ -2,6 +2,18 @@
 import { expect, it } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
 import { mount, screen, item } from "./fixture";
+
+it("keeps an imported read-only reference playable and outside delete and protection controls", async () => {
+  mount("/library", path => path === "library" ? [{ ...item, protected: true, read_only: true }] : undefined);
+  await screen.findByText("Read-only reference");
+  fireEvent.click(screen.getByText("Watch status & protection"));
+  expect(screen.queryByRole("button", { name: "Unprotect file" })).toBeNull();
+  expect((screen.getByLabelText("Select all visible files") as HTMLInputElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Delete " + item.name }) as HTMLButtonElement).disabled).toBe(true);
+  await screen.findByRole("option", { name: /Lounge TV/ });
+  fireEvent.change(screen.getByLabelText("Cast receiver"), { target: { value: "lounge-registry" } });
+  await waitFor(() => expect((screen.getByRole("button", { name: "Cast" }) as HTMLButtonElement).disabled).toBe(false));
+});
 it("shows space and confirms a frozen file snapshot before deletion", async () => {
   const calls = mount("/library", (p) =>
     p === "library/delete" ? { deleted: [item.id], blocked: {} } : undefined,

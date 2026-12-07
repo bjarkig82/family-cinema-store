@@ -12,13 +12,14 @@ from test_ha import CAST, HAFixture
 
 class CatalogueFixture:
     availability_status = 200
+    expected_key = "fixture-token"
 
     def transport(self):
         return httpx.MockTransport(self.respond)
 
     def respond(self, request):
         assert request.url.host == "api.themoviedb.org"
-        assert request.headers["authorization"] == "Bearer fixture-token"
+        assert request.headers["authorization"] == f"Bearer {self.expected_key}"
         if request.url.path in ("/3/search/movie", "/3/discover/movie"):
             page = fixture("movies")
             page["page"] = int(request.url.params["page"])
