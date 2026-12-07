@@ -1,4 +1,4 @@
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import App from "../App";
 
@@ -53,6 +53,10 @@ export const settings = {
   provider_keys: { tmdb: true },
 };
 export type Handler = (path: string, init: RequestInit) => unknown;
+export async function openSourceDetails() {
+  const summary = await screen.findByText("Viewing options & download sources", {selector: "summary"});
+  if (!summary.closest("details")?.open) fireEvent.click(summary);
+}
 export function mount(route: string, handler: Handler = () => undefined) {
   window.location.hash = route;
   vi.stubGlobal("matchMedia", () => ({

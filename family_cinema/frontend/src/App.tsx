@@ -170,7 +170,7 @@ function Shell() {
           <Route
             path="/settings"
             element={
-              <Settings settings={settings.data} reload={settings.reload} />
+                <Settings settings={settings.data} loading={settings.loading} reload={settings.reload} />
             }
           />
           <Route

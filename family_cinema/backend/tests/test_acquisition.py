@@ -1,5 +1,6 @@
 """Only authorized, injected local byte fixtures. No network sources."""
 import asyncio
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +16,32 @@ from family_cinema.settings import Settings, SettingsPatch, patch_public_setting
 
 REF = TitleRef(kind="movie", tmdb_id=7)
 GIB = 1024**3
+
+
+def test_shutdown_during_claim_leaves_unopened_job_queued(jobs, monkeypatch):
+    service, source, sessions, *_ = jobs
+    claimed, release = Event(), Event()
+    original_prepare = service._prepare_next
+    def wait_after_claim():
+        job_id = original_prepare()
+        claimed.set()
+        assert release.wait(3)
+        return job_id
+    monkeypatch.setattr(service, "_prepare_next", wait_after_claim)
+    async def scenario():
+        queued = await service.enqueue(REF, source.source_id)
+        opens = source.opened
+        worker = asyncio.create_task(service.run_next())
+        assert await asyncio.to_thread(claimed.wait, 2)
+        worker.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+        with sessions() as session:
+            row = session.get(DownloadJobRecord, queued.id)
+            assert row.status == "queued" and row.stage_id is None
+        assert source.opened == opens and service._active_id is None
+    asyncio.run(scenario())
 
 
 class FixtureSource:

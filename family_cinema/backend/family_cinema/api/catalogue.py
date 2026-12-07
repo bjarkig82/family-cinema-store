@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 
 from ..catalogue import CatalogueService, ProviderError
 from ..models import CatalogueQuery, EpisodeSummary, Page, TitleDetail, TitleKind, TitleRef, TitleSummary
+from ..providers.budget import ProviderBudget
 from ..providers.tmdb import TMDBProvider
 from ..settings import get_provider_key
 
@@ -12,9 +13,11 @@ router = APIRouter(prefix="/api")
 
 
 def get_catalogue(request: Request):
+    request.state.provider_budget = ProviderBudget()
     with request.app.state.session_factory() as session:
         token = get_provider_key(session, "tmdb")
-        provider = TMDBProvider(token, transport=request.app.state.tmdb_transport) if token else None
+        provider = TMDBProvider(token, transport=request.app.state.tmdb_transport,
+                                budget=request.state.provider_budget) if token else None
         yield CatalogueService(session, provider)
 
 

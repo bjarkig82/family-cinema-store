@@ -187,8 +187,7 @@ def test_common_sense_incremental_restart_and_transient_error(settings):
     try:
         async def run():
             worker = CommonSenseSync(sessions, httpx.MockTransport(upstream))
-            with sessions() as session:
-                worker.store_key(session, SecretStr("fixture-partner"))
+            await worker.set_key(SecretStr("fixture-partner"))
             assert await worker.run_once() == 86400
             assert [(r["mediaType"], r["page"]) for r in requests] == [("movie", "0"), ("movie", "1"), ("tv", "0")]
             with sessions() as session:

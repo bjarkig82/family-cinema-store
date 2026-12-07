@@ -54,12 +54,12 @@ async def start_job(job_id: ItemId,request: Request,payload: ReceiverRequest):
 
 
 @router.get('/playback')
-async def sessions(request: Request):
+def sessions(request: Request):
     return request.app.state.playback_service.list_sessions()
 
 
 @router.get('/playback/{session_id}')
-async def status(session_id: ItemId,request: Request):
+def status(session_id: ItemId,request: Request):
     try:
         return request.app.state.playback_service.get(session_id)
     except PlaybackError as error:

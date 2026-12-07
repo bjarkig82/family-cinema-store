@@ -492,9 +492,11 @@ function Editor({
 }
 export default function Settings({
   settings,
+  loading,
   reload,
 }: {
   settings?: PublicSettings;
+  loading: boolean;
   reload: () => void;
 }) {
   return (
@@ -506,7 +508,7 @@ export default function Settings({
       />
       {settings ? (
         <Editor settings={settings} reload={reload} />
-      ) : (
+      ) : loading && (
         <Loading label="Loading settings…" />
       )}
       <div className="secondary-settings">

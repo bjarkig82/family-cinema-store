@@ -19,7 +19,7 @@ class JobRequest(BaseModel):
 
 
 @router.get("")
-async def list_jobs(request: Request):
+def list_jobs(request: Request):
     return request.app.state.job_service.list_jobs()
 
 

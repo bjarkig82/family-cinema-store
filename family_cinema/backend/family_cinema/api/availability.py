@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..availability import AvailabilityRecord, AvailabilityService
 from ..models import EpisodeRef, TitleKind, TitleRef
+from ..providers.budget import ProviderBudget
 from ..providers.watch_providers import TMDBWatchProviderAdapter
 from ..settings import get_provider_key, get_public_settings
 
@@ -40,17 +41,18 @@ class AvailabilityRefreshRequest(AvailabilityRequest):
 
 def availability(request: Request, query: AvailabilityRequest, refresh: bool):
     state = request.app.state
+    budget = ProviderBudget()
     with state.session_factory() as session:
         settings = get_public_settings(session, state.settings)
         token = get_provider_key(session, "tmdb")
     service = AvailabilityService(
         state.session_factory,
-        [TMDBWatchProviderAdapter(token, transport=state.tmdb_transport, clock=state.availability_clock),
+        [TMDBWatchProviderAdapter(token, transport=state.tmdb_transport, clock=state.availability_clock, budget=budget),
          *state.connected_providers.values()],
         cache_hours=settings["availability_cache_hours"], coordinator=state.availability_coordinator,
         clock=state.availability_clock,
     )
-    return service.get(query.ref(), query.region or settings["region"], force_refresh=refresh)
+    return service.get(query.ref(), query.region or settings["region"], force_refresh=refresh, budget=budget)
 
 
 @router.get("/availability", response_model=list[AvailabilityRecord])

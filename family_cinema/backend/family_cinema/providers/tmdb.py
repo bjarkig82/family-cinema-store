@@ -17,6 +17,7 @@ from ..models import (
 )
 
 from ..ratings import certification_label
+from .budget import ProviderBudget
 from .private_http import private_http
 
 TMDB_ATTRIBUTION = Attribution(
@@ -265,19 +266,20 @@ class ProviderTimeout(ProviderError):
 class TMDBProvider:
     provider = "tmdb"
 
-    def __init__(self, token: SecretStr, *, transport: httpx.BaseTransport | None = None):
+    def __init__(self, token: SecretStr, *, transport: httpx.BaseTransport | None = None,
+                 budget: ProviderBudget | None = None):
         self._token = token
+        self._budget = budget
         self._transport = transport
 
     def _get(self, path: str, params: dict | None = None):
+        budget = self._budget or ProviderBudget()
         try:
             with private_http(), httpx.Client(
                 base_url="https://api.themoviedb.org/3/",
                 headers={"Authorization": f"Bearer {self._token.get_secret_value()}", "Accept": "application/json"},
-                timeout=httpx.Timeout(10.0, connect=5.0),
                 transport=self._transport, follow_redirects=False, trust_env=False,
-            ) as client:
-                response = client.get(path, params=params)
+            ) as client, client.stream("GET", path, params=params, timeout=budget.timeout()) as response:
                 if response.status_code == 404:
                     raise ProviderNotFound()
                 if response.status_code in (401, 403):
@@ -285,7 +287,7 @@ class TMDBProvider:
                 if response.status_code == 429:
                     raise ProviderRateLimited()
                 response.raise_for_status()
-                return response.json()
+                return budget.read_json(response)
         except (httpx.TimeoutException, TimeoutError):
             raise ProviderTimeout() from None
         except (httpx.HTTPError, ValueError, OSError):

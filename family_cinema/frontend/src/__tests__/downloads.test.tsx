@@ -45,9 +45,7 @@ it("polls an uncertain import by its original ID across navigation, with no seco
       );
     if (p === "library/" + item.id + "?manual=true")
       return state === "error"
-        ? new Response(JSON.stringify({ detail: "Storage offline" }), {
-            status: 503,
-          })
+        ? Response.json({ detail: "Storage offline" }, { status: 503 })
         : new Response(JSON.stringify({ id: item.id, status: state }), {
             status: state === "not_published" ? 200 : 202,
           });
@@ -74,9 +72,7 @@ it("polls an uncertain import by its original ID across navigation, with no seco
   mount("/downloads", (p) =>
     p === "library/" + item.id + "?manual=true"
       ? state === "error"
-        ? new Response(JSON.stringify({ detail: "Storage offline" }), {
-            status: 503,
-          })
+        ? Response.json({ detail: "Storage offline" }, { status: 503 })
         : { id: item.id, status: state }
       : undefined,
   );
