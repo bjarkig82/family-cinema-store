@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useResource } from "../api/useResource";
-import { type Catalogue, type Kind, titlePath } from "../types";
-import PosterCard from "../components/PosterCard";
+import { type Catalogue, type Kind } from "../types";
+import DiscoverGrid from "../components/DiscoverGrid";
+import "./discover.css";
 import AgeFilter from "../components/AgeFilter";
 import {
   Credit,
@@ -116,7 +117,8 @@ export default function Discover({ configured, ageFilterAvailable = false }: {
         ? "Popular now"
         : "Browse titles";
   return (
-    <section>
+    <section className="discover-page">
+      <div className="discover-header">
       <Heading
         title="Discover"
         sub="Find something great for family movie night"
@@ -131,6 +133,7 @@ export default function Discover({ configured, ageFilterAvailable = false }: {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+      </div>
       </div>
       <div className="browse-toolbar">
         <div className="segmented">
@@ -180,7 +183,6 @@ export default function Discover({ configured, ageFilterAvailable = false }: {
             </select>
           </label>
         </div>
-      </div>
       <details className="more-filters">
         <summary>
           <Icon name="sliders" />
@@ -232,6 +234,7 @@ export default function Discover({ configured, ageFilterAvailable = false }: {
           </button>
         </div>
       </details>
+      </div>
       <h2 className="section-heading">
         <Icon name="trend" />
         {title}
@@ -250,11 +253,7 @@ export default function Discover({ configured, ageFilterAvailable = false }: {
       {list.data && (
         <>
           {list.data.items.length ? (
-            <div className="poster-grid">
-              {list.data.items.map((t) => (
-                <PosterCard key={titlePath(t.ref)} title={t} />
-              ))}
-            </div>
+            <DiscoverGrid items={list.data.items} />
           ) : (
             <Empty icon="search" title="No matching titles">
               Try a different search or adjust your filters.

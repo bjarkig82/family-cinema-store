@@ -1,0 +1,178 @@
+import { expect, test, type Page } from "./fixture";
+
+// Synthetic responses keep layout and navigation checks independent of providers.
+const root = "/api/hassio_ingress/fake-session/";
+const attribution = {
+  provider: "tmdb",
+  source_url: "https://www.themoviedb.org/",
+  notice: "This product uses the TMDB API but is not endorsed or certified by TMDB.",
+};
+const names = [
+  "The Lantern Trail",
+  "The Extraordinary Journey of the Lantern Keepers Across the Endless Mountain Range",
+  "Sky Crest",
+  "The River Keepers",
+  "Orbit Bound",
+  "Meadowbrook Summer",
+  "The Hidden Atlas",
+];
+const titles = names.map((title, index) => ({
+  title,
+  ref: { kind: "movie", tmdb_id: 101 + index },
+  year: 2024,
+  overview: "A fictional family follows a map into the mountains.",
+  poster_url: `https://image.tmdb.org/t/p/w500/layout-${index}.png`,
+  backdrop_url: `https://image.tmdb.org/t/p/w780/layout-${index}.png`,
+  runtime_minutes: 118,
+  genres: [{ name: "Adventure" }],
+  credits: [],
+  seasons: [],
+  attribution,
+  source_url: `https://www.themoviedb.org/movie/${101 + index}`,
+}));
+
+async function openDiscover(page: Page) {
+  const catalogueRequests: string[] = [];
+  await page.route("https://image.tmdb.org/**", route => route.fulfill({
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600"><rect width="400" height="600" fill="#315c68"/></svg>',
+  }));
+  await page.route("**/fake-session/api/**", async route => {
+    const url = new URL(route.request().url());
+    const endpoint = url.pathname.split("fake-session/api/")[1];
+    let body: unknown = [];
+    if (endpoint === "settings") {
+      body = {
+        theme: "light", region: "US", availability_cache_hours: 24,
+        completion_threshold: 95, retention_kind: "keep", retention_grace_seconds: 86400,
+        retention_days: 30, media_root: "/media/family_cinema", storage_selection: "family_cinema",
+        storage_warning_pct: 20, storage_reserve_pct: 10, storage_reserve_bytes: 2147483648,
+        library_cap_bytes: null, preferred_receiver: null,
+        provider_keys: { tmdb: true, omdb: true },
+        acquisition: { flixtor: "unsupported", third_party: "disabled" },
+      };
+    } else if (endpoint === "catalogue") {
+      catalogueRequests.push(url.search);
+      const query = (url.searchParams.get("q") ?? "").toLowerCase();
+      body = {
+        items: titles.filter(title => title.title.toLowerCase().includes(query)),
+        total_pages: 1, page: 1, limitations: [], attribution,
+      };
+    } else if (/^titles\/movie\/\d+\/ratings$/.test(endpoint)) {
+      const missingMetacritic = endpoint.includes("/102/");
+      body = [
+        { source: "imdb", kind: "user", status: "known", value: 8.3, scale: 10,
+          count: 123, provenance: "imdb_dataset", stale: true,
+          fetched_at: "2026-03-01T03:00:00Z", source_url: "https://www.imdb.com/title/tt0000041/" },
+        { source: "rotten_tomatoes", kind: "critic", status: "known", value: 94, scale: 100,
+          source_url: "https://www.rottentomatoes.com/m/the_lantern_trail" },
+        { source: "metacritic", kind: "critic", status: missingMetacritic ? "unknown" : "known",
+          value: missingMetacritic ? null : 88, scale: 100,
+          source_url: "https://www.metacritic.com/movie/the-lantern-trail/" },
+        { source: "rotten_tomatoes", kind: "audience", status: "known", value: 99, scale: 100 },
+        { source: "omdb", kind: "classification", status: "known", certification: "PG" },
+      ];
+    } else if (/^titles\/movie\/\d+$/.test(endpoint)) {
+      body = titles.find(title => endpoint.endsWith("/" + title.ref.tmdb_id));
+    } else if (endpoint.endsWith("/screenwise")) {
+      body = null;
+    } else if (endpoint === "settings/streaming") {
+      body = { services: [], enabled_services: [], saved_links: [], can_manage: false };
+    } else if (endpoint === "storage") {
+      body = { total: 100000, free: 90000, managed: 0, warning: false, unavailable: false,
+        selection: "family_cinema", available_roots: ["family_cinema"] };
+    } else if (endpoint === "progress") {
+      body = { status: "unwatched", position: 0, duration: 7080 };
+    }
+    await route.fulfill({ json: body });
+  });
+  await page.goto(root);
+  await expect(page.getByRole("heading", { name: "Discover", exact: true })).toBeVisible();
+  await expect(page.locator(".discover-card")).toHaveCount(titles.length);
+  await expect(page.locator(".discover-rating.unavailable")).toHaveCount(1);
+  await page.evaluate(async () => { await document.fonts.ready; });
+  return catalogueRequests;
+}
+
+async function cardGeometry(page: Page) {
+  return page.locator(".discover-card").evaluateAll(cards => cards.map(card => {
+    const bounds = card.getBoundingClientRect();
+    return {
+      x: bounds.x, y: bounds.y, bottom: bounds.bottom, width: bounds.width,
+      titleY: card.querySelector("h3")!.getBoundingClientRect().y,
+      yearY: card.querySelector(".discover-year")!.getBoundingClientRect().y,
+      ratingsY: card.querySelector(".discover-ratings")!.getBoundingClientRect().y,
+    };
+  }));
+}
+
+async function expectNoHorizontalOverflow(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+}
+
+test("Discover fits five equal desktop cards with aligned metadata and compact source scores", async ({ page }) => {
+  // 1920px browser minus Home Assistant's outer rail leaves this app viewport.
+  await page.setViewportSize({ width: 1665, height: 1080 });
+  await openDiscover(page);
+  const geometry = await cardGeometry(page);
+  const firstRow = geometry.slice(0, 5);
+  for (const metric of ["y", "width", "titleY", "yearY", "ratingsY"] as const) {
+    const values = firstRow.map(card => card[metric]);
+    expect(Math.max(...values) - Math.min(...values), metric).toBeLessThan(1);
+  }
+  expect(geometry[5].y).toBeGreaterThan(firstRow[0].bottom);
+  const cards = page.locator(".discover-card");
+  await expect(cards.first().locator("img")).toHaveAttribute("src", titles[0].poster_url);
+  await expect(cards.first().getByRole("link", { name: "IMDb 8.3/10", exact: true })).toBeVisible();
+  await expect(cards.first().getByRole("link", { name: "RT critics 94%", exact: true })).toBeVisible();
+  await expect(cards.first().getByRole("link", { name: "Metacritic 88/100", exact: true })).toBeVisible();
+  await expect(cards.nth(1).getByLabel("Metacritic rating unavailable", { exact: true })).toContainText("—");
+  for (const card of await cards.all()) {
+    await expect(card.locator(".discover-rating")).toHaveCount(3);
+    await expect(card).not.toContainText(/123 votes|IMDb dataset|Stale|RT audience|OMDb|PG/);
+    await expect(card.locator("time")).toHaveCount(0);
+  }
+  const ratingRows = await cards.first().locator(".discover-rating").evaluateAll(ratings =>
+    ratings.map(rating => rating.getBoundingClientRect().y));
+  expect(Math.max(...ratingRows) - Math.min(...ratingRows)).toBeLessThan(1);
+  await expect(page.getByText("Information courtesy of IMDb (https://www.imdb.com). Used with permission.", { exact: true })).toHaveCount(1);
+  await expectNoHorizontalOverflow(page);
+});
+
+test("Discover uses two columns at 390px without horizontal overflow", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openDiscover(page);
+  const geometry = await cardGeometry(page);
+  expect(Math.abs(geometry[0].y - geometry[1].y)).toBeLessThan(1);
+  expect(geometry[1].x).toBeGreaterThan(geometry[0].x);
+  expect(geometry[2].y).toBeGreaterThan(geometry[0].bottom);
+  const longTitle = page.locator(".discover-card").nth(1);
+  await expect(longTitle.getByRole("link", { name: names[1] + " (2024)", exact: true })).toBeVisible();
+  const fit = await longTitle.locator(".discover-ratings").evaluate(row =>
+    row.scrollWidth <= row.clientWidth);
+  expect(fit).toBe(true);
+  await expectNoHorizontalOverflow(page);
+});
+
+test("Discover falls back to readable single-column cards at 320px", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await openDiscover(page);
+  const geometry = await cardGeometry(page);
+  expect(Math.abs(geometry[0].x - geometry[1].x)).toBeLessThan(1);
+  expect(geometry[1].y).toBeGreaterThan(geometry[0].bottom);
+  const scoreSize = await page.locator(".discover-card").first().locator(".discover-rating strong").first()
+    .evaluate(score => Number.parseFloat(getComputedStyle(score).fontSize));
+  expect(scoreSize).toBeGreaterThanOrEqual(12);
+  await expectNoHorizontalOverflow(page);
+});
+
+test("Discover search still filters titles and a poster opens the same title's details", async ({ page }) => {
+  await page.setViewportSize({ width: 1665, height: 1080 });
+  const catalogueRequests = await openDiscover(page);
+  await page.getByRole("searchbox", { name: "Search titles" }).fill("Sky");
+  await expect(page.locator(".discover-card")).toHaveCount(1);
+  expect(catalogueRequests.some(query => new URLSearchParams(query).get("q") === "Sky")).toBe(true);
+  await page.getByRole("link", { name: "Sky Crest (2024)", exact: true }).click();
+  await expect(page).toHaveURL(/#\/title\/movie\/103$/);
+  await expect(page.getByRole("heading", { name: "Sky Crest", exact: true, level: 1 })).toBeVisible();
+});

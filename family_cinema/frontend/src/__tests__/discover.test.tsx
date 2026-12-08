@@ -45,8 +45,9 @@ it("filters a typed catalogue and opens details from a card", async () => {
   const score = await screen.findByRole("link", { name: "Metacritic 79/100" });
   expect(score.getAttribute("href")).toBe("https://www.metacritic.com/search/Test%20movie/");
   expect(within(score).queryByRole("img")).toBeNull();
-  expect(within(score).getByText("Metacritic", { exact: true })).toBeTruthy();
-  expect(score.closest("article")?.textContent).not.toContain("IMDb");
+  expect(within(score).getByText("MC", { exact: true })).toBeTruthy();
+  expect(within(score.closest("article")!).getByLabelText("IMDb rating unavailable")).toBeTruthy();
+  expect(within(score.closest("article")!).queryByRole("link", { name: /^IMDb / })).toBeNull();
   fireEvent.click(screen.getByRole("link", { name: /Test movie/ }));
   expect(
     await screen.findByRole("heading", { name: "Test movie" }),

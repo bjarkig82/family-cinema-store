@@ -198,7 +198,7 @@ test("links available ratings on Discover and refreshes the same title through I
   const card = page.locator("article").filter({ has: page.getByRole("link", { name: "Shared Name (2001)" }) });
   await expect(card.getByRole("link", { name: "Metacritic 79/100" })).toHaveAttribute("href", metacriticURL);
   await expect(card.getByRole("link", { name: "RT critics 92%" })).toHaveAttribute("href", tomatoURL);
-  await expect(card.locator(".badges")).not.toContainText(/N\/A|Unavailable|RT audience|CSM age/);
+  await expect(card.locator(".discover-ratings")).not.toContainText(/N\/A|Unavailable|RT audience|CSM age/);
 });
 
 test("shows public guidance and adds partner review ages after setup", async ({ page, request }) => {
