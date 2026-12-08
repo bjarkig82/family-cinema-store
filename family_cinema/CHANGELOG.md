@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.16
+
+- Discover uses larger poster cards with clearer title and year spacing, adapting to the available space on desktop and mobile.
+- IMDb, Rotten Tomatoes critic and Metacritic scores share one compact row with links to their sources. Missing scores stay clearly unavailable.
+- Vote counts, fetch times and source details stay in Title Details; IMDb dataset attribution appears once when relevant.
+
 ## 0.1.15
 
 - Choose a streaming service and household TV from **Watch on TV** in Title Details. The action shows whether it can open the title, open the provider app, or guide you through casting from the provider.

@@ -7,12 +7,14 @@ import { Icon } from "./ui";
 export function Artwork({
   title,
   large = false,
+  portrait = false,
 }: {
   title: Title;
   large?: boolean;
+  portrait?: boolean;
 }) {
   const options = (
-    large
+    large || portrait
       ? [title.poster_url, title.backdrop_url]
       : [title.backdrop_url, title.poster_url]
   ).filter(

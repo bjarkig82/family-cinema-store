@@ -58,8 +58,13 @@ it.each(["/", "/title/movie/42"])("credits the dataset where its rating is displ
   mount(route, url => url.endsWith("/ratings") ? [datasetRating] : undefined);
   const badge = await screen.findByRole("link", { name: "IMDb 7.4/10" });
   expect(badge.getAttribute("href")).toBe(datasetRating.source_url);
-  expect(screen.getByText(notice)).toBeTruthy();
-  expect(screen.getByText(/IMDb dataset · 123 votes · Stale/).querySelector("time")?.dateTime).toBe(at);
+  expect(await screen.findByText(notice)).toBeTruthy();
+  if (route === "/") {
+    expect(badge.closest("article")?.textContent).not.toContain("IMDb dataset");
+    expect(screen.queryByText(/123 votes/)).toBeNull();
+  } else {
+    expect(screen.getByText(/IMDb dataset · 123 votes · Stale/).querySelector("time")?.dateTime).toBe(at);
+  }
 });
 
 it("shows the exact selected episode's rating and keeps series ratings separate on selection and refresh", async () => {
