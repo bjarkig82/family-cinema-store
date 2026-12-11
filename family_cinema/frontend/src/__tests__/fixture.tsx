@@ -72,6 +72,7 @@ export function mount(route: string, handler: Handler = () => undefined) {
       calls.push({ path, init });
       const routes: Record<string, unknown> = {
         settings,
+        "settings/flixtor": {can_manage: false},
         "settings/streaming": {services: [], enabled_services: [], saved_links: [], can_manage: false},
         watchlist: [],
         library: [item],

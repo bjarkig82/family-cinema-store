@@ -12,6 +12,8 @@ test-results/
 !.env.example
 *.sqlite3
 *.sqlite3-*
+flixtor.key
+.flixtor-*
 .dev-data/
 .dev-media/
 imdb-cache/

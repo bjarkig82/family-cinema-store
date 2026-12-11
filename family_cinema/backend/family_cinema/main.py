@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .api.availability import router as availability_router
 from .api.connections import router as connections_router
+from .api.flixtor_settings import router as flixtor_settings_router
 from .api.provider_checks import router as provider_checks_router
 from .api.imdb_cache import router as imdb_cache_router
 from .api.state_transfer import router as state_transfer_router
@@ -227,6 +228,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     app.include_router(catalogue_router)
     app.include_router(availability_router)
     app.include_router(connections_router)
+    app.include_router(flixtor_settings_router)
     app.include_router(imdb_cache_router)
     app.include_router(state_transfer_router)
     app.include_router(streaming_router)

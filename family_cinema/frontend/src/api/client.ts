@@ -54,6 +54,14 @@ export async function apiResponse(
       } as Record<number, string>)[response.status];
       throw new Error(reason ?? "The transfer request failed.");
     }
+    if (path === "api/settings/flixtor") {
+      const reason = ({
+        403: "A Home Assistant administrator is required to manage Flixtor.",
+        422: "Check the Flixtor email and password and try again.",
+        503: "Flixtor credential storage is unavailable.",
+      } as Record<number, string>)[response.status];
+      throw new Error(reason ?? gatewayError ?? "The Flixtor settings request failed.");
+    }
     const body = await response.json().catch(() => null);
     if (gatewayError && !body?.detail) throw new Error(gatewayError);
     const detail = body?.detail;
