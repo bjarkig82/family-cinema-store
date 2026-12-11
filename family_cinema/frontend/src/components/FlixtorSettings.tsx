@@ -10,6 +10,7 @@ type Account = {
   status: "disabled" | "unverified";
   last_successful_connection_at: string | null;
   can_manage: boolean;
+  credential_revision: string | null;
 };
 
 const path = "settings/flixtor";
@@ -23,23 +24,26 @@ function AccountForm({ initial }: { initial: Account }) {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const emailValue = email.trim();
+  const emailChanged = emailValue !== (account.email ?? "");
   const needsEmail = enabled || account.password_saved || Boolean(password);
-  const needsPassword = !account.password_saved && (enabled || Boolean(emailValue));
-  const changed = enabled !== account.enabled || emailValue !== (account.email ?? "") || Boolean(password);
+  const needsPassword = emailChanged || (enabled && !account.password_saved);
+  const editsCredentials = emailChanged || Boolean(password);
+  const changed = enabled !== account.enabled || editsCredentials;
   const lastSuccess = account.last_successful_connection_at;
 
   async function update(method: "PUT" | "DELETE") {
     setBusy(true);
     setError("");
     setMessage("");
+    const headers = new Headers({ "X-Family-Cinema-Flixtor": "1" });
+    if ((method === "DELETE" || editsCredentials) && account.credential_revision)
+      headers.set("If-Match", account.credential_revision);
     const body = method === "PUT"
-      ? JSON.stringify({ enabled, email: emailValue || null, ...(password ? { password } : {}) })
+      ? JSON.stringify(editsCredentials ? { enabled, email: emailValue, password } : { enabled })
       : undefined;
     setPassword("");
     try {
-      const result = await apiFetch<Account>("api/" + path, {
-        method, body, headers: { "X-Family-Cinema-Flixtor": "1" },
-      });
+      const result = await apiFetch<Account>("api/" + path, { method, body, headers });
       setAccount(result);
       setEnabled(result.enabled);
       setEmail(result.email ?? "");
@@ -77,7 +81,9 @@ function AccountForm({ initial }: { initial: Account }) {
             value={password} onChange={event => setPassword(event.target.value)}
             aria-describedby={account.password_saved ? "flixtor-password-hint" : undefined} />
         </label>
-        {account.password_saved && <small id="flixtor-password-hint">Leave blank to keep the saved password.</small>}
+        {account.password_saved && <small id="flixtor-password-hint">{emailChanged
+          ? "Enter a password for the new email address."
+          : "Leave blank to keep the saved password."}</small>}
         <div className="button-row">
           <button type="submit" className="primary" disabled={!changed}>Save Flixtor settings</button>
           {account.password_saved && (
@@ -99,7 +105,9 @@ export default function FlixtorSettings() {
       {loading && <Loading />}
       <Notice message={error} retry={reload} />
       {data?.can_manage === true && <AccountForm initial={data} />}
-      {data?.can_manage === false && <p className="hint">A Home Assistant administrator can manage this account.</p>}
+      {data?.can_manage === false && <p className="hint">
+        A Home Assistant administrator can manage this account through Ingress when Supervisor 2026.10.2 or later is verified.
+      </p>}
     </section>
   );
 }

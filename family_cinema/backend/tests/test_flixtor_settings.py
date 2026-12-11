@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import stat
 
+import httpx
 from alembic import command
 from alembic.config import Config
 import pytest
@@ -21,13 +22,38 @@ EMAIL = "viewer@example.com"
 PASSWORD = "  synthetic private Flixtor value  "
 
 
+@pytest.fixture(autouse=True)
+def supervisor(monkeypatch):
+    def respond(request):
+        assert request.method == "GET"
+        assert str(request.url) == "http://supervisor/info"
+        assert request.headers["authorization"] == "Bearer fixture-supervisor-secret"
+        if isinstance(reply[0], Exception):
+            raise reply[0]
+        return reply[0]
+
+    def client(**kwargs):
+        assert kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is False
+        return httpx.Client(transport=httpx.MockTransport(respond), **kwargs)
+
+    reply = [httpx.Response(200, json={"result": "ok", "data": {"supervisor": "2026.10.2"}})]
+    monkeypatch.setattr("family_cinema.api.flixtor_settings.Client", client)
+    return reply
+
+
 def admin_client(settings):
     app = create_app(settings.model_copy(update={"ingress_only": True}))
     return TestClient(app, client=SUPERVISOR, headers=HEADERS)
 
 
 def save(client, **changes):
-    return client.put(PATH, json={"enabled": True, "email": EMAIL, "password": PASSWORD, **changes})
+    return client.put(PATH, json={"enabled": True, "email": EMAIL, "password": PASSWORD, **changes},
+                      headers=revision_header(client.get(PATH).json()))
+
+
+def revision_header(view):
+    return {"If-Match": view.get("credential_revision") or '"missing"'}
 
 
 def ciphertext(client):
@@ -41,11 +67,14 @@ def test_credentials_are_encrypted_persist_and_are_write_only(settings):
     with admin_client(settings) as client:
         assert client.get(PATH).json() == {"enabled": False, "email": None, "password_saved": False,
                                          "status": "disabled", "last_successful_connection_at": None,
-                                         "can_manage": True}
+                                         "can_manage": True, "credential_revision": '"none"'}
         response = save(client)
         assert response.is_success
         assert response.headers["cache-control"] == "no-store"
-        assert response.json() == {"enabled": True, "email": EMAIL, "password_saved": True,
+        view = response.json()
+        revision = view.pop("credential_revision")
+        assert revision != '"none"'
+        assert view == {"enabled": True, "email": EMAIL, "password_saved": True,
                                    "status": "unverified", "last_successful_connection_at": None,
                                    "can_manage": True}
         encrypted = ciphertext(client)
@@ -76,24 +105,38 @@ def test_credentials_are_encrypted_persist_and_are_write_only(settings):
         assert all(EMAIL not in response.text for response in responses[1:])
 
 
-def test_blank_password_preserves_secret_through_changes_and_delete_clears_it(settings):
+def test_stale_credential_edits_and_deletes_cannot_overwrite_another_tab(settings):
     from family_cinema.flixtor_account import load_flixtor_credentials
 
     with admin_client(settings) as client:
-        assert save(client).is_success
+        first = save(client)
+        assert first.is_success
         original = ciphertext(client)
-        assert save(client, enabled=False, password="").json()["status"] == "disabled"
+        stale = revision_header(first.json())
+        new_email = "new@example.com"
+        assert client.put(PATH, json={"enabled": True, "email": new_email}, headers=stale).status_code == 422
         assert ciphertext(client) == original
+        newer = save(client, email=new_email, password="synthetic replacement")
+        assert newer.is_success
+        encrypted = ciphertext(client)
+        assert encrypted != original
+        assert client.put(PATH, json={"enabled": True, "email": EMAIL, "password": PASSWORD},
+                          headers=stale).status_code == 412
+        assert client.delete(PATH, headers=stale).status_code == 412
+        assert client.delete(PATH).status_code == 412
+        assert client.put(PATH, json={"enabled": False}, headers=stale).json()["status"] == "disabled"
+        assert ciphertext(client) == encrypted
         with client.app.state.session_factory() as session:
             assert load_flixtor_credentials(session, settings.data_dir) is None
-        assert client.put(PATH, json={"enabled": True, "email": "new@example.com"}).is_success
+        enabled = client.put(PATH, json={"enabled": True}).json()
+        assert enabled["email"] == new_email
+        assert revision_header(enabled) == revision_header(newer.json())
         with client.app.state.session_factory() as session:
             email, password = load_flixtor_credentials(session, settings.data_dir)
-        assert email == "new@example.com"
-        assert password.get_secret_value() == PASSWORD
-        assert ciphertext(client) != original
-        removed = client.delete(PATH).json()
-        assert removed == client.get(PATH).json() == client.delete(PATH).json()
+        assert email == new_email
+        assert password.get_secret_value() == "synthetic replacement"
+        removed = client.delete(PATH, headers=revision_header(enabled)).json()
+        assert removed == client.get(PATH).json() == client.delete(PATH, headers=revision_header(removed)).json()
         assert removed["email"] is None and not removed["password_saved"] and not removed["enabled"]
         with client.app.state.session_factory() as session:
             assert session.execute(text("SELECT count(*) FROM flixtor_account")).scalar_one() == 0
@@ -132,21 +175,53 @@ def test_unreadable_secret_is_reported_safely_and_can_be_removed(settings, damag
         encrypted = ciphertext(client)
         with client.app.state.session_factory() as session, pytest.raises(FlixtorCredentialError):
             load_flixtor_credentials(session, settings.data_dir)
-        response = save(client, email="other@example.com", password="")
+        response = save(client, email="other@example.com", password="replacement")
         assert response.status_code == 503
         assert PASSWORD.strip() not in response.text
         assert ciphertext(client) == encrypted
         if damage == "missing_key":
             assert not key_path.exists()
-        assert client.delete(PATH).is_success
+        assert client.delete(PATH, headers=revision_header(client.get(PATH).json())).is_success
 
 
-def test_restricts_writes_and_does_not_offer_an_authentication_request(settings):
+@pytest.mark.parametrize("unverified", [
+    "old", "missing_version", "invalid_version", "preview", "missing_token", "timeout", "redirect", "error",
+])
+def test_credentials_require_verified_supervisor(settings, supervisor, unverified):
+    with admin_client(settings) as client:
+        saved = save(client)
+        assert saved.is_success
+        current = revision_header(saved.json())
+    available = supervisor[0]
+    supervisor[0] = {
+        "old": httpx.Response(200, json={"result": "ok", "data": {"supervisor": "2026.10.1"}}),
+        "missing_version": httpx.Response(200, json={"result": "ok", "data": {}}),
+        "invalid_version": httpx.Response(200, json={"result": "ok", "data": {"supervisor": 20261002}}),
+        "preview": httpx.Response(200, json={"result": "ok", "data": {"supervisor": "2027.1.0.dev0"}}),
+        "missing_token": AssertionError("No request should occur without an installed token"),
+        "timeout": httpx.ConnectTimeout("synthetic timeout"),
+        "redirect": httpx.Response(302, headers={"Location": "http://supervisor/elsewhere"}),
+        "error": httpx.Response(200, json={"result": "error", "data": {"supervisor": "2026.12.0"}}),
+    }[unverified]
+    blocked_settings = settings.model_copy(update={"supervisor_token": None}) if unverified == "missing_token" else settings
+    with admin_client(blocked_settings) as client:
+        view = client.get(PATH).json()
+        assert not view["can_manage"] and view["email"] is None and view["credential_revision"] is None
+        assert client.put(PATH, json={"enabled": False}, headers=current).status_code == 403
+        assert client.delete(PATH, headers=current).status_code == 403
+    supervisor[0] = available
+    with admin_client(settings) as client:
+        assert revision_header(client.get(PATH).json()) == current
+        assert client.get(PATH).json()["enabled"]
+
+
+def test_restricts_writes_and_does_not_offer_an_authentication_request(settings, supervisor):
     with admin_client(settings) as client:
         assert save(client).is_success
         assert client.put(PATH, json={"enabled": False}, headers={HEADERS_KEY: "0"}).status_code == 403
         assert client.delete(PATH, headers={HEADERS_KEY: "0"}).status_code == 403
         assert client.post(PATH + "/test").status_code == 404
+    supervisor[0] = AssertionError("Direct requests must not query Supervisor")
     with TestClient(create_app(settings)) as direct:
         direct.headers.update({**HEADERS, "X-Forwarded-For": SUPERVISOR[0]})
         view = direct.get(PATH).json()
@@ -169,12 +244,13 @@ def test_migration_preserves_existing_settings_and_guards_downgrade(settings):
         with admin_client(settings) as client:
             assert client.get("/api/settings").json()["provider_keys"]["tmdb"]
             assert not client.get(PATH).json()["password_saved"]
-            assert save(client).is_success
+            saved = save(client)
+            assert saved.is_success
             with engine.begin() as connection, pytest.raises(RuntimeError, match="Remove the saved Flixtor account"):
                 config.attributes["connection"] = connection
                 command.downgrade(config, "0012_media_references")
             assert client.get(PATH).json()["password_saved"]
-            assert client.delete(PATH).is_success
+            assert client.delete(PATH, headers=revision_header(saved.json())).is_success
         with engine.begin() as connection:
             config.attributes["connection"] = connection
             command.downgrade(config, "0012_media_references")

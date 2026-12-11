@@ -3,7 +3,7 @@ import { useResource } from "../api/useResource";
 import { errorText, send } from "../api/client";
 import { type Receiver, type ReceiverSelection, type CastSession } from "../types";
 import { Icon, Loading, Notice, human, time } from "./ui";
-import { CastSelector } from "./CastSelector";
+import { CastSelector, isSelectableCastDevice } from "./CastSelector";
 
 export function useCast(preferred?: ReceiverSelection | null) {
   const receivers = useResource<Receiver[]>("receivers", 30000);
@@ -170,7 +170,7 @@ function Session({ session, cast }: { session: CastSession; cast: Cast }) {
       )}
       {session.active && (
         <div className="button-row">
-          {!detached && session.status === "unknown" && (
+          {session.status === "unknown" && (
             <button disabled={disabled} onClick={() => cast.releaseIdle(session.id)}>
               Verify idle receiver and release session
             </button>
@@ -281,6 +281,7 @@ export function ReceiverPanel({ cast }: { cast: Cast }) {
           <button
             key={r.registry_id}
             aria-pressed={cast.selected?.entity_id === r.entity_id}
+            disabled={cast.receivers.loading || Boolean(cast.receivers.error) || !isSelectableCastDevice(r.state)}
             onClick={() => cast.setChoice(r)}
           >
             <Icon name="tv" />

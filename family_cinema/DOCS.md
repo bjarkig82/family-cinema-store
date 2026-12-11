@@ -23,6 +23,8 @@ Use **Settings → Provider website** for the supported household workflow. Save
 
 The optional **Flixtor account** card manages local settings only. Saving or enabling an account does not contact Flixtor. **Saved, connection unverified** is expected; there is no Flixtor **Test connection** operation. You don't need to save a password to use bookmarks. Choose **Remove credentials** if you don't need the local record.
 
+Family Cinema verifies the installed Supervisor version through its internal API before displaying or changing the account. Credential management requires administrator Ingress and a verified stable Supervisor version of 2026.10.2 or newer. Changing the saved email requires entering the password for that email. If another tab replaces or removes the saved credentials, reload Settings before editing or removing them again.
+
 Flixtor passwords are write-only and encrypted in the app database with AES-256-GCM. The installation generates a separate private key in its app data directory. The OAuth/API keys for other supported providers follow their own storage path in the private SQLite database and are not covered by Flixtor password encryption. Keep app data and cold backups private and encrypted, and restore the Flixtor database and key together. App state exports exclude these credentials. Never copy database files, key files or unredacted logs into reports or repository files. If a Flixtor credential error persists after a restore, verify that the database and key came from the same backup. If recovery isn't needed, remove the saved record and configure it again. There is no exposed automatic key-rotation workflow.
 
 ## Household streaming services

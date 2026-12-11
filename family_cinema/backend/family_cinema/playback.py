@@ -437,8 +437,10 @@ class PlaybackService:
                     session.commit()
             except HAError as error:
                 raise PlaybackError(str(error)) from None
-            self._resume.pop(session_id,None)
-            self._resume_confirmation.pop(session_id,None)
+            else:
+                if action != 'volume':
+                    self._resume.pop(session_id,None)
+                    self._resume_confirmation.pop(session_id,None)
             return self.get(session_id)
 
     @staticmethod
