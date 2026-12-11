@@ -2,7 +2,7 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..ha import HAError
 from ..playback import PlaybackError
@@ -25,8 +25,17 @@ class StartRequest(ReceiverRequest):
 
 class ControlRequest(BaseModel):
     model_config = ConfigDict(extra='forbid',allow_inf_nan=False)
-    action: Literal['pause','play','stop','seek']
+    action: Literal['pause','play','stop','seek','volume']
     position: float | None = Field(default=None,ge=0,strict=True)
+    volume_level: float | None = Field(default=None, ge=0, le=1, strict=True)
+
+    @model_validator(mode='after')
+    def control_arguments(self):
+        if (self.volume_level is not None) != (self.action == 'volume'):
+            raise ValueError('A volume level is required only for volume control')
+        if self.position is not None and self.action != 'seek':
+            raise ValueError('A position is only allowed for seek')
+        return self
 
 
 @router.get('/receivers')
@@ -77,6 +86,7 @@ async def release_idle(session_id: ItemId, request: Request):
 @router.post('/playback/{session_id}/control')
 async def control(session_id: ItemId,request: Request,payload: ControlRequest):
     try:
-        return await request.app.state.playback_service.control(session_id,payload.action,payload.position)
+        return await request.app.state.playback_service.control(session_id,payload.action,
+            payload.volume_level if payload.action == 'volume' else payload.position)
     except PlaybackError as error:
         raise HTTPException(409,str(error)) from None

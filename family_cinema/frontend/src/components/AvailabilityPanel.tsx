@@ -5,7 +5,7 @@ import StreamingChoices from "./StreamingChoices";
 import { useAvailabilityExpiry } from "../api/useAvailabilityExpiry";
 import { useResource } from "../api/useResource";
 import { errorText, send } from "../api/client";
-import { type Availability, type MediaRef, titleOf } from "../types";
+import { type Availability, type MediaRef, type ReceiverSelection, titleOf } from "../types";
 import {
   Credit,
   External,
@@ -33,9 +33,11 @@ export function availabilityPath(ref: MediaRef) {
 export default function AvailabilityPanel({
   media,
   children,
+  preferred,
 }: {
   media: MediaRef;
   children?: ReactNode;
+  preferred?: ReceiverSelection | null;
 }) {
   const watchPanelId = useId();
   const checkOnOpen = useRef(false);
@@ -91,7 +93,7 @@ export default function AvailabilityPanel({
       {watchOpen && (
         <section className="watch-tv-panel" id={watchPanelId} aria-label="Watch on TV">
           {busy || result.loading ? <p role="status">Checking streaming availability…</p> : error ? <Notice message={error} retry={check} />
-            : canChoose ? <StreamingChoices key={regional.region + regional.checked_at} lookup={{...availabilityArgs(media), region: regional.region}} />
+            : canChoose ? <StreamingChoices key={regional.region + regional.checked_at} preferred={preferred} lookup={{...availabilityArgs(media), region: regional.region}} />
             : regional?.status === "not_configured" ? <p>Set up TMDB in <Link to="/settings">Settings</Link> to find streaming services.</p>
             : <><p>{regional?.status === "unavailable" ? "No streaming offers reported" : "No current streaming listing"}{regional?.region ? " in " + regional.region : ""} for this selection.</p>
               {cooldown ? <p>Check again after {dateTime(regional.retry_after!)}.</p>

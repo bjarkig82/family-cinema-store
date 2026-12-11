@@ -202,7 +202,7 @@ it("treats a failed individual session GET as unknown even when session-list pol
         : session;
   });
   const select = await screen.findByLabelText("Cast receiver");
-  await screen.findByRole("option",{name:"Lounge · idle"});
+  await screen.findByRole("option",{name:/Lounge.*idle/});
   fireEvent.change(select, { target: { value: "lounge-registry" } });
   const cast = screen.getByRole("button", {
     name: "Cast",

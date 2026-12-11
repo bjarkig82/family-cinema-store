@@ -1,60 +1,41 @@
-import { useState } from "react";
-import { useResource } from "../api/useResource";
-import { errorText, send } from "../api/client";
-import { type Receiver, type ReceiverSelection, type CastSession } from "../types";
-import { Icon, Loading, Notice, human, time } from "./ui";
+import { Loading, Notice } from "./ui";
 
-type Choice = string | null;
-
-/** Custom handler for mockable tests */
-export interface CustomHandler<T> {
-  (path: string): T | null;
+export interface CastSelectorProps {
+  label: string;
+  devices: readonly { registry_id: string; name: string; state: string; detail?: string }[];
+  value: string;
+  onChange: (registryId: string) => void;
+  preferredId?: string;
+  error?: string;
+  reload?: () => void;
+  loading?: boolean;
+  emptyMessage?: string;
 }
 
-/** Cast selector for selecting and monitoring playback devices */
-export function useCastSelector<T = void>(
-  preferred?: ReceiverSelection | null,
-  custom?: CustomHandler<string>,
-) {
-  const receivers = useResource<Receiver[]>("receivers", 30000, 0, custom);
-  const [choice, setChoice] = useState<Choice>(preferred?.registry_id ?? null);
+const offline = new Set(["unknown", "unavailable", "disconnected", "standby"]);
 
-  return {
-    receivers,
-    selected: choice,
-    setChoice,
-  };
-}
-
-export type CastSelector = ReturnType<typeof useCastSelector>;
-
-/** UI component for selecting a TV receiver for playback */
-export function CastSelector({ cast }: { cast: CastSelector }) {
+export function CastSelector({
+  label, devices, value, onChange, preferredId, error, reload, loading,
+  emptyMessage = "No playback devices found.",
+}: CastSelectorProps) {
+  if (error) return <Notice message={error} retry={reload} />;
+  if (loading) return <Loading label="Finding playback devices." />;
+  if (!devices.length) return <p className="hint">{emptyMessage}</p>;
   return (
-    <>
-      <label>
-        Select a device
-        <select
-          value={cast.selected ?? ""}
-          onChange={(e) => cast.setChoice(e.target.value)}
-        >
-          <option value="">Choose a device</option>
-          {cast.receivers.data?.map((r) => (
-            <option key={r.registry_id} value={r.registry_id}>
-              {r.name} ·{" "}
-              {cast.receivers.error ? "last known " + r.state : r.state}
-              {cast.selected === r.registry_id && (
-                <span className="highlighted">(preferred)</span>
-              )}
-            </option>
-          ))}
-        </select>
-      </label>
-      {cast.receivers.loading && <Loading label="Finding receivers…" />}
-      <Notice message={cast.receivers.error} retry={cast.receivers.reload} />
-      {!cast.receivers.data?.length && (
-        <p className="hint">No devices found.</p>
-      )}
-    </>
+    <label>
+      {label}
+      <select value={value} onChange={event => {
+        const next = event.currentTarget.value;
+        if (!next || devices.some(r => r.registry_id === next && !offline.has(r.state)))
+          onChange(next);
+      }}>
+        <option value="">Choose a device</option>
+        {devices.map(r => (
+          <option key={r.registry_id} value={r.registry_id} disabled={offline.has(r.state)}>
+            {[r.name, r.detail, r.state].filter(Boolean).join(" - ")}{r.registry_id === preferredId ? " (preferred)" : ""}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }

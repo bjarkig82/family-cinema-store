@@ -116,6 +116,7 @@ export default function ProviderWebsite({ title }: { title?: TitleRef }) {
     <section className="panel" aria-labelledby="provider-website-heading">
       <h2 id="provider-website-heading">Provider website</h2>
       <p className="hint">Links open in a new tab. Family Cinema cannot see your sign-in status or whether a title is available there.</p>
+      <p className="hint">If the provider offers Cast, start and control playback in its own player. Family Cinema cannot cast this website or confirm playback.</p>
       {homepage === null ? <StorageUnavailable /> : title ? (
         homepage ? <TitlePage key={homepage + "|" + titlePath(title)} title={title} homepage={homepage} /> :
           <Link to="/settings">Set a provider homepage in Settings</Link>

@@ -3,6 +3,7 @@ import { useResource } from "../api/useResource";
 import { errorText, send } from "../api/client";
 import { type Receiver, type ReceiverSelection, type CastSession } from "../types";
 import { Icon, Loading, Notice, human, time } from "./ui";
+import { CastSelector } from "./CastSelector";
 
 export function useCast(preferred?: ReceiverSelection | null) {
   const receivers = useResource<Receiver[]>("receivers", 30000);
@@ -67,7 +68,7 @@ export function useCast(preferred?: ReceiverSelection | null) {
       receivers.reload();
     }
   }
-  async function control(id: string, action: string, position?: number) {
+  async function control(id: string, action: string, value?: number) {
     if (command || unverified(id)) return;
     setCommand("Waiting for receiver confirmation…");
     setError("");
@@ -75,7 +76,7 @@ export function useCast(preferred?: ReceiverSelection | null) {
       setLast(
         await send<CastSession>("playback/" + id + "/control", "POST", {
           action,
-          ...(position === undefined ? {} : { position }),
+          ...(value === undefined ? {} : action === "volume" ? { volume_level: value } : { position: value }),
         }),
       );
       status.reload();
@@ -104,6 +105,7 @@ export function useCast(preferred?: ReceiverSelection | null) {
     receivers,
     sessions,
     selected,
+    preferred,
     setChoice,
     releaseIdle,
     command,
@@ -119,38 +121,23 @@ export function useCast(preferred?: ReceiverSelection | null) {
 }
 export type Cast = ReturnType<typeof useCast>;
 export function ReceiverPicker({ cast }: { cast: Cast }) {
-  return (
-    <>
-      <label>
-        Cast receiver
-        <select
-          value={cast.selected?.registry_id ?? ""}
-          onChange={(e) => cast.setChoice(cast.receivers.data?.find(r => r.registry_id === e.target.value) ?? null)}
-        >
-          <option value="">Choose a receiver</option>
-          {cast.receivers.data?.map((r) => (
-            <option key={r.registry_id} value={r.registry_id}>
-              {r.name} ·{" "}
-              {cast.receivers.error ? "last known " + r.state : r.state}
-            </option>
-          ))}
-        </select>
-      </label>
-      {cast.receivers.loading && <Loading label="Finding receivers…" />}
-      <Notice message={cast.receivers.error} retry={cast.receivers.reload} />
-      {cast.receivers.data?.length === 0 && (
-        <p className="hint">No eligible Cast devices found.</p>
-      )}
-    </>
-  );
+  const devices = cast.receivers.data ?? [];
+  const preferred = devices.find(r => r.entity_id === cast.preferred?.entity_id && r.registry_id === cast.preferred.registry_id);
+  return <CastSelector label="Cast receiver" devices={devices}
+    value={cast.selected?.registry_id ?? ""} preferredId={preferred?.registry_id}
+    onChange={id => cast.setChoice(devices.find(r => r.registry_id === id) ?? null)}
+    loading={cast.receivers.loading} error={cast.receivers.error} reload={cast.receivers.reload}
+    emptyMessage="No eligible Cast devices found." />;
 }
 function Session({ session, cast }: { session: CastSession; cast: Cast }) {
   const [seek, setSeek] = useState("");
+  const [volume, setVolume] = useState("");
+  const [detached, setDetached] = useState(false);
   const device = cast.receivers.data?.find(
-    (r) => r.entity_id === session.receiver_id,
+    (r) => r.entity_id === session.receiver_id && (!session.registry_id || r.registry_id === session.registry_id),
   );
   const features = device?.supported_features ?? 0;
-  const uncertain = cast.unverified(session.id);
+  const uncertain = cast.unverified(session.id) || (session.active && !!session.registry_id && !device);
   const disabled = uncertain || !!cast.command;
   const playing = ["playing", "paused", "buffering"].includes(session.status);
   return (
@@ -183,7 +170,7 @@ function Session({ session, cast }: { session: CastSession; cast: Cast }) {
       )}
       {session.active && (
         <div className="button-row">
-          {session.status === "unknown" && (
+          {!detached && session.status === "unknown" && (
             <button disabled={disabled} onClick={() => cast.releaseIdle(session.id)}>
               Verify idle receiver and release session
             </button>
@@ -196,7 +183,7 @@ function Session({ session, cast }: { session: CastSession; cast: Cast }) {
             ] as const
           ).map(
             ([action, bit, eligible]) =>
-              eligible &&
+              !detached && eligible &&
               !!(features & bit) && (
                 <button
                   key={action}
@@ -207,7 +194,7 @@ function Session({ session, cast }: { session: CastSession; cast: Cast }) {
                 </button>
               ),
           )}
-          {playing && !!(features & 2) && session.duration != null && (
+          {!detached && playing && !!(features & 2) && session.duration != null && (
             <form
               className="inline"
               onSubmit={(e) => {
@@ -232,6 +219,25 @@ function Session({ session, cast }: { session: CastSession; cast: Cast }) {
               <button disabled={disabled}>Seek</button>
             </form>
           )}
+          {!detached && playing && !!session.registry_id && !!(features & 4) && (
+            <form className="inline" onSubmit={e => {
+              e.preventDefault();
+              if (!disabled && volume !== "" && Number.isFinite(Number(volume)) && Number(volume) >= 0 && Number(volume) <= 100)
+                void cast.control(session.id, "volume", Number(volume) / 100);
+            }}>
+              <label>Volume (%)
+                <input disabled={disabled} type="number" required min="0" max="100" step="1"
+                  value={volume} onChange={e => setVolume(e.target.value)} />
+              </label>
+              <button disabled={disabled}>Set volume</button>
+            </form>
+          )}
+          {playing && !!session.registry_id && device && (
+            <button type="button" disabled={disabled} onClick={() => setDetached(!detached)}>
+              {detached ? "Reconnect controls" : "Disconnect controls"}
+            </button>
+          )}
+          {detached && <p role="status">Controls disconnected in this view. This does not stop playback.</p>}
         </div>
       )}
     </div>

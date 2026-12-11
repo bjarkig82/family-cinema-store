@@ -64,6 +64,7 @@ class PlaybackService:
     @staticmethod
     def _public(row):
         return CastSession(id=row.id,item_id=row.item_id,job_id=row.job_id,receiver_id=row.receiver_id,
+                           registry_id=row.registry_id,
                            ref=REF.validate_json(row.ref_json),status=row.status,active=row.active,observed_at=row.observed_at,position=row.position,
                            duration=row.duration,reason=row.reason,created_at=row.created_at,updated_at=row.updated_at)
 

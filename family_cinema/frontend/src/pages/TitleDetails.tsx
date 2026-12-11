@@ -300,7 +300,7 @@ export default function TitleDetails({
                   <p>{selected.overview}</p>
                 </div>
               )}
-              <AvailabilityPanel key={refKey(media)} media={media}>
+              <AvailabilityPanel key={refKey(media)} media={media} preferred={preferred}>
                 <button onClick={toggle} disabled={busy || !watchlist.data}>
                   <Icon name="watchlist" />
                   {saved ? "Remove from Watchlist" : "Add to Watchlist"}
@@ -313,19 +313,7 @@ export default function TitleDetails({
                 heading={selected ? "Episode ratings" : kind === "tv" ? "Series ratings" : "Ratings"}
                 ratings={selected ? episodeRatings : { ...ratings, data: refreshedSeries ?? ratings.data }}
                 onUpdated={selected ? undefined : setRefreshedSeries} />
-              {refreshedFlixtor ? (
-                refreshedFlixtor.can_manage ? (
-                  <FlixtorSettings data={refreshedFlixtor} />
-                ) : (
-                  <p className="availability-message unavailable">
-                    Flixtor is not available for this content
-                  </p>
-                )
-              ) : refreshingFlixtor || !refreshedFlixtor ? (
-                <p className="availability-message checking">
-                  Checking availability...
-                </p>
-              ) : null}
+              <ProviderWebsite title={title.ref} />
               <Notice
                 message={error || watchlist.error}
                 retry={watchlist.error ? watchlist.reload : undefined}
