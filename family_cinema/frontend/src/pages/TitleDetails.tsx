@@ -26,7 +26,7 @@ import {
   Notice,
 } from "../components/ui";
 import AvailabilityPanel from "../components/AvailabilityPanel";
-import ProviderWebsite from "../components/ProviderWebsite";
+import ProviderWebsite, { FlixtorTitleLinks } from "../components/ProviderWebsite";
 import {
   useCast,
   ReceiverPicker,
@@ -309,6 +309,7 @@ export default function TitleDetails({
                   View on TMDB <Icon name="external" />
                 </External>
               </AvailabilityPanel>
+              <FlixtorTitleLinks title={title.ref} name={title.title} />
               <DetailsRatings key={ratingsPath} path={ratingsPath}
                 heading={selected ? "Episode ratings" : kind === "tv" ? "Series ratings" : "Ratings"}
                 ratings={selected ? episodeRatings : { ...ratings, data: refreshedSeries ?? ratings.data }}

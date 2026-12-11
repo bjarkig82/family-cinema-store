@@ -1,6 +1,8 @@
 import { titlePath, type TitleRef } from "../types";
 
 const homeKey = "family-cinema.navigation.v1.home";
+const flixtorOrigin = "https://flixtor.vip";
+const flixtorTitlePrefix = "family-cinema.navigation.v1.flixtor.";
 const titlePrefix = "family-cinema.navigation.v1.title.";
 const mediaFile = /\.(?:mp4|m4v|m4s|mkv|mov|webm|avi|mpeg|mpg|ts|mp3|aac|flac|ogg|m3u8?|mpd|torrent|zip)(?:\/|$)/i;
 const invalidPage = "Enter an HTTPS webpage without credentials, a query, a fragment or a media filename.";
@@ -87,10 +89,14 @@ export function removeProviderHomepage(): void {
   });
 }
 
-function titleKey(home: Homepage, ref: TitleRef): string {
+function checkedTitlePath(ref: TitleRef): string {
   if (!(ref.kind === "movie" || ref.kind === "tv") || !Number.isSafeInteger(ref.tmdb_id) || ref.tmdb_id < 1)
     throw new ProviderNavigationError("Select a movie or series first.");
-  return titlePrefix + home.group + "." + titlePath(ref);
+  return titlePath(ref);
+}
+
+function titleKey(home: Homepage, ref: TitleRef): string {
+  return titlePrefix + home.group + "." + checkedTitlePath(ref);
 }
 
 export function loadTitleProviderPage(ref: TitleRef, homepage: string): string {
@@ -121,4 +127,39 @@ export function saveTitleProviderPage(ref: TitleRef, homepage: string, value: st
 
 export function removeTitleProviderPage(ref: TitleRef, homepage: string): void {
   accessStorage(storage => storage.removeItem(titleKey(currentHome(storage, homepage), ref)));
+}
+
+export function flixtorSearchUrl(title: string): string {
+  const term = title.trim();
+  if (!term || term === "." || term === "..") return "";
+  try {
+    return flixtorOrigin + "/search/" + encodeURIComponent(term);
+  } catch {
+    return "";
+  }
+}
+
+function flixtorWatchPage(input: string): string {
+  const page = pageUrl(input);
+  if (page.origin !== flixtorOrigin || !/^\/watch\/[^/]+\/[^/]+/.test(page.pathname))
+    throw new ProviderNavigationError("Enter a Flixtor title page from flixtor.vip, not a search or media URL.");
+  return page.href;
+}
+
+export function loadFlixtorTitlePage(ref: TitleRef): string {
+  return accessStorage(storage => {
+    const saved = storage.getItem(flixtorTitlePrefix + checkedTitlePath(ref));
+    if (!saved) return "";
+    try { return flixtorWatchPage(saved); } catch { return ""; }
+  });
+}
+
+export function saveFlixtorTitlePage(ref: TitleRef, input: string): string {
+  const page = flixtorWatchPage(input);
+  accessStorage(storage => storage.setItem(flixtorTitlePrefix + checkedTitlePath(ref), page));
+  return page;
+}
+
+export function removeFlixtorTitlePage(ref: TitleRef): void {
+  accessStorage(storage => storage.removeItem(flixtorTitlePrefix + checkedTitlePath(ref)));
 }

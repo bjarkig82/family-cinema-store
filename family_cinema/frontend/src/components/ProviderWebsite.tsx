@@ -1,6 +1,7 @@
 import { useId, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import {
+  flixtorSearchUrl, loadFlixtorTitlePage, removeFlixtorTitlePage, saveFlixtorTitlePage,
   loadProviderHomepage, loadTitleProviderPage, ProviderNavigationError,
   removeProviderHomepage, removeTitleProviderPage, saveProviderHomepage, saveTitleProviderPage,
 } from "../api/providerNavigation";
@@ -46,11 +47,12 @@ function WebsiteLink({ url, label }: { url: string; label: string }) {
   );
 }
 
-function PageEditor({ saved, save, remove, isTitle = false }: {
+function PageEditor({ saved, save, remove, isTitle = false, linkLabel }: {
   saved: string;
   save: (draft: string) => string;
   remove: () => void;
   isTitle?: boolean;
+  linkLabel?: string;
 }) {
   const [draft, setDraft] = useState(saved);
   const [error, setError] = useState("");
@@ -69,7 +71,7 @@ function PageEditor({ saved, save, remove, isTitle = false }: {
 
   return (
     <>
-      {saved && <WebsiteLink url={saved} label={isTitle ? "Open title page" : "Open homepage"} />}
+      {saved && <WebsiteLink url={saved} label={linkLabel ?? (isTitle ? "Open title page" : "Open homepage")} />}
       <form noValidate onSubmit={event => {
         event.preventDefault();
         update(() => setDraft(save(draft)));
@@ -124,6 +126,26 @@ export default function ProviderWebsite({ title }: { title?: TitleRef }) {
         <>
           <p className="hint">Save a public HTTPS homepage in this browser. Replacing or removing it clears its saved title pages.</p>
           <PageEditor key={homepage} saved={homepage} save={saveProviderHomepage} remove={removeProviderHomepage} />
+        </>
+      )}
+    </section>
+  );
+}
+
+export function FlixtorTitleLinks({ title, name }: { title: TitleRef; name: string }) {
+  const page = useSavedUrl(() => loadFlixtorTitlePage(title));
+  const search = flixtorSearchUrl(name);
+  return (
+    <section className="panel" aria-labelledby="flixtor-title-links-heading">
+      <h2 id="flixtor-title-links-heading">Flixtor</h2>
+      <p className="hint">Opens a new tab. Sign in and cast on Flixtor. Family Cinema does not check availability.</p>
+      {!page && search && <WebsiteLink url={search} label="Search on Flixtor" />}
+      {page === null ? <StorageUnavailable /> : (
+        <>
+          <p className="hint">Save the exact title page after checking the title and year on Flixtor. This shortcut stays in this browser.</p>
+          <PageEditor key={titlePath(title) + "|" + page} saved={page} isTitle linkLabel="Open in Flixtor"
+            save={draft => saveFlixtorTitlePage(title, draft)}
+            remove={() => removeFlixtorTitlePage(title)} />
         </>
       )}
     </section>
