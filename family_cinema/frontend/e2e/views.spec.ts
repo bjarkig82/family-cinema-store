@@ -114,6 +114,8 @@ async function mockApi(page: Page) {
           : settings;
       else if (endpoint === "settings/streaming")
         body = { services: [{ id: "netflix", name: "Netflix" }], enabled_services: [], saved_links: [], can_manage: true };
+      else if (endpoint === "settings/flixtor")
+        body = { enabled: false, email: null, password_saved: false, status: "disabled", last_successful_connection_at: null, can_manage: true };
       else if (endpoint === "settings/imdb-cache")
         body = { enabled: false, status: "disabled", rows: 0, can_manage: true };
       else if (endpoint === "settings/providers")
