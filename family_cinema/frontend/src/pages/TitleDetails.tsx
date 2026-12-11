@@ -300,7 +300,7 @@ export default function TitleDetails({
                   <p>{selected.overview}</p>
                 </div>
               )}
-              <AvailabilityPanel key={refKey(media)} media={media}>
+              <AvailabilityPanel key={refKey(media)} media={media} preferred={preferred}>
                 <button onClick={toggle} disabled={busy || !watchlist.data}>
                   <Icon name="watchlist" />
                   {saved ? "Remove from Watchlist" : "Add to Watchlist"}

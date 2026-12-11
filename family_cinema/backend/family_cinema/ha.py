@@ -30,7 +30,7 @@ PROOF_CHUNK = 1024**2
 # Only generated, completed library filenames and supported local selections.
 MEDIA = re.compile(r'^media-source://media_source/local/' + SELECTION_PATH + r'/[0-9a-f]{32}\.(mp4|webm)$')
 MIMES = {'mp4': 'video/mp4', 'webm': 'video/webm'}
-FEATURES = {'play_media': 512, 'pause': 1, 'seek': 2, 'stop': 4096, 'play': 16384}
+FEATURES = {'play_media': 512, 'pause': 1, 'seek': 2, 'stop': 4096, 'play': 16384, 'volume': 4}
 OFFLINE = {'unavailable', 'unknown', 'standby'}
 ACTIVE_STATES = {'playing', 'paused', 'buffering'}
 
@@ -398,8 +398,10 @@ class HAAdapter:
 
     async def control(self, receiver_id, action, position=None, *, expected_registry=None,
                       expected_media=None, expected_origins=()):
-        if action not in ('pause','play','stop','seek'):
+        if action not in ('pause','play','stop','seek','volume'):
             raise HAError('Unsupported playback control')
+        if action == 'volume' and (expected_registry is None or expected_media is None):
+            raise HAError('Volume requires a verified playback session')
         current = await self.receiver_state(receiver_id, feature=FEATURES[action])
         if expected_registry is not None and current.registry_id != expected_registry:
             raise HAError('Cast receiver identity changed')
@@ -414,9 +416,15 @@ class HAAdapter:
             if position is None or current.duration is None or current.duration <= 0 or position > current.duration:
                 raise HAError('Seek position outside known media duration')
             payload['seek_position'] = position
+        elif action == 'volume':
+            level = number(position)
+            if level is None or level > 1:
+                raise HAError('Volume must be between 0 and 1')
+            payload['volume_level'] = level
         elif position is not None:
             raise HAError('Position only supported for seek')
-        await self._rest('POST', 'services/media_player/media_'+action, payload)
+        service = 'volume_set' if action == 'volume' else 'media_' + action
+        await self._rest('POST', 'services/media_player/' + service, payload)
 
     async def events(self):
         """Only Cast state changes, with a loss marker before bounded reconnect."""

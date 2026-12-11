@@ -15,6 +15,7 @@ from fastapi import FastAPI
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from e2e_fixture import CatalogueFixture, EventReceiver, LocalFileReceiver
 from family_cinema.api.connections import can_manage
+from family_cinema.api.flixtor_settings import can_manage_flixtor
 from family_cinema.main import create_app
 from family_cinema.settings import Settings
 from test_catalogue import fixture
@@ -140,6 +141,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     ), tmdb_transport=CatalogueFixture().transport(), screenwise_transport=no_screenwise(),
        ha_adapter=LocalFileReceiver(provider_root).adapter())
     provider.dependency_overrides[can_manage] = lambda: True
+    provider.dependency_overrides[can_manage_flixtor] = lambda: True
     provider_root.parent.mkdir()
     mount = catalogue.state.settings.media_root.parent
     mount.mkdir()

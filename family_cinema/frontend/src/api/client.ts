@@ -54,6 +54,15 @@ export async function apiResponse(
       } as Record<number, string>)[response.status];
       throw new Error(reason ?? "The transfer request failed.");
     }
+    if (path === "api/settings/flixtor") {
+      const reason = ({
+        403: "Flixtor account access requires administrator Ingress and a verified Supervisor 2026.10.2 or later.",
+        412: "The saved Flixtor credentials changed. Reload Settings before trying again.",
+        422: "Check the Flixtor email and password and try again.",
+        503: "Flixtor credential storage is unavailable.",
+      } as Record<number, string>)[response.status];
+      throw new Error(reason ?? gatewayError ?? "The Flixtor settings request failed.");
+    }
     const body = await response.json().catch(() => null);
     if (gatewayError && !body?.detail) throw new Error(gatewayError);
     const detail = body?.detail;

@@ -69,7 +69,6 @@ export default function ProviderConnections({ providers }: {
           <ConnectionCard key={connection.id} connection={connection} reload={providers.reload} />
         ))}
       </div>
-      <p className="credit">Flixtor account integration is unsupported.</p>
     </section>
   );
 }

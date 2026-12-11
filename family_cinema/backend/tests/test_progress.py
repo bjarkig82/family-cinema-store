@@ -1,8 +1,10 @@
 import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from family_cinema.ha import PlayerState
+import pytest
+
+from family_cinema.ha import HACommandUncertain, PlayerState
 from family_cinema.models import EpisodeRef, TitleRef
 from family_cinema.progress import ProgressService
 from family_cinema.settings import SettingsPatch, patch_public_settings
@@ -193,6 +195,51 @@ def test_buffering_resume_preserves_pending_checkpoint(playback):
         await service.observe(observed(fake, 0,status='playing'))  # seek ack isn't proof of movement
         assert get(factory).position == 45
         await service.observe(observed(fake, 46,status='playing'))
+        assert get(factory).position == 46
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("during", ["pending resume", "seek confirmation"])
+@pytest.mark.parametrize("uncertain", [False, True])
+def test_volume_during_resume(playback, monkeypatch, during, uncertain):
+    async def run():
+        service, fake, item, factory, _ = playback
+        clock = datetime.now(UTC)
+        monkeypatch.setattr("family_cinema.playback.now", lambda: clock.replace(tzinfo=None))
+
+        def sample(position, status="playing"):
+            nonlocal clock
+            clock += timedelta(seconds=1)
+            event = observed(fake, position, status=status)
+            fake.states[0]["attributes"]["supported_features"] |= 4
+            return replace(event, updated_at=clock, position_updated_at=clock)
+
+        await service.start(item.id, CAST, registry_id="cast-registry")
+        await service.observe(sample(45))
+        clock += timedelta(seconds=1)
+        fake.states[0] = state(status="idle")
+        await service.observe(replace(PlayerState.from_ha(fake.states[0], "cast-registry"),
+                                      updated_at=clock, previous_state="playing", previous_media_id=fake.media))
+        cast = await service.start(item.id, CAST, registry_id="cast-registry", resume=True)
+        first_state = "buffering" if during == "pending resume" else "playing"
+        await service.observe(sample(0, status=first_state))
+        assert service.get(cast.id).status == first_state
+        if uncertain:
+            async def uncertain_control(*args, **kwargs):
+                raise HACommandUncertain("Fixture volume outcome uncertain")
+            monkeypatch.setattr(service.ha, "control", uncertain_control)
+
+        result = await service.control(cast.id, "volume", 0.3)
+        if uncertain:
+            assert result.status == "unknown"
+            assert cast.id not in service._resume and cast.id not in service._resume_confirmation
+            return
+
+        assert any(path.endswith("/volume_set") for _, path, *_ in fake.calls)
+        await service.observe(sample(0))
+        assert sum(path.endswith("/media_seek") for _, path, *_ in fake.calls) == 1
+        assert get(factory).position == 45
+        await service.observe(sample(46))
         assert get(factory).position == 46
     asyncio.run(run())
 
