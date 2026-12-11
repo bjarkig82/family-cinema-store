@@ -313,7 +313,19 @@ export default function TitleDetails({
                 heading={selected ? "Episode ratings" : kind === "tv" ? "Series ratings" : "Ratings"}
                 ratings={selected ? episodeRatings : { ...ratings, data: refreshedSeries ?? ratings.data }}
                 onUpdated={selected ? undefined : setRefreshedSeries} />
-              <ProviderWebsite title={title.ref} />
+              {refreshedFlixtor ? (
+                refreshedFlixtor.can_manage ? (
+                  <FlixtorSettings data={refreshedFlixtor} />
+                ) : (
+                  <p className="availability-message unavailable">
+                    Flixtor is not available for this content
+                  </p>
+                )
+              ) : refreshingFlixtor || !refreshedFlixtor ? (
+                <p className="availability-message checking">
+                  Checking availability...
+                </p>
+              ) : null}
               <Notice
                 message={error || watchlist.error}
                 retry={watchlist.error ? watchlist.reload : undefined}
