@@ -1400,6 +1400,21 @@ dialog > .button-row {
 .recover-import button {
   margin-top: 8px;
 }
+.flixtor-direct-cast {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.flixtor-direct-cast[open] summary {
+  margin-bottom: 8px;
+}
+.flixtor-direct-cast p + p,
+.flixtor-direct-cast label,
+.flixtor-direct-cast .button-row,
+.flixtor-direct-cast .notice,
+.flixtor-direct-cast [role="status"] {
+  margin-top: 10px;
+}
 
 .content-guidance > section + section {
   margin-top: 1rem;

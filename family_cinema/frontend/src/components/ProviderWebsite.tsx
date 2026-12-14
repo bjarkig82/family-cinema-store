@@ -6,7 +6,8 @@ import {
   loadProviderHomepage, loadTitleProviderPage, ProviderNavigationError,
   removeProviderHomepage, removeTitleProviderPage, saveProviderHomepage, saveTitleProviderPage,
 } from "../api/providerNavigation";
-import { titlePath, type FlixtorLookup, type TitleRef } from "../types";
+import { titlePath, type FlixtorLookup, type ReceiverSelection, type TitleRef } from "../types";
+import FlixtorDirectCast from "./FlixtorDirectCast";
 import { Notice } from "./ui";
 
 const changed = "family-cinema-provider-website-changed";
@@ -135,7 +136,11 @@ export default function ProviderWebsite({ title }: { title?: TitleRef }) {
   );
 }
 
-export function FlixtorTitleLinks({ title, name }: { title: TitleRef; name: string }) {
+export function FlixtorTitleLinks({ title, name, preferred }: {
+  title: TitleRef;
+  name: string;
+  preferred?: ReceiverSelection | null;
+}) {
   const page = useSavedUrl(() => loadFlixtorTitlePage(title));
   const lookup = useResource<FlixtorLookup>(
     page === "" ? "flixtor/title/" + titlePath(title) : null,
@@ -154,7 +159,8 @@ export function FlixtorTitleLinks({ title, name }: { title: TitleRef; name: stri
       <h2 id="flixtor-title-links-heading">Flixtor</h2>
       <p className="hint">
         When an enabled Flixtor account is saved, Family Cinema signs in there to find this
-        title's page. It does not verify playback access. Playback stays in Flixtor's own player.
+        title's page. It does not verify playback access. Browser playback stays in Flixtor's
+        own player; experimental direct Cast is separate and movie-only.
       </p>
       {page === null ? <StorageUnavailable /> : (
         <>
@@ -178,6 +184,7 @@ export function FlixtorTitleLinks({ title, name }: { title: TitleRef; name: stri
             remove={() => removeFlixtorTitlePage(title)} />
         </>
       )}
+      {title.kind === "movie" && <FlixtorDirectCast key={titlePath(title)} title={title} preferred={preferred} />}
       {message && <p className="hint" role="status">{message}</p>}
       {lookup.error && (
         <Notice message="Automatic Flixtor lookup is unavailable. Search or paste the page address."

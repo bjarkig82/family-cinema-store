@@ -1,5 +1,7 @@
 # Phase 7: TV selection and authorized casting
 
+> **Later change:** a separate movie-only experimental remote-HLS prototype now exists. It uses backend-resolved provider URLs, returns requested rather than verified playback, and does not create managed sessions or progress. See [Direct Cast prototype](08-direct-cast-prototype.md). The managed local-file and provider-handoff behavior below remains the baseline for those paths.
+
 ## Architecture and protocols
 
 - The existing Watch panel and managed-library player use the same provider-independent receiver selector. It renders the name, platform context when available, current state, and saved household preference; it will not offer cached receivers after a discovery error or let an offline device be selected. Selecting a device never starts playback.

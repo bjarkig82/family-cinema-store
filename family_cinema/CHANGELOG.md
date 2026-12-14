@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.21
+
+- Add a movie-only experimental Flixtor direct-Cast prototype inside Home Assistant. The backend resolves Cast-enabled HLS without accepting browser-supplied URLs, validates CDN playlists and receiver identity, and reports requested rather than verified playback. Live provider and physical Chromecast compatibility still require acceptance testing; episodes and unsupported sources retain the browser player.
+
 ## 0.1.20
 
 - Resolve the opened title's exact Flixtor page automatically when an enabled account is saved. The backend signs in with the stored credentials, searches by TMDB's IMDb ID and fills **Open in Flixtor**. Manual search and saved browser links remain available when lookup is unavailable. Playback still happens in Flixtor's own browser session.

@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager
 import gzip
 from itertools import count
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
+from pydantic import SecretStr
 import uvicorn
 from fastapi import FastAPI
 
@@ -16,10 +18,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from e2e_fixture import CatalogueFixture, EventReceiver, LocalFileReceiver
 from family_cinema.api.connections import can_manage
 from family_cinema.api.flixtor_settings import can_manage_flixtor
+from family_cinema.flixtor_account import FlixtorUpdate, save_flixtor_settings
 from family_cinema.main import create_app
 from family_cinema.settings import Settings
 from test_catalogue import fixture
 from test_ha import state
+from test_flixtor_lookup import EMAIL, PASSWORD
+from test_flixtor_playback import MEDIA_URL, PlaybackFeed
 from test_ratings import omdb_fixture
 
 def no_screenwise():
@@ -160,6 +165,16 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
        screenwise_transport=no_screenwise())
     streaming.dependency_overrides[can_manage] = lambda: True
 
+    remote_receivers = EventReceiver()
+    remote_feed = PlaybackFeed()
+    remote_cast = create_app(Settings(
+        data_dir=root / "remote-cast-data", media_root=root / "remote-cast-media",
+        ingress_only=False, static_dir=embedded.state.settings.static_dir,
+    ), tmdb_transport=CatalogueFixture().transport(), ha_adapter=remote_receivers.adapter(),
+       flixtor_transport=httpx.MockTransport(remote_feed), screenwise_transport=no_screenwise())
+    remote_cast.dependency_overrides[can_manage] = lambda: True
+    remote_cast.dependency_overrides[can_manage_flixtor] = lambda: True
+
     def transfer_fixture(name):
         titles = CatalogueFixture()
         titles.expected_key = name + "-fixture-key"
@@ -184,6 +199,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
             guidance.router.lifespan_context(guidance),
             provider.router.lifespan_context(provider),
             streaming.router.lifespan_context(streaming),
+            remote_cast.router.lifespan_context(remote_cast),
             source.router.lifespan_context(source),
             destination.router.lifespan_context(destination),
         ):
@@ -191,6 +207,9 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
             with (patch("family_cinema.storage.is_media_mount", lambda path, fd=None: path in (mount, provider_root.parent)),
                   patch("family_cinema.storage.disk_usage",
                         lambda fd: SimpleNamespace(total=100*1024**3, free=50*1024**3))):
+                with remote_cast.state.session_factory.begin() as session:
+                    save_flixtor_settings(session, remote_cast.state.settings.data_dir, FlixtorUpdate(
+                        enabled=True, email=EMAIL, password=SecretStr(PASSWORD)), '"none"')
                 yield
 
     app = FastAPI(lifespan=lifespan)
@@ -203,6 +222,13 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
                               if method == "POST" and path.startswith("/core/api/services/")],
         }
 
+    @app.get("/test/remote-cast/receiver-calls")
+    def remote_cast_receiver_calls():
+        return {"service_calls": [{"path": path, "body": body}
+                                  for method, path, body in remote_receivers.calls
+                                  if method == "POST" and path.startswith("/core/api/services/")],
+                "expected_media_url": MEDIA_URL}
+
     app.mount("/api/hassio_ingress/fake-session", embedded)
     app.mount("/api/hassio_ingress/catalogue-fixture", catalogue)
     app.mount("/api/hassio_ingress/ratings-fixture", ratings)
@@ -210,6 +236,8 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     app.mount("/api/hassio_ingress/guidance-fixture", guidance)
     app.mount("/api/hassio_ingress/provider-fixture", provider)
     app.mount("/api/hassio_ingress/streaming-fixture", streaming)
+    app.mount("/api/hassio_ingress/remote-cast-fixture", remote_cast)
     app.mount("/api/hassio_ingress/transfer-source", source)
     app.mount("/api/hassio_ingress/transfer-destination", destination)
-    uvicorn.run(app, host="127.0.0.1", port=8177, proxy_headers=False)
+    uvicorn.run(app, host=os.environ.get("FAMILY_CINEMA_FIXTURE_HOST", "127.0.0.1"),
+                port=8177, proxy_headers=False)

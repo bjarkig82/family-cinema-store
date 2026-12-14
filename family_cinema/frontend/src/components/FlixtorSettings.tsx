@@ -65,8 +65,8 @@ function AccountForm({ initial }: { initial: Account }) {
           ? <time dateTime={lastSuccess}>{new Date(lastSuccess).toLocaleString()}</time> : "Never"}
       </p>
       <p className="hint">
-        The backend signs in only to find title pages. Playback still requires signing in on
-        Flixtor in your browser.
+        The backend signs in to find title pages and, only after an explicit experimental Cast
+        request, resolve a compatible movie stream. Browser playback uses a separate Flixtor sign-in.
       </p>
       <fieldset disabled={busy}>
         <label className="inline">

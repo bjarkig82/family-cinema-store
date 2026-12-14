@@ -309,7 +309,7 @@ export default function TitleDetails({
                   View on TMDB <Icon name="external" />
                 </External>
               </AvailabilityPanel>
-              <FlixtorTitleLinks title={title.ref} name={title.title} />
+              <FlixtorTitleLinks title={title.ref} name={title.title} preferred={preferred} />
               <DetailsRatings key={ratingsPath} path={ratingsPath}
                 heading={selected ? "Episode ratings" : kind === "tv" ? "Series ratings" : "Ratings"}
                 ratings={selected ? episodeRatings : { ...ratings, data: refreshedSeries ?? ratings.data }}
