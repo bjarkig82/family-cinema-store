@@ -4,10 +4,25 @@ import {
   loadProviderHomepage, loadTitleProviderPage, ProviderNavigationError,
   removeProviderHomepage, removeTitleProviderPage, saveProviderHomepage, saveTitleProviderPage,
 } from "../api/providerNavigation";
-import { titlePath, type TitleRef } from "../types";
+import { titlePath, type TitleRef, refLabel } from "../types";
 import { Notice } from "./ui";
 
 const changed = "family-cinema-provider-website-changed";
+
+/**
+ * Flixtor attribution type matching the backend Attribution
+ */
+type FlixtorAttribution = {
+  provider: string;
+  source_url: string;
+  notice: string;
+};
+
+/**
+ * Flixtor watch URL format for direct streaming
+ */
+const FLIXTOR_WATCH_URL = (title: string, kind: "movie" | "tv", tmdbId: number) =>
+  `https://www.flixtor.com/${kind}/${tmdbId}/`;
 
 function subscribe(refresh: () => void) {
   window.addEventListener("storage", refresh);
@@ -93,11 +108,20 @@ function StorageUnavailable() {
   return <Notice message="Browser storage is unavailable. Allow local storage to manage provider links." retry={refresh} />;
 }
 
-function TitlePage({ title, homepage }: { title: TitleRef; homepage: string }) {
+function TitlePage({ title, titleName, homepage }: { title: TitleRef; titleName?: string; homepage: string }) {
   const page = useSavedUrl(() => loadTitleProviderPage(title, homepage));
+  
+  // Generate Flixtor watch URL for "View on Flixtor" link
+  const flixtorWatchUrl = FLIXTOR_WATCH_URL(
+    titleName || refLabel(title), 
+    title.kind, 
+    title.tmdb_id 
+  );
+
   return (
     <>
       <WebsiteLink url={homepage} label="Open homepage" />
+      {flixtorWatchUrl && <WebsiteLink url={flixtorWatchUrl} label="View on Flixtor" />}
       <p className="hint">
         Save a public HTTPS page on this site for this {title.kind === "tv" ? "series" : "movie"}. Omit query strings and fragments.
       </p>
@@ -110,15 +134,19 @@ function TitlePage({ title, homepage }: { title: TitleRef; homepage: string }) {
   );
 }
 
-export default function ProviderWebsite({ title }: { title?: TitleRef }) {
+export default function ProviderWebsite({ title, titleName }: { title?: TitleRef; titleName?: string }) {
   const homepage = useSavedUrl(loadProviderHomepage);
+
   return (
     <section className="panel" aria-labelledby="provider-website-heading">
       <h2 id="provider-website-heading">Provider website</h2>
       <p className="hint">Links open in a new tab. Family Cinema cannot see your sign-in status or whether a title is available there.</p>
       <p className="hint">If the provider offers Cast, start and control playback in its own player. Family Cinema cannot cast this website or confirm playback.</p>
+      <p className="hint">
+        Some providers generate links based on metadata (e.g., TMDB ID). These may direct to a "watch" page where you can view availability with login.
+      </p>
       {homepage === null ? <StorageUnavailable /> : title ? (
-        homepage ? <TitlePage key={homepage + "|" + titlePath(title)} title={title} homepage={homepage} /> :
+        homepage ? <TitlePage key={homepage + "|" + titlePath(title)} title={title} titleName={titleName} homepage={homepage} /> :
           <Link to="/settings">Set a provider homepage in Settings</Link>
       ) : (
         <>
@@ -129,3 +157,5 @@ export default function ProviderWebsite({ title }: { title?: TitleRef }) {
     </section>
   );
 }
+
+export type { FlixtorAttribution };
