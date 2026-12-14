@@ -2,6 +2,7 @@
 from pathlib import Path
 from threading import RLock
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import String, Text, select
@@ -22,8 +23,22 @@ class Settings(BaseModel):
     data_dir: Path = Path("/data")
     media_root: Path = Path("/media/family_cinema")
     supervisor_token: SecretStr | None = Field(default=None, exclude=True, repr=False)
+    # Local development fallback only. Home Assistant uses the encrypted account
+    # managed through Settings -> Flixtor account.
+    flixtor_url: str = Field(default="https://flixtor.vip", max_length=255)
+    flixtor_email: SecretStr | None = Field(default=None, exclude=True, repr=False)
+    flixtor_password: SecretStr | None = Field(default=None, exclude=True, repr=False)
     ingress_only: bool = True
     static_dir: Path | None = None
+
+    @field_validator("flixtor_url")
+    @classmethod
+    def flixtor_origin(cls, value: str) -> str:
+        parsed = urlsplit(value.strip())
+        if (parsed.scheme != "https" or not parsed.netloc or parsed.path not in ("", "/")
+                or parsed.query or parsed.fragment or parsed.username or parsed.password):
+            raise ValueError("Flixtor URL must be an HTTPS origin")
+        return f"{parsed.scheme}://{parsed.netloc}"
 
 
 class ReceiverSelection(BaseModel):

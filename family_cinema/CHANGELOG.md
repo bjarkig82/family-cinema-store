@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.20
+
+- Resolve the opened title's exact Flixtor page automatically when an enabled account is saved. The backend signs in with the stored credentials, searches by TMDB's IMDb ID and fills **Open in Flixtor**. Manual search and saved browser links remain available when lookup is unavailable. Playback still happens in Flixtor's own browser session.
+
 ## 0.1.19
 
 - Republishes the verified browser-only Flixtor links on flixtor.vip. Title bookmarks open in a new tab; no in-app sign-in, title lookup, or casting.

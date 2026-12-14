@@ -1,5 +1,7 @@
 # Final Family Cinema verification
 
+> **Later change:** a subsequent release adds opt-in authenticated title-page lookup. When an enabled Flixtor account is saved, the backend signs in with it, searches by TMDB's IMDb ID and returns only a validated flixtor.vip watch page. The report below describes the earlier browser-only verification baseline; its statements that automated matching and sign-in are unsupported no longer describe the current title-link behavior.
+
 **Reviewed:** branch flixtor, base 578ba43, plus the targeted browser-fixture fix. No provider account, live Home Assistant instance, or physical TV was used. Prior docs present: 00-codebase, 01-provider-capabilities, 02-credentials and 06-casting. Phases 03–05 have no separate committed documents on this branch; their behavior was checked against source and tests.
 
 | Item | Result | Evidence or limitation |

@@ -122,7 +122,36 @@ it("offers Flixtor search on the title page, then opens only the exact page the 
   expect(card.getByRole("link", { name: "Search on Flixtor" })).toBeTruthy();
 });
 
+it("fills in the exact Flixtor page found with the saved account and saves it as a shortcut", async () => {
+  const exact = "https://flixtor.vip/watch/movie/123/test-movie";
+  mount("/title/movie/42", path => path === "flixtor/title/movie/42"
+    ? { status: "found", url: exact }
+    : undefined);
+  const card = within(await screen.findByRole("region", { name: "Flixtor" }));
+  const open = await card.findByRole("link", { name: "Open in Flixtor" });
+  expect(open.getAttribute("href")).toBe(exact);
+  expect((card.getByRole("textbox", { name: "Title page URL" }) as HTMLInputElement).value)
+    .toBe(exact);
+  expect(card.queryByRole("link", { name: "Search on Flixtor" })).toBeNull();
+  fireEvent.click(card.getByRole("button", { name: "Save title page" }));
+  expect(card.getByRole("link", { name: "Open in Flixtor" }).getAttribute("href")).toBe(exact);
+  expect(localStorage.getItem("family-cinema.navigation.v1.flixtor.movie/42")).toBe(exact);
+});
+
+it("keeps Flixtor search available when automatic lookup is unavailable", async () => {
+  mount("/title/movie/42", path => path === "flixtor/title/movie/42"
+    ? { status: "unavailable", url: null }
+    : undefined);
+  const card = within(await screen.findByRole("region", { name: "Flixtor" }));
+  expect(await card.findByText(/Automatic Flixtor lookup is unavailable/)).toBeTruthy();
+  expect(card.getByRole("link", { name: "Search on Flixtor" }).getAttribute("href"))
+    .toBe("https://flixtor.vip/search/Test%20movie");
+  expect(card.queryByRole("link", { name: "Open in Flixtor" })).toBeNull();
+});
+
 it("does not suggest that a saved movie page is the same title as a similarly named series", () => {
+  vi.stubGlobal("fetch", vi.fn(async () =>
+    new Response(JSON.stringify({ status: "not_configured", url: null }))));
   const view = render(<FlixtorTitleLinks title={movie} name="A & B / 2?" />);
   expect(screen.getByRole("link", { name: "Search on Flixtor" }).getAttribute("href"))
     .toBe("https://flixtor.vip/search/A%20%26%20B%20%2F%202%3F");

@@ -1,11 +1,12 @@
 import { useId, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
+import { useResource } from "../api/useResource";
 import {
   flixtorSearchUrl, loadFlixtorTitlePage, removeFlixtorTitlePage, saveFlixtorTitlePage,
   loadProviderHomepage, loadTitleProviderPage, ProviderNavigationError,
   removeProviderHomepage, removeTitleProviderPage, saveProviderHomepage, saveTitleProviderPage,
 } from "../api/providerNavigation";
-import { titlePath, type TitleRef } from "../types";
+import { titlePath, type FlixtorLookup, type TitleRef } from "../types";
 import { Notice } from "./ui";
 
 const changed = "family-cinema-provider-website-changed";
@@ -47,16 +48,18 @@ function WebsiteLink({ url, label }: { url: string; label: string }) {
   );
 }
 
-function PageEditor({ saved, save, remove, isTitle = false, linkLabel }: {
+function PageEditor({ saved, suggested = "", save, remove, isTitle = false, linkLabel }: {
   saved: string;
+  suggested?: string;
   save: (draft: string) => string;
   remove: () => void;
   isTitle?: boolean;
   linkLabel?: string;
 }) {
-  const [draft, setDraft] = useState(saved);
+  const [draft, setDraft] = useState(saved || suggested);
   const [error, setError] = useState("");
   const name = isTitle ? "title page" : "homepage";
+  const shown = saved || suggested;
 
   function update(action: () => void) {
     try {
@@ -71,7 +74,7 @@ function PageEditor({ saved, save, remove, isTitle = false, linkLabel }: {
 
   return (
     <>
-      {saved && <WebsiteLink url={saved} label={linkLabel ?? (isTitle ? "Open title page" : "Open homepage")} />}
+      {shown && <WebsiteLink url={shown} label={linkLabel ?? (isTitle ? "Open title page" : "Open homepage")} />}
       <form noValidate onSubmit={event => {
         event.preventDefault();
         update(() => setDraft(save(draft)));
@@ -134,19 +137,51 @@ export default function ProviderWebsite({ title }: { title?: TitleRef }) {
 
 export function FlixtorTitleLinks({ title, name }: { title: TitleRef; name: string }) {
   const page = useSavedUrl(() => loadFlixtorTitlePage(title));
+  const lookup = useResource<FlixtorLookup>(
+    page === "" ? "flixtor/title/" + titlePath(title) : null,
+  );
   const search = flixtorSearchUrl(name);
+  const found = lookup.data?.status === "found" ? lookup.data.url ?? "" : "";
+  const message = lookup.data?.status === "not_found"
+    ? "No matching Flixtor title page was found. Search and save the correct page."
+    : lookup.data?.status === "not_configured"
+      ? "Add an enabled Flixtor account in Settings to fill this link automatically."
+      : lookup.data?.status === "unavailable"
+        ? "Automatic Flixtor lookup is unavailable. Search or paste the page address."
+        : "";
   return (
     <section className="panel" aria-labelledby="flixtor-title-links-heading">
       <h2 id="flixtor-title-links-heading">Flixtor</h2>
-      <p className="hint">Opens a new tab. Sign in and cast on Flixtor. Family Cinema does not check availability.</p>
-      {!page && search && <WebsiteLink url={search} label="Search on Flixtor" />}
+      <p className="hint">
+        When an enabled Flixtor account is saved, Family Cinema signs in there to find this
+        title's page. It does not verify playback access. Playback stays in Flixtor's own player.
+      </p>
       {page === null ? <StorageUnavailable /> : (
         <>
-          <p className="hint">Save the exact title page after checking the title and year on Flixtor. This shortcut stays in this browser.</p>
-          <PageEditor key={titlePath(title) + "|" + page} saved={page} isTitle linkLabel="Open in Flixtor"
+          {!page && !found && search && <WebsiteLink url={search} label="Search on Flixtor" />}
+          {!page && !found && (
+            <p className="hint">
+              Save the exact title page after checking the title and year on Flixtor. This
+              shortcut stays in this browser.
+            </p>
+          )}
+          {!page && found && (
+            <p className="hint">
+              Found automatically with the saved Flixtor account. Save it to keep this
+              shortcut in this browser.
+            </p>
+          )}
+          {!page && lookup.loading && <p className="hint" role="status">Searching Flixtor…</p>}
+          <PageEditor key={titlePath(title) + "|" + (page || found)} saved={page} suggested={found}
+            isTitle linkLabel="Open in Flixtor"
             save={draft => saveFlixtorTitlePage(title, draft)}
             remove={() => removeFlixtorTitlePage(title)} />
         </>
+      )}
+      {message && <p className="hint" role="status">{message}</p>}
+      {lookup.error && (
+        <Notice message="Automatic Flixtor lookup is unavailable. Search or paste the page address."
+          retry={lookup.reload} />
       )}
     </section>
   );

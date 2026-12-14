@@ -170,6 +170,10 @@ export interface Job {
   error: string | null;
   library_item_id: string | null;
 }
+export interface FlixtorLookup {
+  status: "found" | "not_found" | "not_configured" | "unavailable";
+  url: string | null;
+}
 export interface PublicSettings {
   theme: ThemeOverride;
   region: string;

@@ -230,6 +230,8 @@ async function mockApi(page: Page) {
           offers: [],
         },
       ];
+    else if (endpoint.startsWith("flixtor/title/"))
+      body = { status: "not_configured", url: null };
     else if (endpoint === "playback" || endpoint === "retention/preview")
       body = [];
     else throw new Error("Unmocked API path " + endpoint);

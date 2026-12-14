@@ -17,11 +17,13 @@ In the app's **Settings**, all supported providers show their credential status.
 
 Once a credential is saved, choose **Test connection** on its TMDB, OMDb or Common Sense Media card. The check uses the stored credential. Save a replacement before testing it. The result distinguishes a rejected credential, a rate limit, a timeout and a provider that could not confirm the connection.
 
-### Flixtor: local settings and browser handoff only
+### Flixtor: automatic title links and browser playback
 
-On a movie or series page, the **Flixtor** card opens a prefilled title search. After you verify the right title and year, paste its ordinary Flixtor title-page address into **Title page URL** and save it. **Open in Flixtor** then goes directly to that page. The shortcut is saved in the current browser and does not require a password in Family Cinema. Sign in, look up the title and, if available, use the provider's own casting controls there. Family Cinema cannot confirm Flixtor sign-in, title availability or playback.
+On a movie or series page, the **Flixtor** card can fill in the exact Flixtor title page automatically. When an enabled **Flixtor account** is saved, the backend signs in to flixtor.vip, searches by the title's IMDb ID from TMDB, and accepts only an exact movie or TV watch page on flixtor.vip. The address is cached briefly in backend memory, then shown as **Open in Flixtor** and prefilled as **Title page URL**. Choose **Save title page** to keep the shortcut in this browser. Credentials, session cookies and Flixtor HTML stay in the backend and are not sent to the browser.
 
-The optional **Flixtor account** card manages local settings only. Saving or enabling an account does not contact Flixtor. **Saved, connection unverified** is expected; there is no Flixtor **Test connection** operation. You don't need to save a password to use bookmarks. Choose **Remove credentials** if you don't need the local record.
+If no account is saved, automatic lookup is unavailable, or no unambiguous page is found, the card offers **Search on Flixtor** and the manual save flow. Verify the title and year before saving a manually pasted address. A found title page does not confirm playback access; sign in, check availability and use the provider's own player or casting controls.
+
+The optional **Flixtor account** card stores the account used for this lookup. Saving or enabling an account does not contact Flixtor. The backend signs in on the first title lookup and records the last successful sign-in. There is no separate Flixtor **Test connection** operation. You don't need to save a password to use manual bookmarks. Choose **Remove credentials** to stop automatic lookup and remove the local record. Playback still requires signing in on Flixtor in your browser.
 
 Family Cinema verifies the installed Supervisor version through its internal API before displaying or changing the account. Credential management requires administrator Ingress and a verified stable Supervisor version of 2026.10.2 or newer. Changing the saved email requires entering the password for that email. If another tab replaces or removes the saved credentials, reload Settings before editing or removing them again.
 
@@ -94,7 +96,7 @@ Supply your own TMDB API Read Access Token through the write-only Settings key e
 
 Availability is on demand: GET /api/availability?kind=movie&id=123 reads the local cache without contacting a provider. POST /api/availability/refresh with JSON {"kind":"movie","id":123} requests a fresh check even if the cache has not expired. For a specific TV episode include kind=tv, id (series TMDB ID), season and episode; both episode coordinates are required. An optional two-uppercase-letter region overrides the configured market. The private cache distinguishes never checked, unknown, no reported offers, available, stale, error, unconfigured and unsupported. Successful observations expire after the configured number of hours (24 by default); old results and their observation times are preserved when refresh fails. No scheduled checks or alerts occur. Concurrent refreshes of the same provider/reference/market share an in-flight request; provider throttling persists across restart, respects Retry-After and uses a 60-second fallback when the provider supplies no usable header.
 
-Flixtor does not supply availability or title matches to Family Cinema. Its local account card and browser handoff are separate from this regional availability cache.
+Flixtor title-page lookup is separate from this regional availability cache. A resolved Flixtor page means the provider returned a matching title, not that playback or household entitlement exists. It adds no regional offer or availability record.
 
 ## Demo provider workflow
 

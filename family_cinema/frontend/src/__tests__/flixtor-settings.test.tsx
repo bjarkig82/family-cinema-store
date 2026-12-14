@@ -28,9 +28,9 @@ it("saves a masked password, omits it from later updates and removes the account
   fireEvent.change(email, { target: { value: saved.email } });
   fireEvent.change(password, { target: { value: "synthetic password" } });
   fireEvent.click(save);
-  await card.findByText("Saved, connection unverified");
+  await card.findByText("Saved for automatic title lookup");
   expect(password.value).toBe("");
-  expect(card.getByText("Last successful connection · Never")).toBeTruthy();
+  expect(card.getByText("Last successful Flixtor sign-in · Never")).toBeTruthy();
   expect(card.queryByRole("button", { name: "Test Connection" })).toBeNull();
   fireEvent.click(toggle);
   fireEvent.click(save);
@@ -74,7 +74,7 @@ it("requires a fresh password for an email change and surfaces stale edits safel
   fireEvent.click(card.getByRole("button", { name: "Remove credentials" }));
   await waitFor(() => expect(calls.some(({ init }) => init.method === "DELETE")).toBe(true));
   expect((await card.findByRole("alert")).textContent).toContain("Reload Settings");
-  expect(card.getByText("Saved, connection unverified")).toBeTruthy();
+  expect(card.getByText("Saved for automatic title lookup")).toBeTruthy();
 });
 
 it("shows a sanitized save failure and keeps the existing account status", async () => {
@@ -88,7 +88,7 @@ it("shows a sanitized save failure and keeps the existing account status", async
   fireEvent.change(password, { target: { value: "synthetic response detail" } });
   fireEvent.click(card.getByRole("button", { name: "Save Flixtor settings" }));
   expect((await card.findByRole("alert")).textContent).toContain("Flixtor credential storage is unavailable");
-  expect(card.getByText("Saved, connection unverified")).toBeTruthy();
+  expect(card.getByText("Saved for automatic title lookup")).toBeTruthy();
   expect(password.value).toBe("");
 });
 

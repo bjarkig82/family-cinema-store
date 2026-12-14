@@ -58,13 +58,16 @@ function AccountForm({ initial }: { initial: Account }) {
   return (
     <form onSubmit={event => { event.preventDefault(); void update("PUT"); }}>
       <p role="status" className="provider-status">
-        {account.status === "unverified" ? "Saved, connection unverified" : "Disabled"}
+        {account.status === "unverified" ? "Saved for automatic title lookup" : "Disabled"}
       </p>
       <p className="hint">
-        Last successful connection · {lastSuccess
+        Last successful Flixtor sign-in · {lastSuccess
           ? <time dateTime={lastSuccess}>{new Date(lastSuccess).toLocaleString()}</time> : "Never"}
       </p>
-      <p className="hint">Connection verification is unavailable. Flixtor sign-in takes place in your browser.</p>
+      <p className="hint">
+        The backend signs in only to find title pages. Playback still requires signing in on
+        Flixtor in your browser.
+      </p>
       <fieldset disabled={busy}>
         <label className="inline">
           <input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />

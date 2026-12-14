@@ -90,6 +90,7 @@ export function mount(route: string, handler: Handler = () => undefined) {
         "retention/preview": [],
         "titles/movie/42": movie,
         "titles/movie/42/screenwise": new Response("null"),
+        "flixtor/title/movie/42": { status: "not_configured", url: null },
       };
       const result =
         (await handler(path, init)) ??

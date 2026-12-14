@@ -16,13 +16,13 @@ test("manages saved Flixtor credentials through Supervisor Ingress", async ({ pa
   await expect(password).toHaveAttribute("type", "password");
   await password.fill("synthetic ingress password");
   await save.click();
-  await expect(account.getByText("Saved, connection unverified")).toBeVisible();
+  await expect(account.getByText("Saved for automatic title lookup")).toBeVisible();
   await expect(password).toHaveValue("");
 
   await page.reload();
   await expect(email).toHaveValue("flixtor-fixture@example.com");
   await expect(password).toHaveValue("");
-  await expect(account.getByText("Last successful connection · Never")).toBeVisible();
+  await expect(account.getByText("Last successful Flixtor sign-in · Never")).toBeVisible();
 
   const otherTab = await context.newPage();
   await otherTab.goto(settingsUrl);

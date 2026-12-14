@@ -20,7 +20,7 @@ npx playwright install chromium
 npm run e2e
 ```
 
-On a Linux CI runner, use `npx playwright install --with-deps chromium`. The browser fixture uses temporary databases and a nested Ingress prefix. To explore the built app on loopback, run `python tests/ingress_fixture.py` from the backend with the virtual environment active and open [the local fixture](http://127.0.0.1:8177/api/hassio_ingress/fake-session/). Use synthetic inputs in this development server.
+On a Linux CI runner, use `npx playwright install --with-deps chromium`. The browser fixture uses temporary databases and a nested Ingress prefix. To explore the built app on loopback, run `python tests/ingress_fixture.py` from the backend with the virtual environment active and open [the local fixture](http://127.0.0.1:8177/api/hassio_ingress/fake-session/). Use synthetic inputs in this development server. The production entry point reads `FLIXTOR_URL`, `FLIXTOR_EMAIL` and `FLIXTOR_PASSWORD` from the process environment when no Home Assistant account is saved. Export them from a private `.env` for local testing and never commit that file.
 
 From the repository root, build the declared architecture with `docker build --platform linux/amd64 -t family-cinema:dev family_cinema`. The CI workflow runs these checks and builds the image on pushes and pull requests.
 
@@ -30,7 +30,7 @@ Family Cinema requires Home Assistant Supervisor 2026.10.2 or newer for admin-on
 
 ## Flixtor status
 
-Use the browser handoff for Flixtor. Local credential storage is optional and does not connect to Flixtor. Automated sign-in, availability and direct casting are not supported. See [configuration and troubleshooting](family_cinema/DOCS.md) and the [final verification report](docs/flixtor-integration/07-verification.md).
+Flixtor remains a browser handoff. When an account is enabled in Settings, the backend signs in to search by the title's IMDb ID from TMDB and fills the exact title-page link; credentials never reach the browser. Family Cinema does not verify playback entitlement or cast Flixtor titles directly. Without an account, search and save the page manually. See [configuration and troubleshooting](family_cinema/DOCS.md) and the [final verification report](docs/flixtor-integration/07-verification.md).
 
 ## Third-party notices
 

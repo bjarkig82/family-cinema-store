@@ -135,11 +135,12 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     guidance.dependency_overrides[can_manage] = lambda: True
 
     provider_root = root / "provider-media" / "family_cinema"
+    offline_flixtor = httpx.MockTransport(lambda _: httpx.Response(503))
     provider = create_app(Settings(
         data_dir=root / "provider-data", media_root=provider_root,
         ingress_only=False, static_dir=embedded.state.settings.static_dir,
     ), tmdb_transport=CatalogueFixture().transport(), screenwise_transport=no_screenwise(),
-       ha_adapter=LocalFileReceiver(provider_root).adapter())
+       ha_adapter=LocalFileReceiver(provider_root).adapter(), flixtor_transport=offline_flixtor)
     provider.dependency_overrides[can_manage] = lambda: True
     provider.dependency_overrides[can_manage_flixtor] = lambda: True
     provider_root.parent.mkdir()
