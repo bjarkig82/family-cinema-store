@@ -3,7 +3,7 @@ import { act, fireEvent, render, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import { removeProviderHomepage, saveProviderHomepage } from "../api/providerNavigation";
-import ProviderWebsite from "../components/ProviderWebsite";
+import ProviderWebsite, { FlixtorTitleLinks } from "../components/ProviderWebsite";
 import { mount, screen } from "./fixture";
 
 const home = "https://provider.example/";
@@ -84,4 +84,53 @@ it("offers recovery from a blocked storage read and reports a failed save withou
   } finally {
     write.mockRestore();
   }
+});
+
+it("offers Flixtor search on the title page, then opens only the exact page the user saved", async () => {
+  const calls = mount("/title/movie/42");
+  const card = within(await screen.findByRole("region", { name: "Flixtor" }));
+  const search = card.getByRole("link", { name: "Search on Flixtor" });
+  expect(search.getAttribute("href")).toBe("https://flixtor.vip/search/Test%20movie");
+  expect(search.getAttribute("target")).toBe("_blank");
+  expect(search.getAttribute("referrerpolicy")).toBe("no-referrer");
+  expect(card.queryByRole("link", { name: "Open in Flixtor" })).toBeNull();
+
+  const input = card.getByRole("textbox", { name: "Title page URL" });
+  const save = card.getByRole("button", { name: "Save title page" });
+  for (const invalid of [
+    "https://flixtor.vip.example/watch/movie/123/test-movie",
+    "https://flixtor.vip/search/Test%20movie",
+    "https://flixtor.vip/watch/movie/123/test-movie?token=example",
+    "https://flixtor.vip/watch/movie/123/test-movie.mp4",
+  ]) {
+    fireEvent.change(input, { target: { value: invalid } });
+    fireEvent.click(save);
+    expect(card.getByRole("alert")).toBeTruthy();
+    expect(card.queryByRole("link", { name: "Open in Flixtor" })).toBeNull();
+  }
+
+  const exact = "https://flixtor.vip/watch/movie/123/test-movie";
+  fireEvent.change(input, { target: { value: exact } });
+  fireEvent.click(save);
+  const open = card.getByRole("link", { name: "Open in Flixtor" });
+  expect(open.getAttribute("href")).toBe(exact);
+  expect(open.getAttribute("rel")).toBe("noopener noreferrer");
+  expect(card.queryByRole("link", { name: "Search on Flixtor" })).toBeNull();
+  expect(calls.every(({ init }) => !init.method || init.method === "GET")).toBe(true);
+
+  fireEvent.click(card.getByRole("button", { name: "Remove title page" }));
+  expect(card.getByRole("link", { name: "Search on Flixtor" })).toBeTruthy();
+});
+
+it("does not suggest that a saved movie page is the same title as a similarly named series", () => {
+  const view = render(<FlixtorTitleLinks title={movie} name="A & B / 2?" />);
+  expect(screen.getByRole("link", { name: "Search on Flixtor" }).getAttribute("href"))
+    .toBe("https://flixtor.vip/search/A%20%26%20B%20%2F%202%3F");
+  fireEvent.change(screen.getByRole("textbox", { name: "Title page URL" }), {
+    target: { value: "https://flixtor.vip/watch/movie/123/same-name" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save title page" }));
+  view.rerender(<FlixtorTitleLinks title={{ ...movie, kind: "tv" }} name="Same name" />);
+  expect(screen.queryByRole("link", { name: "Open in Flixtor" })).toBeNull();
+  expect((screen.getByRole("textbox", { name: "Title page URL" }) as HTMLInputElement).value).toBe("");
 });

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.19
+
+- Republishes the verified browser-only Flixtor links on flixtor.vip. Title bookmarks open in a new tab; no in-app sign-in, title lookup, or casting.
+- Restores the browser-test fixture for Flixtor settings.
+
+## 0.1.18
+
+- Adds direct Flixtor bookmarks on title pages and a labeled browser search fallback. No in-app sign-in, availability checks or casting.
+
+## 0.1.17
+
+- Adds optional encrypted local Flixtor account settings and a browser handoff. Saving does not connect to Flixtor; direct Flixtor playback is not supported.
+- Shares TV selection and improves managed playback controls and recovery when a receiver disconnects.
+- Requires verified administrator Ingress on Supervisor 2026.10.2 or newer for Flixtor credential settings.
+
 ## 0.1.16
 
 - Discover uses larger poster cards with clearer title and year spacing, adapting to the available space on desktop and mobile.

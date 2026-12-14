@@ -56,7 +56,8 @@ export async function apiResponse(
     }
     if (path === "api/settings/flixtor") {
       const reason = ({
-        403: "A Home Assistant administrator is required to manage Flixtor.",
+        403: "Flixtor account access requires administrator Ingress and a verified Supervisor 2026.10.2 or later.",
+        412: "The saved Flixtor credentials changed. Reload Settings before trying again.",
         422: "Check the Flixtor email and password and try again.",
         503: "Flixtor credential storage is unavailable.",
       } as Record<number, string>)[response.status];

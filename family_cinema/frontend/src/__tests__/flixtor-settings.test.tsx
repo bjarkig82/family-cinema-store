@@ -5,8 +5,9 @@ import { mount, screen } from "./fixture";
 
 const path = "settings/flixtor";
 const empty = { enabled: false, email: null, password_saved: false, status: "disabled",
-  last_successful_connection_at: null, can_manage: true };
-const saved = { ...empty, enabled: true, email: "viewer@example.com", password_saved: true, status: "unverified" };
+  last_successful_connection_at: null, can_manage: true, credential_revision: '"none"' };
+const saved = { ...empty, enabled: true, email: "viewer@example.com", password_saved: true,
+  status: "unverified", credential_revision: '"synthetic-revision"' };
 
 it("saves a masked password, omits it from later updates and removes the account", async () => {
   const calls = mount("/settings", (url, init) => {
@@ -37,13 +38,43 @@ it("saves a masked password, omits it from later updates and removes the account
   const writes = calls.filter(({ init }) => init.method === "PUT");
   expect(writes.map(({ init }) => JSON.parse(String(init.body)))).toEqual([
     { enabled: true, email: saved.email, password: "synthetic password" },
-    { enabled: false, email: saved.email },
+    { enabled: false },
   ]);
   expect(new Headers(writes[0].init.headers).get("X-Family-Cinema-Flixtor")).toBe("1");
+  expect(new Headers(writes[0].init.headers).get("If-Match")).toBe(empty.credential_revision);
+  expect(new Headers(writes[1].init.headers).get("If-Match")).toBeNull();
   fireEvent.click(card.getByRole("button", { name: "Remove credentials" }));
   await waitFor(() => expect(email.value).toBe(""));
-  expect(calls.some(({ init }) => init.method === "DELETE")).toBe(true);
+  const removal = calls.find(({ init }) => init.method === "DELETE");
+  expect(new Headers(removal?.init.headers).get("If-Match")).toBe(saved.credential_revision);
   expect(calls.filter(({ init }) => String(init.body).includes("synthetic password")).map(({ path }) => path)).toEqual([path]);
+});
+
+it("requires a fresh password for an email change and surfaces stale edits safely", async () => {
+  const calls = mount("/settings", (url, init) => {
+    if (url !== path) return;
+    if (init.method === "PUT" || init.method === "DELETE")
+      return Response.json({ detail: "untrusted detail" }, { status: 412 });
+    return saved;
+  });
+  const card = within(await screen.findByRole("region", { name: "Flixtor account" }));
+  const email = await card.findByLabelText<HTMLInputElement>("Email");
+  const password = card.getByLabelText<HTMLInputElement>("Password");
+  const save = card.getByRole("button", { name: "Save Flixtor settings" });
+  fireEvent.change(email, { target: { value: "changed@example.com" } });
+  expect(password.required).toBe(true);
+  fireEvent.click(save);
+  expect(calls.some(({ init }) => init.method === "PUT")).toBe(false);
+  fireEvent.change(password, { target: { value: "synthetic replacement" } });
+  fireEvent.click(save);
+  expect((await card.findByRole("alert")).textContent).toContain("Reload Settings");
+  expect(password.value).toBe("");
+  const write = calls.find(({ init }) => init.method === "PUT");
+  expect(new Headers(write?.init.headers).get("If-Match")).toBe(saved.credential_revision);
+  fireEvent.click(card.getByRole("button", { name: "Remove credentials" }));
+  await waitFor(() => expect(calls.some(({ init }) => init.method === "DELETE")).toBe(true));
+  expect((await card.findByRole("alert")).textContent).toContain("Reload Settings");
+  expect(card.getByText("Saved, connection unverified")).toBeTruthy();
 });
 
 it("shows a sanitized save failure and keeps the existing account status", async () => {

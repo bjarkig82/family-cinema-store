@@ -28,6 +28,10 @@ From the repository root, build the declared architecture with `docker build --p
 
 Family Cinema requires Home Assistant Supervisor 2026.10.2 or newer for admin-only Ingress. The operator guide covers local installation, repository installation after publication, provider credentials, media storage, backups and updates. [Operator guide](family_cinema/DOCS.md)
 
+## Flixtor status
+
+Use the browser handoff for Flixtor. Local credential storage is optional and does not connect to Flixtor. Automated sign-in, availability and direct casting are not supported. See [configuration and troubleshooting](family_cinema/DOCS.md) and the [final verification report](docs/flixtor-integration/07-verification.md).
+
 ## Third-party notices
 
 The frontend build includes license notices for its JavaScript dependencies and the bundled Inter font. The source and image use components with their own licenses. [Third-party notices](docs/third-party-notices.md)

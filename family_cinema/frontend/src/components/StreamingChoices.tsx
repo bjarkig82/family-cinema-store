@@ -3,6 +3,8 @@ import { errorText } from "../api/client";
 import { streamingAction, type StreamingChoice, type StreamingOptions, type StreamingReceiver } from "../api/streaming";
 import { useResource } from "../api/useResource";
 import { External, Loading, Notice, safeLink } from "./ui";
+import { CastSelector } from "./CastSelector";
+import type { ReceiverSelection } from "../types";
 
 type Lookup = { kind: "movie" | "tv"; id: number; season?: number; episode?: number; region: string };
 const categories = { flatrate: "Subscription", free: "Free", ads: "Ad-supported", rent: "Rent", buy: "Buy" };
@@ -60,22 +62,17 @@ function ReceiverAction({ receiver, choice, lookup }: {
   );
 }
 
-function PlaybackTargets({ receivers, value, onChange }: {
+function PlaybackTargets({ receivers, value, onChange, preferred }: {
   receivers: ReturnType<typeof useResource<StreamingReceiver[]>>; value: string; onChange: (id: string) => void;
+  preferred?: ReceiverSelection | null;
 }) {
-  if (receivers.loading) return <Loading />;
-  if (receivers.error) return <Notice message={receivers.error} retry={receivers.reload} />;
-  if (!receivers.data?.length) return <p>No playback targets found. Open the streaming service on your device.</p>;
-  return (
-    <>
-      <label>Playback target
-        <select value={value} onChange={event => onChange(event.target.value)}>
-          <option value="">Choose a device</option>
-          {receivers.data.map(r => <option key={r.registry_id} value={r.registry_id}>{r.name} · {r.platform === "cast" ? "Cast in provider app" : "Android TV"} · {r.state}</option>)}
-        </select>
-      </label>
-    </>
-  );
+  const devices = receivers.data ?? [];
+  const preferredId = devices.find(r => r.entity_id === preferred?.entity_id && r.registry_id === preferred.registry_id)?.registry_id;
+  return <CastSelector label="Playback target" devices={devices.map(r => ({
+    ...r, detail: r.platform === "cast" ? "Cast in provider app" : "Android TV",
+  }))} value={value} onChange={onChange} preferredId={preferredId} loading={receivers.loading}
+    error={receivers.error} reload={receivers.reload}
+    emptyMessage="No playback targets found. Open the streaming service on your device." />;
 }
 
 function OfferDetails({ choice, lookup, admin, receiver, reload }: {
@@ -129,19 +126,20 @@ function OfferDetails({ choice, lookup, admin, receiver, reload }: {
   );
 }
 
-function Listings({ lookup, selected, select, target, selectTarget, reload }: {
+function Listings({ lookup, selected, select, target, selectTarget, reload, preferred }: {
   lookup: Lookup; selected: string; select: (value: string) => void; target: string; selectTarget: (id: string) => void; reload: () => void;
+  preferred?: ReceiverSelection | null;
 }) {
   const query = new URLSearchParams(Object.entries(lookup).map(([key, value]) => [key, String(value)]));
   const options = useResource<StreamingOptions>("streaming/options?" + query);
   const eligible = !options.error && options.data?.can_manage && options.data.region === lookup.region && options.data.choices.length > 0;
-  const receivers = useResource<StreamingReceiver[]>(eligible ? "streaming/receivers" : null);
+  const receivers = useResource<StreamingReceiver[]>(eligible ? "streaming/receivers" : null, 30000);
   if (options.loading) return <Loading />;
   if (options.error) return <Notice message={options.error} retry={options.reload} />;
   if (options.data?.region !== lookup.region || !options.data.choices?.length)
     return <p>No current service choices for this selection in {lookup.region}.</p>;
   const choice = options.data.choices.find(c => String(c.provider_id) === selected);
-  const receiver = !receivers.error ? receivers.data?.find(r => r.registry_id === target) : undefined;
+  const receiver = !receivers.error ? receivers.data?.find(r => r.registry_id === target && !["unknown", "unavailable", "disconnected", "standby"].includes(r.state)) : undefined;
   const sorted = [...options.data.choices].sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name));
   return (
     <>
@@ -153,20 +151,20 @@ function Listings({ lookup, selected, select, target, selectTarget, reload }: {
           </option>)}
         </select>
       </label>
-      {eligible && <PlaybackTargets receivers={receivers} value={receiver?.registry_id ?? ""} onChange={selectTarget} />}
+      {eligible && <PlaybackTargets receivers={receivers} value={receiver?.registry_id ?? ""} onChange={selectTarget} preferred={preferred} />}
       </div>
       {choice && <OfferDetails key={choice.provider_id} choice={choice} lookup={lookup} admin={options.data.can_manage} receiver={receiver} reload={reload} />}
     </>
   );
 }
 
-export default function StreamingChoices({ lookup }: { lookup: Lookup }) {
+export default function StreamingChoices({ lookup, preferred }: { lookup: Lookup; preferred?: ReceiverSelection | null }) {
   const [selected, select] = useState("");
   const [target, selectTarget] = useState("");
   const [revision, setRevision] = useState(0);
   return (
     <div className="streaming-choices">
-      <Listings key={revision} lookup={lookup} selected={selected} select={select} target={target} selectTarget={selectTarget} reload={() => setRevision(n => n + 1)} />
+      <Listings key={revision} lookup={lookup} preferred={preferred} selected={selected} select={select} target={target} selectTarget={selectTarget} reload={() => setRevision(n => n + 1)} />
     </div>
   );
 }

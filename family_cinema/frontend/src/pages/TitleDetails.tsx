@@ -26,7 +26,7 @@ import {
   Notice,
 } from "../components/ui";
 import AvailabilityPanel from "../components/AvailabilityPanel";
-import ProviderWebsite from "../components/ProviderWebsite";
+import ProviderWebsite, { FlixtorTitleLinks } from "../components/ProviderWebsite";
 import {
   useCast,
   ReceiverPicker,
@@ -300,7 +300,7 @@ export default function TitleDetails({
                   <p>{selected.overview}</p>
                 </div>
               )}
-              <AvailabilityPanel key={refKey(media)} media={media}>
+              <AvailabilityPanel key={refKey(media)} media={media} preferred={preferred}>
                 <button onClick={toggle} disabled={busy || !watchlist.data}>
                   <Icon name="watchlist" />
                   {saved ? "Remove from Watchlist" : "Add to Watchlist"}
@@ -309,6 +309,7 @@ export default function TitleDetails({
                   View on TMDB <Icon name="external" />
                 </External>
               </AvailabilityPanel>
+              <FlixtorTitleLinks title={title.ref} name={title.title} />
               <DetailsRatings key={ratingsPath} path={ratingsPath}
                 heading={selected ? "Episode ratings" : kind === "tv" ? "Series ratings" : "Ratings"}
                 ratings={selected ? episodeRatings : { ...ratings, data: refreshedSeries ?? ratings.data }}

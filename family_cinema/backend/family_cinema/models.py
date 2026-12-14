@@ -348,6 +348,7 @@ class CastSession(BaseModel):
     item_id: str | None = None
     job_id: str | None = None
     receiver_id: str
+    registry_id: str | None = None
     ref: MediaRef
     status: CastStatus
     active: bool = False  # conservative deletion pin, not proof of playing

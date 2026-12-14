@@ -10,10 +10,6 @@ router = APIRouter(prefix="/api/watchlist")
 HOUSEHOLD = "household"
 
 
-@router.get("", response_model=list[TitleSummary])
-def saved_titles(catalogue: Service):
-    return WatchlistService(catalogue.session, catalogue).list_saved(HOUSEHOLD)
-
 
 @router.put("/{kind}/{tmdb_id}", status_code=204)
 def save_title(kind: TitleKind, tmdb_id: TMDBID, catalogue: Service):
@@ -28,3 +24,12 @@ def save_title(kind: TitleKind, tmdb_id: TMDBID, catalogue: Service):
 def remove_title(kind: TitleKind, tmdb_id: TMDBID, catalogue: Service):
     WatchlistService(catalogue.session, catalogue).set_saved(HOUSEHOLD, TitleRef(kind=kind, tmdb_id=tmdb_id), False)
     return Response(status_code=204)
+
+
+@router.get("", response_model=list[TitleSummary])
+def saved_titles(catalogue: Service):
+    """List saved titles for the household."""
+    try:
+        return WatchlistService(catalogue.session, catalogue).list_saved(HOUSEHOLD)
+    except ProviderError as error:
+        raise provider_http_error(error) from None

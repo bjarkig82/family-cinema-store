@@ -1,5 +1,6 @@
 """Singleton Flixtor settings and backend-only credential access."""
 from datetime import UTC, datetime
+from hashlib import sha256
 import os
 from pathlib import Path
 from tempfile import mkstemp
@@ -49,6 +50,7 @@ class FlixtorSettings(BaseModel):
     status: Literal["disabled", "unverified"] = "disabled"
     last_successful_connection_at: datetime | None = None
     can_manage: bool
+    credential_revision: str | None = None
 
 
 class FlixtorCredentialError(RuntimeError):
@@ -59,14 +61,25 @@ class FlixtorSettingsError(ValueError):
     """The requested change would leave an incomplete account."""
 
 
+class FlixtorRevisionError(ValueError):
+    """The credential pair has changed since the settings were loaded."""
+
+
+def _credential_revision(account: FlixtorAccount | None) -> str:
+    # Each encrypted replacement uses a fresh nonce. The opaque tag survives a
+    # restart and stays stable across enable-only writes without a schema change.
+    return f'"{sha256(account.password_ciphertext).hexdigest()}"' if account else '"none"'
+
+
 def public_settings(account: FlixtorAccount | None) -> FlixtorSettings:
     if account is None:
-        return FlixtorSettings(can_manage=True)
+        return FlixtorSettings(can_manage=True, credential_revision=_credential_revision(None))
     last_success = account.last_successful_connection_at
     return FlixtorSettings(
         enabled=account.enabled, email=account.email, password_saved=True,
         status="unverified" if account.enabled else "disabled", can_manage=True,
         last_successful_connection_at=last_success.replace(tzinfo=UTC) if last_success else None,
+        credential_revision=_credential_revision(account),
     )
 
 
@@ -125,37 +138,44 @@ def load_flixtor_credentials(session: Session, data_dir: Path) -> tuple[str, Sec
     return account.email, _decrypt(_cipher(data_dir), account)
 
 
-def save_flixtor_settings(session: Session, data_dir: Path, update: FlixtorUpdate) -> FlixtorSettings:
+def save_flixtor_settings(
+    session: Session, data_dir: Path, update: FlixtorUpdate, expected_revision: str | None,
+) -> FlixtorSettings:
     session.execute(text("BEGIN IMMEDIATE"))
     account = session.get(FlixtorAccount, 1)
-    password = update.password
-    if not update.email:
-        if account or update.enabled or password.get_secret_value():
+    password = update.password.get_secret_value()
+    if "email" in update.model_fields_set or password:
+        if expected_revision != _credential_revision(account):
+            raise FlixtorRevisionError
+        if not update.email:
             raise FlixtorSettingsError("Enter a Flixtor email address.")
+        if not password and (account is None or update.email != account.email):
+            raise FlixtorSettingsError("Enter a Flixtor password for this email address.")
+        if password:
+            cipher = _cipher(data_dir, create=account is None)
+            if account is None:
+                account = FlixtorAccount(id=1)
+                session.add(account)
+            else:
+                _decrypt(cipher, account)
+            nonce = os.urandom(12)
+            account.password_ciphertext = nonce + cipher.encrypt(
+                nonce, password.encode("utf-8"), _associated_data(update.email),
+            )
+            account.email = update.email
+            account.last_successful_connection_at = None
+    if account is None:
+        if update.enabled:
+            raise FlixtorSettingsError("Enter a Flixtor email address and password.")
         return public_settings(None)
-    if account is None and not password.get_secret_value():
-        raise FlixtorSettingsError("Enter a Flixtor password.")
-    if account is None or update.email != account.email or password.get_secret_value():
-        cipher = _cipher(data_dir, create=account is None)
-        if account is not None:
-            previous = _decrypt(cipher, account)
-            if not password.get_secret_value():
-                password = previous
-        else:
-            account = FlixtorAccount(id=1)
-            session.add(account)
-        nonce = os.urandom(12)
-        account.password_ciphertext = nonce + cipher.encrypt(
-            nonce, password.get_secret_value().encode("utf-8"), _associated_data(update.email),
-        )
-        account.email = update.email
-        account.last_successful_connection_at = None
     account.enabled = update.enabled
     return public_settings(account)
 
 
-def remove_flixtor_settings(session: Session) -> None:
+def remove_flixtor_settings(session: Session, expected_revision: str | None) -> None:
     session.execute(text("BEGIN IMMEDIATE"))
     account = session.get(FlixtorAccount, 1)
+    if expected_revision != _credential_revision(account):
+        raise FlixtorRevisionError
     if account is not None:
         session.delete(account)

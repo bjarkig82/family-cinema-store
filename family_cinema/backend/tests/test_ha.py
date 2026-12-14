@@ -293,3 +293,30 @@ def test_final_play_state_read_requires_same_registry_before_dispatch():
                                      expected_registry="cast-registry", verification=grant)
         assert not [call for call in fixture.calls if call[0] == "POST"]
     asyncio.run(run())
+
+
+
+def test_volume_requires_current_capability_identity_and_finite_level():
+    async def run():
+        fake = HAFixture()
+        ha = fake.adapter()
+        fake.states[0] = state(status='playing', content=MEDIA, supported_features=FEATURES | 4)
+        identity = dict(expected_registry='cast-registry', expected_media=MEDIA)
+        with pytest.raises(HAError):
+            await ha.control(CAST, 'volume', 0.3)
+        for level in (None, -0.1, 1.1, float('inf'), float('nan'), True):
+            with pytest.raises(HAError):
+                await ha.control(CAST, 'volume', level, **identity)
+        with pytest.raises(HAError):
+            await ha.control(CAST, 'volume', 0.3, expected_registry='different', expected_media=MEDIA)
+        with pytest.raises(HAError):
+            await ha.control(CAST, 'volume', 0.3, expected_registry='cast-registry', expected_media=MEDIA.replace('/aa', '/bb'))
+        fake.states[0] = state(status='playing', content=MEDIA, supported_features=FEATURES)
+        with pytest.raises(HAError):
+            await ha.control(CAST, 'volume', 0.3, **identity)
+        assert not [call for call in fake.calls if call[0] == 'POST']
+        fake.states[0] = state(status='paused', content=MEDIA, supported_features=FEATURES | 4)
+        await ha.control(CAST, 'volume', 0.3, **identity)
+        assert fake.calls[-1] == ('POST', '/core/api/services/media_player/volume_set',
+                                  {'entity_id': CAST, 'volume_level': 0.3})
+    asyncio.run(run())
