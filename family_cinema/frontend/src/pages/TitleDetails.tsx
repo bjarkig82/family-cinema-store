@@ -314,7 +314,7 @@ export default function TitleDetails({
                 heading={selected ? "Episode ratings" : kind === "tv" ? "Series ratings" : "Ratings"}
                 ratings={selected ? episodeRatings : { ...ratings, data: refreshedSeries ?? ratings.data }}
                 onUpdated={selected ? undefined : setRefreshedSeries} />
-              <ProviderWebsite title={title.ref} titleName={title.title} />
+              <ProviderWebsite title={title.ref} />
               <Notice
                 message={error || watchlist.error}
                 retry={watchlist.error ? watchlist.reload : undefined}
