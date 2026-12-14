@@ -19,7 +19,7 @@ Once a credential is saved, choose **Test connection** on its TMDB, OMDb or Comm
 
 ### Flixtor: local settings and browser handoff only
 
-Use **Settings → Provider website** for the supported household workflow. Save an ordinary public HTTPS homepage or title link and open it in your own browser. Sign in, look up the title and, if available, use the provider's own casting controls there. Family Cinema cannot confirm Flixtor sign-in, title availability or playback.
+On a movie or series page, the **Flixtor** card opens a prefilled title search. After you verify the right title and year, paste its ordinary Flixtor title-page address into **Title page URL** and save it. **Open in Flixtor** then goes directly to that page. The shortcut is saved in the current browser and does not require a password in Family Cinema. Sign in, look up the title and, if available, use the provider's own casting controls there. Family Cinema cannot confirm Flixtor sign-in, title availability or playback.
 
 The optional **Flixtor account** card manages local settings only. Saving or enabling an account does not contact Flixtor. **Saved, connection unverified** is expected; there is no Flixtor **Test connection** operation. You don't need to save a password to use bookmarks. Choose **Remove credentials** if you don't need the local record.
 

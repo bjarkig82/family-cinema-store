@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.18
+
+- Adds direct Flixtor bookmarks on title pages and a labeled browser search fallback. No in-app sign-in, availability checks or casting.
+
 ## 0.1.17
 
 - Adds optional encrypted local Flixtor account settings and a browser handoff. Saving does not connect to Flixtor; direct Flixtor playback is not supported.
