@@ -84,6 +84,23 @@ def test_resolves_cast_enabled_hls_and_validates_playlist_graph(obfuscated):
     assert "synthetic-secret" not in repr(result)
 
 
+@pytest.mark.parametrize("watch", [
+    "<script>playVid('m', 987)</script>",
+    '<script>playVid("m", 987)</script>',
+    "<script>playVid('m', 987)</script>" + WATCH + '<div class="rowclick" data-typ="m" data-pid="988"></div>',
+])
+def test_uses_the_watch_pages_explicit_inline_movie_player(watch):
+    feed = PlaybackFeed()
+    feed.watch_html = watch
+    assert playback(feed).url == MEDIA_URL
+
+
+def test_rejects_conflicting_inline_movie_players():
+    feed = PlaybackFeed()
+    feed.watch_html = "<script>playVid('m', 987)</script><script>playVid('m', 988)</script>"
+    assert playback(feed) is None
+
+
 def test_renews_an_expired_session_during_playback_resolution():
     feed = PlaybackFeed()
     feed.expire_watch_once = True

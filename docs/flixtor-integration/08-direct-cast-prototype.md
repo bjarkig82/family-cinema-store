@@ -6,13 +6,13 @@ Reviewed December 14, 2026. This is a movie-only, fixture-verified prototype. It
 
 The public Flixtor web script shows this browser flow:
 
-1. A clicked movie row supplies `data-typ="m"` and `data-pid`.
+1. A clicked movie row can supply `data-typ="m"` and `data-pid`; current watch pages can instead explicitly auto-start one inline `playVid('m', pid)` player.
 2. The player requests `GET /ajax/v4/m/{pid}` with the ambient same-origin session.
 3. The response is decoded as ROT13, Base64, UTF-8, then ROT47. Raw JSON is also accepted as a fallback.
 4. Its `file` field is passed to JW Player as HLS.
 5. The provider enables its own Cast configuration only when the returned URL already has `vp=1`.
 
-Family Cinema does not invent a player ID from the watch URL, add `vp=1`, or treat a title page as a media URL. Multiple different movie player IDs are ambiguous and are refused. The public script provides no default server-selection rule that Family Cinema can safely reproduce. Episodes require a separate exact-episode design and remain unsupported.
+Family Cinema does not invent a player ID from the watch URL, add `vp=1`, or treat a title page as a media URL. An unambiguous inline `playVid` call is the provider's explicit default and takes precedence over alternate source rows; otherwise one unambiguous row is required. Conflicting inline players or multiple rows without that default are refused. The public script provides no general server-selection rule that Family Cinema can safely reproduce. Episodes require a separate exact-episode design and remain unsupported.
 
 ## Request path
 
@@ -41,7 +41,7 @@ The prototype does not download or publish a local movie, weaken managed-file co
 
 ## Automated evidence
 
-- Raw and obfuscated player JSON, non-ASCII decoding, session renewal and unambiguous player-ID selection.
+- Raw and obfuscated player JSON, non-ASCII decoding, session renewal, inline `playVid` and row-based player-ID selection.
 - CDN/origin/container validation, `vp=1`, recursive playlist hosts, exact encryption attributes, CORS, live/malformed playlist refusal and bounded trickling responses.
 - Administrator/action-header enforcement, arbitrary URL/header rejection, movie-only requests, credential revision fencing, transient-error distinction and no local session/progress writes.
 - Cast receiver platform, feature, state and registry checks, including a receiver becoming busy during authorization and uncertain acknowledgement without retry.

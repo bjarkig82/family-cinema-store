@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.22
+
+- Fix experimental Flixtor casting on watch pages that auto-start an inline `playVid('m', …)` player instead of exposing one clickable movie row. The provider's unambiguous inline choice takes precedence over alternate source rows; conflicting players still fall back to Flixtor's own player.
+
 ## 0.1.21
 
 - Add a movie-only experimental Flixtor direct-Cast prototype inside Home Assistant. The backend resolves Cast-enabled HLS without accepting browser-supplied URLs, validates CDN playlists and receiver identity, and reports requested rather than verified playback. Live provider and physical Chromecast compatibility still require acceptance testing; episodes and unsupported sources retain the browser player.

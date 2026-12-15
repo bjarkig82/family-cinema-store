@@ -167,6 +167,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
 
     remote_receivers = EventReceiver()
     remote_feed = PlaybackFeed()
+    remote_feed.watch_html = "<script>playVid('m', 987)</script>"
     remote_cast = create_app(Settings(
         data_dir=root / "remote-cast-data", media_root=root / "remote-cast-media",
         ingress_only=False, static_dir=embedded.state.settings.static_dir,

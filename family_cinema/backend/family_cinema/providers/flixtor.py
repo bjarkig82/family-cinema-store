@@ -97,6 +97,7 @@ class FlixtorUnavailable(RuntimeError):
 
 MEDIA_HOSTS = ("xcdn.to",)
 PLAYER_ID = re.compile(r"[1-9][0-9]{0,9}")
+INLINE_PLAYER = re.compile(r"\bplayVid\(\s*(['\"])m\1\s*,\s*([1-9][0-9]{0,9})\s*\)")
 MAX_PLAYER_BYTES = 1024 * 1024
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_MANIFESTS = 8
@@ -181,6 +182,11 @@ class _MoviePlayers(HTMLParser):
 
 
 def _movie_pid(page: str) -> str | None:
+    # Watch pages normally auto-start one inline player. Other rows can be
+    # alternate sources, so the provider's explicit inline choice wins.
+    inline = {match.group(2) for match in INLINE_PLAYER.finditer(page)}
+    if inline:
+        return inline.pop() if len(inline) == 1 else None
     parser = _MoviePlayers()
     parser.feed(page)
     parser.close()
