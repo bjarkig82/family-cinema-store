@@ -33,6 +33,40 @@ import {
   PlaybackStatus,
 } from "../components/ReceiverPicker";
 import ProgressStatus from "../components/ProgressStatus";
+import { isTitlePath, titleLink } from "../titleLinks";
+
+function CopyTitleLink({ path }: { path: string }) {
+  const [copied, setCopied] = useState(false);
+  const [manualLink, setManualLink] = useState("");
+  const link = titleLink(path);
+  if (!link) return null;
+
+  async function copy(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setManualLink("");
+    } catch {
+      setCopied(false);
+      setManualLink(url);
+    }
+  }
+
+  return (
+    <div className="form-fields">
+      <div className="button-row">
+        <button type="button" onClick={() => void copy(link)}>Copy title link</button>
+        {copied && <span className="hint" role="status">Link copied.</span>}
+      </div>
+      {manualLink && (
+        <label>
+          Copy this link manually
+          <input readOnly value={manualLink} onFocus={(event) => event.currentTarget.select()} />
+        </label>
+      )}
+    </div>
+  );
+}
 
 function LocalMedia({
   media,
@@ -180,11 +214,8 @@ export default function TitleDetails({
   preferred?: ReceiverSelection | null;
 }) {
   const { kind, id } = useParams();
-  const valid =
-    (kind === "movie" || kind === "tv") &&
-    !!id &&
-    /^[1-9]\d*$/.test(id) &&
-    Number(id) <= 2147483647;
+  const titlePath = "/title/" + kind + "/" + id;
+  const valid = isTitlePath(titlePath);
   const path = valid ? "titles/" + kind + "/" + id : null;
   const detail = useResource<Detail>(path);
   const ratings = useResource<Rating[]>(path && path + "/ratings");
@@ -256,6 +287,7 @@ export default function TitleDetails({
                   .join(" · ")}
               </p>
               <p>{title.overview || "Synopsis unavailable."}</p>
+              <CopyTitleLink path={titlePath} />
               {kind === "tv" && (
                 <div className="form-fields">
                   <label>

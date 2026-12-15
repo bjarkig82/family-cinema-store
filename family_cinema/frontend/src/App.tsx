@@ -10,6 +10,7 @@ import {
 import { ImportMonitor, useImportOperation } from "./api/useImportOperation";
 import { useResource } from "./api/useResource";
 import { resolveTheme, embeddingTheme, type Theme } from "./theme";
+import { syncTitleRoute } from "./titleLinks";
 import type { PublicSettings } from "./types";
 import { Icon, Notice, type IconName } from "./components/ui";
 import Discover from "./pages/Discover";
@@ -72,6 +73,7 @@ function Shell() {
   }, [settings.data?.theme, host, system]);
   useEffect(() => {
     document.documentElement.scrollTop = 0;
+    syncTitleRoute(location.pathname);
   }, [location.pathname]);
   return (
     <div className="shell">
