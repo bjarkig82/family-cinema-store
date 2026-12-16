@@ -4,21 +4,23 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Path, Request
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import APIRouter, HTTPException, Path, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..catalogue import CatalogueService, ProviderError
 from ..flixtor_account import FlixtorAccount, FlixtorCredentialError
 from ..ha import HACommandUncertain, HAError
+from ..identity import account
 from ..models import TitleKind, TitleRef
 from ..playback import PlaybackError
 from ..providers.budget import ProviderBudget
 from ..providers.flixtor import FlixtorLookup, FlixtorUnavailable, RESOLUTION_SECONDS, load_credentials
 from ..providers.tmdb import TMDBProvider
+from ..remote_cast import RemoteAction, RemoteCastView
 from ..settings import get_provider_key
-from .playback import ReceiverId
-from .streaming import Body, _parse
+from .playback import ItemId, ReceiverId
+from .streaming import Body, LaunchBody, _parse
 
 router = APIRouter(prefix="/api/flixtor")
 TMDBID = Annotated[int, Path(gt=0, le=2**31 - 1)]
@@ -35,6 +37,18 @@ class FlixtorCast(BaseModel):
 
     def ref(self) -> TitleRef:
         return TitleRef(kind=self.kind, tmdb_id=self.id)
+
+
+class FlixtorControl(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
+    action: RemoteAction
+    position: float | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def seek_position(self):
+        if (self.position is not None) != (self.action == "seek"):
+            raise ValueError("A position is required only for seek")
+        return self
 
 
 def _imdb_id(request: Request, session, ref: TitleRef, *, deadline: float | None = None,
@@ -123,7 +137,7 @@ async def cast(request: Request, body: Body):
     try:
         await request.app.state.playback_service.request_remote(
             query.receiver_id, query.registry_id, media, replace_playback=query.replace_playback,
-            before_send=revalidate_account)
+            owner=account(request).id, ref=ref, before_send=revalidate_account)
     except HACommandUncertain:
         raise HTTPException(
             502, "Home Assistant could not confirm the request. Check the TV before retrying.") from None
@@ -135,3 +149,19 @@ async def cast(request: Request, body: Body):
     except (FlixtorCredentialError, SQLAlchemyError):
         raise HTTPException(503, "Flixtor account storage is unavailable") from None
     return {"status": "requested"}
+
+
+@router.get("/now-playing", response_model=list[RemoteCastView])
+async def now_playing(request: Request):
+    return await request.app.state.playback_service.remote_casts(account(request).id)
+
+
+@router.post("/now-playing/{session_id}/control", status_code=204)
+async def control_cast(session_id: ItemId, request: Request, body: LaunchBody):
+    command = _parse(FlixtorControl, body)
+    try:
+        await request.app.state.playback_service.control_remote(account(request).id, session_id,
+                                                                command.action, command.position)
+    except PlaybackError as error:
+        raise HTTPException(409, str(error)) from None
+    return Response(status_code=204)

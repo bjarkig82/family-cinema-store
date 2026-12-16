@@ -29,7 +29,7 @@ The backend then:
 
 TMDB, sign-in, player and playlist work share one 45-second monotonic deadline. Streamed response bodies have byte limits and deadline checks between chunks. A temporary provider/TMDB/CDN failure returns a retryable availability error; positively unsupported media returns the compatibility fallback instead.
 
-The API returns only `{"status":"requested"}`. That means Home Assistant accepted the service request, not that the receiver fetched, decoded or played anything. There is no automatic retry, managed remote session, playback progress, resume, subtitle track handling or Family Cinema transport control for this external stream. Local-file Cast behavior is unchanged.
+The API returns `{"status":"requested"}` when Home Assistant accepts the service request. **Now Playing** enables transport commands after the selected receiver confirms the requested movie. The session lasts until playback ends or Family Cinema restarts. Saved watch progress, resume, and subtitle and audio-track switching remain unavailable for this stream.
 
 ## Credential and URL exposure
 

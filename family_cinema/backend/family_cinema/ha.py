@@ -19,7 +19,7 @@ from .ha_streaming import ENTITY, StreamingReceiver, registered_players, registe
 from .ha_transport import (HACommandUncertain, HAError, REST_TIMEOUT, WS, WS_SEND_TIMEOUT,
                            SupervisorWebSocketConnect, discovery_deadline, supervisor_websocket)
 from .models import Receiver
-from .remote_media import RemoteMedia
+from .remote_media import RemoteCastIdentity, RemoteMedia
 from .storage import SELECTION_PATH
 from .streaming import LaunchTarget, valid_target
 
@@ -33,7 +33,7 @@ PROOF_CHUNK = 1024**2
 # Only generated, completed library filenames and supported local selections.
 MEDIA = re.compile(r'^media-source://media_source/local/' + SELECTION_PATH + r'/[0-9a-f]{32}\.(mp4|webm)$')
 MIMES = {'mp4': 'video/mp4', 'webm': 'video/webm'}
-FEATURES = {'play_media': 512, 'pause': 1, 'seek': 2, 'stop': 4096, 'play': 16384, 'volume': 4}
+FEATURES = {'play_media': 512, 'pause': 1, 'seek': 2, 'stop': 4096, 'play': 16384, 'volume': 4, 'mute': 8}
 OFFLINE = {'unavailable', 'unknown', 'standby'}
 ACTIVE_STATES = {'playing', 'paused', 'buffering'}
 READY_STATES = {'idle', 'off', 'on'}
@@ -89,6 +89,8 @@ class PlayerState:
     previous_media_id: str | None = field(default=None,repr=False)
     position_updated_at: datetime | None = None  # HA media_position_updated_at, not last_updated
     media_id_clear: bool = False
+    volume: float | None = None
+    muted: bool | None = None
 
     @classmethod
     def from_ha(cls, raw, registry_id):
@@ -99,16 +101,27 @@ class PlayerState:
         bits = attrs.get('supported_features')
         features = bits if type(bits) is int and bits >= 0 else 0
         entity = raw['entity_id']
+        volume = number(attrs.get('volume_level'))
+        muted = attrs.get('is_volume_muted')
         return cls(entity, registry_id, raw.get('state') if isinstance(raw.get('state'), str) else 'unknown',
                    attrs.get('friendly_name') if isinstance(attrs.get('friendly_name'), str) else entity,
                    features, attrs.get('media_content_id') if isinstance(attrs.get('media_content_id'), str) else None,
                    number(attrs.get('media_position')), number(attrs.get('media_duration')), timestamp(raw.get('last_updated')),
                    position_updated_at=timestamp(attrs.get('media_position_updated_at')),
-                   media_id_clear=attrs.get('media_content_id') is None)
+                   media_id_clear=attrs.get('media_content_id') is None,
+                   volume=volume if volume is not None and volume <= 1 else None,
+                   muted=muted if isinstance(muted, bool) else None)
 
     def receiver(self):
         return Receiver(entity_id=self.entity_id, registry_id=self.registry_id, name=self.name, state=self.state,
                         supported_features=self.supported_features)
+
+    def current_position(self, at: datetime) -> float | None:
+        if self.position is None or self.duration is None or not 0 <= self.position <= self.duration or self.duration <= 0:
+            return None
+        if self.state == 'playing' and self.position_updated_at and self.position_updated_at <= at:
+            return min(self.duration, self.position + (at - self.position_updated_at).total_seconds())
+        return self.position
 
 
 @dataclass(frozen=True)
@@ -246,7 +259,7 @@ class HAAdapter:
 
     async def play_remote_media(self, receiver_id: str, registry_id: str, media: RemoteMedia, *,
                                 allow_active: bool = False,
-                                before_send: Callable[[], None] | None = None) -> None:
+                                before_send: Callable[[], None] | None = None) -> datetime:
         """Dispatch one backend-resolved URL without creating a managed session.
 
         A service acknowledgement only means that Core accepted the request. It
@@ -273,12 +286,14 @@ class HAAdapter:
         if latest.state not in allowed_states:
             raise HAError('Cast receiver is already in use')
         await self._confirm_registry(receiver_id, registry_id)
+        requested_at = datetime.now(UTC)
         result = await self._rest('POST', 'services/media_player/play_media', {
             'entity_id': receiver_id, 'media_content_id': media.url,
             'media_content_type': media.cast_content_type,
         })
         if not isinstance(result, list):
             raise HACommandUncertain('Home Assistant command outcome unknown')
+        return requested_at
 
     async def stop_for_remote_cast(self, receiver_id: str, registry_id: str, *,
                                    before_send: Callable[[], None] | None = None) -> PlayerState | None:
@@ -504,23 +519,59 @@ class HAAdapter:
             raise HAError('Cast receiver identity changed')
         if expected_media is not None and not matches_media(current.media_id,expected_media,expected_origins):
             raise HAError('Cast media identity unknown')
+        await self._send_control(current, action, position)
+
+    async def control_remote(self, receiver_id: str, identity: RemoteCastIdentity,
+                             action: str, position: float | None, *, observed_at: datetime | None) -> datetime:
+        feature_action = {
+            'skip_back': 'seek', 'skip_forward': 'seek', 'volume_down': 'volume', 'volume_up': 'volume',
+        }.get(action, action)
+        current = await self.receiver_state(receiver_id, feature=FEATURES[feature_action])
+        if not identity.matches(current.registry_id, current.media_id, current.updated_at):
+            raise HAError('The TV is no longer confirmed to be playing this movie')
+        if observed_at is not None and (current.updated_at is None or current.updated_at < observed_at):
+            raise HAError('The TV sent an older playback update')
+        await self._confirm_registry(receiver_id, identity.registry_id)
+        value: float | bool | None = position
+        if action in ('skip_back', 'skip_forward'):
+            current_position = current.current_position(datetime.now(UTC))
+            if current_position is None or current.duration is None:
+                raise HAError('The TV has not reported a playback position')
+            offset = -10 if action == 'skip_back' else 30
+            value = min(current.duration, max(0, current_position + offset))
+        elif action in ('volume_down', 'volume_up'):
+            if current.volume is None:
+                raise HAError('The TV has not reported its volume')
+            step = -0.05 if action == 'volume_down' else 0.05
+            value = round(min(1, max(0, current.volume + step)), 2)
+        elif action == 'mute':
+            if current.muted is None:
+                raise HAError('The TV has not reported its mute state')
+            value = not current.muted
+        sent_at = datetime.now(UTC)
+        await self._send_control(current, feature_action, value)
+        return sent_at
+
+    async def _send_control(self, current: PlayerState, action: str, value: float | bool | None) -> None:
         if current.state not in ACTIVE_STATES or (action == 'pause' and current.state != 'playing') or (
                 action == 'play' and current.state != 'paused'):
             raise HAError('Playback control unavailable in current state')
-        payload = {'entity_id':receiver_id}
+        payload = {'entity_id':current.entity_id}
         if action == 'seek':
-            position = number(position)
+            position = number(value)
             if position is None or current.duration is None or current.duration <= 0 or position > current.duration:
                 raise HAError('Seek position outside known media duration')
             payload['seek_position'] = position
         elif action == 'volume':
-            level = number(position)
+            level = number(value)
             if level is None or level > 1:
                 raise HAError('Volume must be between 0 and 1')
             payload['volume_level'] = level
-        elif position is not None:
+        elif action == 'mute':
+            payload['is_volume_muted'] = value
+        elif value is not None:
             raise HAError('Position only supported for seek')
-        service = 'volume_set' if action == 'volume' else 'media_' + action
+        service = {'volume': 'volume_set', 'mute': 'volume_mute'}.get(action, 'media_' + action)
         await self._rest('POST', 'services/media_player/' + service, payload)
 
     async def events(self):

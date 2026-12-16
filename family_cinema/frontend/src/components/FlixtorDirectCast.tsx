@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { errorText } from "../api/client";
 import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
@@ -94,7 +95,10 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
           </div>
         </>
       )}
-      {requested && <p role="status">Cast requested. Check the TV for playback.</p>}
+      {requested && <>
+        <p role="status">Cast requested. Check the TV for playback.</p>
+        <Link to="/now-playing">Open Now Playing</Link>
+      </>}
       <Notice message={error} />
     </div>
   );

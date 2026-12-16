@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.32
+
+- Add a dedicated **Now Playing** screen for movies cast from Flixtor. Open it on any device signed in to the Home Assistant account that started the movie.
+- Show the movie, receiver, playback state, and position. Use large play, pause, stop, and skip buttons, a draggable progress bar, and volume and mute controls when the receiver supports them.
+- Subtitle and audio-track switching are pending. Playback controls were tested with a simulated Cast receiver and are ready for testing on physical hardware.
+
 ## 0.1.31
 
 - Give each Home Assistant account its own watchlist and viewing progress while keeping the library and TV controls shared.

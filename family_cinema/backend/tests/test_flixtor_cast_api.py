@@ -8,10 +8,13 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from family_cinema.api.connections import can_manage
+from family_cinema.flixtor_account import FlixtorUpdate, save_flixtor_settings
 from family_cinema.main import create_app
 from family_cinema.models import CastSessionRecord
+from ingress_identity import VIEWER_ID, identity_headers, ingress_client
 from test_flixtor_lookup import EMAIL, PASSWORD, tmdb_detail
 from test_flixtor_playback import MEDIA_URL, PlaybackFeed
+from test_ha import state
 from test_ha_remote_cast import ReplacingFixture
 
 BODY = {
@@ -36,6 +39,7 @@ class RemoteHA:
             await asyncio.to_thread(before_send)
         self.media = media
         self.sent = True
+        return datetime.now(UTC)
 
 
 def local_settings(settings):
@@ -68,6 +72,56 @@ def test_api_requests_server_resolved_media_without_exposing_signature(settings,
             assert session.query(CastSessionRecord).count() == 0
         assert "synthetic-secret" not in response.text and "synthetic-secret" not in caplog.text
         assert feed.manifest_calls == ["/hls/master", "/hls/720"]
+
+
+def test_now_playing_requires_a_fresh_exact_cast_and_the_same_ingress_account(settings, monkeypatch):
+    fixture = ReplacingFixture(status="idle")
+    app, _ = fixture_app(settings.model_copy(update={"ingress_only": True}), fixture.adapter())
+    with ingress_client(app) as client:
+        with app.state.session_factory.begin() as session:
+            save_flixtor_settings(session, app.state.settings.data_dir, FlixtorUpdate(
+                enabled=True, email=EMAIL, password=SecretStr(PASSWORD)), '"none"')
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        old = datetime.now(UTC) - timedelta(seconds=20)
+        assert client.post("/api/flixtor/cast", json=BODY, headers=HEADERS).is_success
+        receiver = state(status="playing", content=MEDIA_URL, media_position=25, media_duration=120,
+                         supported_features=512 | 1 | 2 | 4 | 8 | 4096, volume_level=0.4, is_volume_muted=False)
+        fixture.states[0] = {**receiver, "last_updated": old.isoformat()}
+        pending = client.get("/api/flixtor/now-playing").json()[0]
+        assert pending["status"] == "requested"
+        assert pending["controls"] == []
+        path = "/api/flixtor/now-playing/" + pending["id"] + "/control"
+        assert client.post(path, json={"action": "pause"}, headers=HEADERS).status_code == 409
+
+        monkeypatch.setattr("family_cinema.remote_cast.OBSERVATION_INTERVAL", 0)
+        fixture.states[0] = receiver
+        response = client.get("/api/flixtor/now-playing")
+        current = response.json()[0]
+        assert current["status"] == "playing"
+        assert current["ref"] == {"kind": "movie", "tmdb_id": 42}
+        assert {"pause", "stop", "seek", "mute"} <= set(current["controls"])
+        assert MEDIA_URL not in response.text and "synthetic-secret" not in response.text
+
+        other = {**HEADERS, **identity_headers(VIEWER_ID, admin=False)}
+        assert client.get("/api/flixtor/now-playing", headers=other).json() == []
+        assert client.post(path, json={"action": "stop"}, headers=other).status_code == 409
+        assert client.post(path, json={"action": "pause"}).status_code == 403
+        assert client.post(path, json={"action": "mute"}, headers=HEADERS).status_code == 204
+        assert fixture.posts()[-1] == ("POST", "/core/api/services/media_player/volume_mute", {
+            "entity_id": BODY["receiver_id"], "is_volume_muted": True,
+        })
+
+        fixture.states[0] = state(status="playing", content=MEDIA_URL, is_volume_muted=True)
+        assert client.get("/api/flixtor/now-playing").json()[0]["status"] == "playing"
+        monkeypatch.setattr("family_cinema.remote_cast.OBSERVATION_INTERVAL", 60)
+        fixture.states[0] = state(status="playing", content="another-movie")
+        before = fixture.posts()
+        assert client.post(path, json={"action": "stop"}, headers=HEADERS).status_code == 409
+        assert fixture.posts() == before
+        monkeypatch.setattr("family_cinema.remote_cast.OBSERVATION_INTERVAL", 0)
+        ended = client.get("/api/flixtor/now-playing").json()[0]
+        assert ended["status"] == "ended"
+        assert ended["controls"] == []
 
 
 @pytest.mark.parametrize("stop_clears_playback", [True, False])

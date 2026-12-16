@@ -37,6 +37,10 @@ If the receiver is already playing, paused, or buffering and supports Stop, choo
 
 Family Cinema resolves a short-lived Cast stream and sends it to Home Assistant and the receiver. The URL can appear in Home Assistant receiver state or logs. After **Cast requested**, check playback on the TV. The browser link remains available for movies and series. [Experimental Cast troubleshooting](../docs/flixtor-integration/08-direct-cast-prototype.md)
 
+Open **Now Playing** on any device signed into the Home Assistant account that started the movie. Once the receiver confirms playback, the remote shows the movie, TV, and current position. Receiver support determines whether play, pause, stop, seek, volume, and mute are available. The skip buttons jump back 10 seconds or forward 30 seconds. Leaving Now Playing keeps the movie running. Use **Stop** to end the cast.
+
+The Home Assistant Cast connection currently reports no subtitle or audio-track controls to Family Cinema. When the TV switches to another title or Family Cinema loses the session, the remote disables playback controls. Restarting Family Cinema clears its active Flixtor session records.
+
 ## Household streaming services
 
 Choose your household's services in **Settings**. These preferences help you choose between competing offers. Sign in and manage subscriptions, rentals and purchases in the provider's own app. New installations use Iceland (IS) for availability. Existing installations keep their saved region.

@@ -53,6 +53,55 @@ test("takes over when an external Cast app acknowledges Stop but stays paused", 
   await expect(external).toHaveURL(url);
   await external.close();
 
+  await panel.getByRole("link", { name: "Open Now Playing" }).click();
+  await expect(page.getByRole("heading", { name: "Now Playing" })).toBeVisible();
+  const phoneContext = await page.context().browser()!.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    await phoneContext.route(url => url.origin !== new URL(page.url()).origin, route => route.abort());
+    const phone = await phoneContext.newPage();
+    await phone.goto(base + "#/now-playing");
+    const remote = phone.getByRole("region", { name: "Now Playing" });
+    await expect(remote.getByRole("link", { name: /Shared Name/ })).toHaveAttribute("href", "#/title/movie/41");
+    await expect(remote.getByRole("button", { name: "Pause" })).toBeEnabled();
+    await expect(remote.getByRole("slider", { name: "Playback position" })).toBeEnabled();
+    expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    const pause = remote.getByRole("button", { name: "Pause" });
+    expect((await pause.boundingBox())?.height).toBeGreaterThanOrEqual(60);
+    await pause.click();
+    await expect(page.getByRole("button", { name: "Play" })).toBeEnabled();
+    await expect(remote.getByRole("button", { name: "Play" })).toBeEnabled();
+
+    const position = remote.getByRole("slider", { name: "Playback position" });
+    const paused = Number(await position.inputValue());
+    await remote.getByRole("button", { name: "Back 10s" }).click();
+    await expect.poll(async () => Number(await position.inputValue())).toBeCloseTo(paused - 10, 2);
+    await remote.getByRole("button", { name: "Forward 30s" }).click();
+    await expect.poll(async () => Number(await position.inputValue())).toBeCloseTo(paused + 20, 2);
+    await position.press("Home");
+    await expect(page.getByRole("slider", { name: "Playback position" })).toHaveValue("0");
+    const track = (await position.boundingBox())!;
+    await phone.mouse.move(track.x + 9, track.y + track.height / 2);
+    await phone.mouse.down();
+    await phone.mouse.move(track.x + track.width / 2, track.y + track.height / 2, { steps: 10 });
+    await phone.mouse.up();
+    await expect.poll(async () => Number(await page.getByRole("slider", { name: "Playback position" }).inputValue()))
+      .toBeGreaterThan(4000);
+
+    await remote.getByRole("button", { name: "Volume up" }).click();
+    await expect(remote.getByText("45%")).toBeVisible();
+    await remote.getByRole("button", { name: "Mute", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Unmute" })).toBeEnabled();
+    await remote.getByRole("button", { name: "Unmute" }).click();
+    await expect(remote.getByRole("button", { name: "Mute", exact: true })).toBeEnabled();
+    await remote.getByRole("button", { name: "Play" }).click();
+    await expect(remote.getByRole("button", { name: "Pause" })).toBeEnabled();
+    await remote.getByRole("button", { name: "Stop" }).click();
+    await expect(remote.getByText("The TV is no longer playing this cast.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Stop" })).toBeDisabled();
+  } finally {
+    await phoneContext.close();
+  }
+
   await page.getByRole("navigation").getByRole("link", {name: "Settings", exact: true}).click();
   await expect(page.getByRole("heading", {name: "Flixtor account"})).toBeVisible();
   await expect(page.getByRole("heading", {name: "Provider website", exact: true})).toHaveCount(0);

@@ -20,8 +20,9 @@ from .ha import (HAAdapter, HAError, HACommandUncertain, PlayerState, ACTIVE_STA
 from .library import REF
 from .media_reference import MediaBinding
 from .progress import HOUSEHOLD, ProgressService, position_stamp, valid_sample
-from .models import CastSession, CastSessionRecord, DownloadJobRecord, LibraryRecord
-from .remote_media import RemoteMedia
+from .models import CastSession, CastSessionRecord, DownloadJobRecord, LibraryRecord, TitleRef
+from .remote_cast import RemoteAction, RemoteCast, RemoteCastView
+from .remote_media import RemoteCastIdentity, RemoteMedia, media_digest
 from .settings import load_public_settings
 from .storage import STORAGE_LOCK, StorageError
 
@@ -46,6 +47,7 @@ class PlaybackService:
         # activation/command/observation sections, NOT long content proofs.
         self._commands = asyncio.Lock()
         self._starting_receivers: set[str] = set()
+        self._remote_casts: dict[str, RemoteCast] = {}
         self._resume = {}  # one-shot requests; never automatically replay across restart
         self._resume_confirmation = {}  # no optimistic checkpoint after seek acknowledgement
         self._sync_cursor = ""
@@ -319,9 +321,10 @@ class PlaybackService:
             session.commit()
 
     async def request_remote(self, receiver_id: str, registry_id: str, media: RemoteMedia, *,
+                             owner: str, ref: TitleRef,
                              replace_playback: bool = False,
                              before_send: Callable[[], None] | None = None) -> None:
-        """Serialize a remote request with managed starts, but persist no session."""
+        """Serialize a Flixtor start with managed starts and keep the claim in memory."""
         with self._reserve_start(receiver_id):
             async with self._commands:
                 allow_active = False
@@ -341,8 +344,42 @@ class PlaybackService:
                     if before_send is not None:
                         before_send()
 
-                await self.ha.play_remote_media(receiver_id, registry_id, media,
-                                                allow_active=allow_active, before_send=revalidate)
+                requested_at = await self.ha.play_remote_media(receiver_id, registry_id, media,
+                                                               allow_active=allow_active, before_send=revalidate)
+                identity = RemoteCastIdentity(registry_id, media_digest(media.url), requested_at)
+                self._remote_casts[receiver_id] = RemoteCast(owner, ref, receiver_id, identity)
+
+    async def remote_casts(self, owner: str) -> list[RemoteCastView]:
+        casts = []
+        for receiver, cast in list(self._remote_casts.items()):
+            if cast.expired():
+                del self._remote_casts[receiver]
+            elif cast.owner == owner:
+                casts.append(cast)
+        await asyncio.gather(*(cast.refresh(self.ha) for cast in casts))
+        return [cast.view for cast in casts if self._remote_casts.get(cast.receiver_id) is cast]
+
+    async def control_remote(self, owner: str, session_id: str, action: RemoteAction,
+                             position: float | None) -> None:
+        async with self._commands:
+            cast = next((cast for cast in self._remote_casts.values()
+                         if cast.owner == owner and cast.view.id == session_id and not cast.expired()), None)
+            if cast is None:
+                raise PlaybackError("Cast session not found")
+            view = await cast.refresh(self.ha)
+            if action not in view.controls:
+                raise PlaybackError("This control is unavailable for the current Cast session")
+            try:
+                sent_at = await self.ha.control_remote(cast.receiver_id, cast.identity, action, position,
+                                                       observed_at=cast.observed_at)
+            except HACommandUncertain:
+                message = "The TV did not confirm the command. Check playback before trying again."
+                await cast.command_result(message)
+                raise PlaybackError(message) from None
+            except HAError as error:
+                await cast.command_result(str(error))
+                raise PlaybackError(str(error)) from None
+            await cast.command_result("Waiting for the TV to report the updated state.", sent_at=sent_at)
 
     async def _start(self,item_id,receiver_id,registry_id,*,profile_id,job_id=None,job_ref=None,job_root=None,resume=False):
         # Check the local identity first, before any HA traffic, then prove Core

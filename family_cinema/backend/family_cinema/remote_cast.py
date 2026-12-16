@@ -1,0 +1,126 @@
+"""Receiver-confirmed snapshots for Flixtor casts started in Family Cinema."""
+import asyncio
+from datetime import UTC, datetime
+from time import monotonic
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel
+
+from .ha import ACTIVE_STATES, FEATURES, HAAdapter, HAError
+from .models import TitleRef
+from .remote_media import RemoteCastIdentity
+
+
+RemoteAction = Literal[
+    "play", "pause", "stop", "seek", "skip_back", "skip_forward", "volume_down", "volume_up", "mute",
+]
+RemoteStatus = Literal["requested", "playing", "paused", "buffering", "unavailable", "ended"]
+START_TIMEOUT = 45
+END_VISIBLE_SECONDS = 90
+OBSERVATION_INTERVAL = 1.5
+
+
+class RemoteCastView(BaseModel):
+    id: str
+    ref: TitleRef
+    receiver_name: str
+    status: RemoteStatus
+    position: float | None = None
+    duration: float | None = None
+    volume: float | None = None
+    muted: bool | None = None
+    controls: tuple[RemoteAction, ...] = ()
+    message: str | None = None
+
+
+class RemoteCast:
+    """An in-memory claim. Receiver state and controls carry no temporary media URL."""
+
+    def __init__(self, owner: str, ref: TitleRef, receiver_id: str, identity: RemoteCastIdentity):
+        self.owner = owner
+        self.receiver_id = receiver_id
+        self.identity = identity
+        self.view = RemoteCastView(id=uuid4().hex, ref=ref, receiver_name=receiver_id, status="requested",
+                                   message="Waiting for the TV to confirm playback.")
+        self._started = monotonic()
+        self._last_read = -OBSERVATION_INTERVAL
+        self.observed_at: datetime | None = None
+        self._command_at: datetime | None = None
+        self._ended: float | None = None
+        self._observation = asyncio.Lock()
+
+    def expired(self) -> bool:
+        return self._ended is not None and monotonic() - self._ended >= END_VISIBLE_SECONDS
+
+    def _status(self, status: RemoteStatus, message: str) -> None:
+        self.view = RemoteCastView(id=self.view.id, ref=self.view.ref, receiver_name=self.view.receiver_name,
+                                   status=status, message=message)
+        if status == "ended":
+            self._ended = monotonic()
+
+    async def refresh(self, ha: HAAdapter) -> RemoteCastView:
+        async with self._observation:
+            if self._ended is not None or monotonic() - self._last_read < OBSERVATION_INTERVAL:
+                return self.view
+            try:
+                state = await ha.receiver_state(self.receiver_id, feature=0)
+            except HAError:
+                if self.observed_at is not None:
+                    self._status("unavailable", "Connection to the TV is unavailable. Check the TV.")
+                elif monotonic() - self._started >= START_TIMEOUT:
+                    self._status("ended", "The TV did not confirm playback. Check the TV.")
+                return self.view
+            finally:
+                self._last_read = monotonic()
+
+            self.view.receiver_name = state.name or self.receiver_id
+            if state.registry_id != self.identity.registry_id:
+                self._status("ended", "The Cast receiver changed.")
+                return self.view
+            stamp = state.updated_at
+            if state.state in ACTIVE_STATES and self.identity.matches(state.registry_id, state.media_id, stamp):
+                if self.observed_at is not None and (stamp is None or stamp < self.observed_at):
+                    self._status("unavailable", "The TV sent an older playback update.")
+                    return self.view
+                now = datetime.now(UTC)
+                if (self._command_at is not None and (now - self._command_at).total_seconds() < 3 and
+                        (stamp is None or stamp <= self._command_at)):
+                    return self.view
+                self._command_at = None
+                self.observed_at = stamp
+                position = state.current_position(now)
+                duration = state.duration if state.duration and state.duration > 0 else None
+                controls: list[RemoteAction] = []
+                if state.state == "playing" and state.supported_features & FEATURES["pause"]:
+                    controls.append("pause")
+                if state.state == "paused" and state.supported_features & FEATURES["play"]:
+                    controls.append("play")
+                if state.supported_features & FEATURES["stop"]:
+                    controls.append("stop")
+                if duration is not None and state.supported_features & FEATURES["seek"]:
+                    controls.append("seek")
+                    if position is not None:
+                        controls.extend(("skip_back", "skip_forward"))
+                if state.volume is not None and state.supported_features & FEATURES["volume"]:
+                    controls.extend(("volume_down", "volume_up"))
+                if state.muted is not None and state.supported_features & FEATURES["mute"]:
+                    controls.append("mute")
+                self.view = RemoteCastView(id=self.view.id, ref=self.view.ref, receiver_name=self.view.receiver_name,
+                                           status=state.state, position=position, duration=duration,
+                                           volume=state.volume, muted=state.muted, controls=tuple(controls))
+            elif self.observed_at is not None:
+                if stamp is None or stamp < self.observed_at:
+                    self._status("unavailable", "Playback on the TV could not be verified.")
+                else:
+                    self._status("ended", "The TV is no longer playing this cast.")
+            elif monotonic() - self._started >= START_TIMEOUT:
+                self._status("ended", "The TV did not confirm this movie. Check the TV.")
+            return self.view
+
+    async def command_result(self, message: str, *, sent_at: datetime | None = None) -> None:
+        async with self._observation:
+            if self._ended is None:
+                self._status("unavailable", message)
+                self._command_at = sent_at
+                self._last_read = -OBSERVATION_INTERVAL

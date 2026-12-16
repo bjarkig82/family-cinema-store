@@ -1,5 +1,7 @@
-"""Backend-owned remote media approved for a one-shot Cast request."""
+"""Backend-owned remote media and exact Cast observation identity."""
 from dataclasses import dataclass, field
+from datetime import datetime
+from hashlib import sha256
 import re
 from typing import Literal
 from urllib.parse import urlsplit
@@ -60,3 +62,19 @@ class RemoteMedia:
         suffix = next((extension for extension in MIMES if parsed.path.lower().endswith(extension)), None)
         if suffix is None or self.media_type != MIMES[suffix]:
             raise invalid
+
+
+def media_digest(media_id: str) -> bytes:
+    return sha256(media_id.encode("utf-8", errors="surrogatepass")).digest()
+
+
+@dataclass(frozen=True)
+class RemoteCastIdentity:
+    registry_id: str
+    digest: bytes = field(repr=False)
+    requested_at: datetime
+
+    def matches(self, registry_id: str | None, media_id: str | None, updated_at: datetime | None) -> bool:
+        return (registry_id == self.registry_id and media_id is not None and
+                updated_at is not None and updated_at > self.requested_at and
+                media_digest(media_id) == self.digest)

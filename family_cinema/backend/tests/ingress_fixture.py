@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager
 import gzip
 from itertools import count
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -62,8 +63,32 @@ class FlixtorReceiver(EventReceiver):
 
     def http(self, request):
         response = super().http(request)
-        if request.url.path == "/core/api/services/media_player/play_media":
-            self.states[0] = state(status="playing", app_name="Default Media Receiver")
+        prefix = "/core/api/services/media_player/"
+        if request.method != "POST" or not request.url.path.startswith(prefix):
+            return response
+        command = request.url.path.removeprefix(prefix)
+        payload = json.loads(request.content)
+        old = self.states[0]
+        attrs = old["attributes"]
+        if command == "play_media":
+            self.states[0] = state(status="playing", content=payload["media_content_id"],
+                                   app_name="Default Media Receiver", media_position=2100, media_duration=9300,
+                                   volume_level=0.4, is_volume_muted=False,
+                                   supported_features=512 | 1 | 2 | 4 | 8 | 4096 | 16384)
+        elif command == "media_stop" and attrs["media_content_id"] != "previous-media":
+            self.states[0] = state()
+        elif command in ("media_pause", "media_play", "media_seek", "volume_set", "volume_mute"):
+            next_attrs = {**attrs}
+            content = next_attrs.pop("media_content_id")
+            next_attrs.pop("media_position_updated_at", None)
+            status = {"media_pause": "paused", "media_play": "playing"}.get(command, old["state"])
+            if command == "media_seek":
+                next_attrs["media_position"] = payload["seek_position"]
+            elif command == "volume_set":
+                next_attrs["volume_level"] = payload["volume_level"]
+            elif command == "volume_mute":
+                next_attrs["is_volume_muted"] = payload["is_volume_muted"]
+            self.states[0] = state(status=status, content=content, **next_attrs)
         return response
 
 

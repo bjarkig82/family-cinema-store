@@ -18,6 +18,7 @@ import TitleDetails from "./pages/TitleDetails";
 import Watchlist from "./pages/Watchlist";
 import Downloads from "./pages/Downloads";
 import Library from "./pages/Library";
+import NowPlaying from "./pages/NowPlaying";
 import Settings from "./pages/Settings";
 
 const nav: [string, string, IconName][] = [
@@ -25,6 +26,7 @@ const nav: [string, string, IconName][] = [
   ["/watchlist", "Watchlist", "watchlist"],
   ["/library", "Local library", "library"],
   ["/downloads", "Downloads", "downloads"],
+  ["/now-playing", "Now Playing", "cast"],
   ["/settings", "Settings", "settings"],
 ];
 function Shell({ isAdmin }: { isAdmin: boolean }) {
@@ -151,6 +153,7 @@ function Shell({ isAdmin }: { isAdmin: boolean }) {
             }
           />
           <Route path="/watchlist" element={<Watchlist />} />
+          <Route path="/now-playing" element={<NowPlaying />} />
           <Route
             path="/downloads"
             element={
