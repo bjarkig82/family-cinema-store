@@ -16,6 +16,7 @@ from hashlib import sha256
 import html
 from html.parser import HTMLParser
 import json
+import logging
 import re
 from threading import RLock
 from time import monotonic
@@ -30,6 +31,8 @@ from ..flixtor_account import FlixtorAccount, load_flixtor_credentials
 from ..models import TitleRef
 from ..remote_media import HLS, RemoteMedia
 from .private_http import private_http
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_URL = "https://flixtor.vip"
 IMDB_ID = re.compile(r"^tt[0-9]{7,}$")
@@ -80,7 +83,9 @@ def load_credentials(session: Session, settings) -> FlixtorCredentials | None:
 
 
 class _FlixtorFailure(Exception):
-    pass
+    def __init__(self, code: str = "unsupported"):
+        super().__init__()
+        self.code = code
 
 
 class _SessionExpired(_FlixtorFailure):
@@ -123,13 +128,14 @@ def _request_timeout(deadline: float | None) -> httpx.Timeout:
     return httpx.Timeout(remaining, connect=min(5, remaining))
 
 
-def _read_bounded(response: httpx.Response, limit: int, deadline: float | None) -> bytes:
+def _read_bounded(response: httpx.Response, limit: int, deadline: float | None, *,
+                  code: str = "player_response") -> bytes:
     body = bytearray()
     _check_deadline(deadline)
     for chunk in response.iter_bytes():
         _check_deadline(deadline)
         if len(body) + len(chunk) > limit:
-            raise _FlixtorFailure()
+            raise _FlixtorFailure(code)
         body.extend(chunk)
     _check_deadline(deadline)
     return bytes(body)
@@ -137,7 +143,7 @@ def _read_bounded(response: httpx.Response, limit: int, deadline: float | None) 
 
 def _attribute_list(line: str) -> dict[str, list[str]]:
     if ":" not in line:
-        raise _FlixtorFailure()
+        raise _FlixtorFailure("manifest_format")
     parts: list[str] = []
     current: list[str] = []
     quoted = False
@@ -150,7 +156,7 @@ def _attribute_list(line: str) -> dict[str, list[str]]:
         else:
             current.append(char)
     if quoted:
-        raise _FlixtorFailure()
+        raise _FlixtorFailure("manifest_format")
     parts.append("".join(current).strip())
     result: dict[str, list[str]] = {}
     for part in parts:
@@ -158,13 +164,13 @@ def _attribute_list(line: str) -> dict[str, list[str]]:
         name = name.strip().upper()
         value = value.strip()
         if not separator or re.fullmatch(r"[A-Z0-9-]+", name) is None:
-            raise _FlixtorFailure()
+            raise _FlixtorFailure("manifest_format")
         if value.startswith('"'):
             if len(value) < 2 or not value.endswith('"') or '"' in value[1:-1]:
-                raise _FlixtorFailure()
+                raise _FlixtorFailure("manifest_format")
             value = value[1:-1]
         elif '"' in value:
-            raise _FlixtorFailure()
+            raise _FlixtorFailure("manifest_format")
         result.setdefault(name, []).append(value)
     return result
 
@@ -213,15 +219,18 @@ def _player_json(raw: str):
 
 
 def _hls_url(raw: str, base: str | None = None, *, cast_enabled: bool = False) -> RemoteMedia:
-    media = RemoteMedia(urljoin(base, raw) if base else raw, HLS, MEDIA_HOSTS)
+    try:
+        media = RemoteMedia(urljoin(base, raw) if base else raw, HLS, MEDIA_HOSTS)
+    except ValueError:
+        raise _FlixtorFailure("manifest_resource_url" if base else "stream_url") from None
     if cast_enabled:
         try:
             params = parse_qsl(urlsplit(media.url).query, keep_blank_values=True,
                                strict_parsing=True, max_num_fields=32)
         except ValueError:
-            raise _FlixtorFailure() from None
+            raise _FlixtorFailure("stream_url") from None
         if [value for key, value in params if key == "vp"] != ["1"]:
-            raise _FlixtorFailure()
+            raise _FlixtorFailure("cast_flag")
     return media
 
 
@@ -233,16 +242,17 @@ def _read_manifest(client: httpx.Client, url: str, deadline: float | None) -> st
             if response.status_code != 200:
                 raise _FlixtorUnavailable()
             mime = response.headers.get("content-type", "").partition(";")[0].strip().lower()
-            if (mime not in MANIFEST_MIMES
-                    or response.headers.get("access-control-allow-origin", "").strip() != "*"):
-                raise _FlixtorFailure()
-            body = _read_bounded(response, MAX_MANIFEST_BYTES, deadline)
+            if mime not in MANIFEST_MIMES:
+                raise _FlixtorFailure("manifest_content_type")
+            if response.headers.get("access-control-allow-origin", "").strip() != "*":
+                raise _FlixtorFailure("manifest_cors")
+            body = _read_bounded(response, MAX_MANIFEST_BYTES, deadline, code="manifest_limit")
     try:
         text = body.decode("utf-8-sig")
     except UnicodeError:
-        raise _FlixtorFailure() from None
+        raise _FlixtorFailure("manifest_format") from None
     if not text.startswith("#EXTM3U"):
-        raise _FlixtorFailure()
+        raise _FlixtorFailure("manifest_format")
     return text
 
 
@@ -261,7 +271,7 @@ def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | No
         if url in seen:
             continue
         if len(seen) >= MAX_MANIFESTS:
-            raise _FlixtorFailure()
+            raise _FlixtorFailure("manifest_limit")
         seen.add(url)
         text = _read_manifest(client, url, deadline)
         variants: list[str] = []
@@ -279,32 +289,33 @@ def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | No
             if line.startswith("#"):
                 if upper.startswith("#EXT-X-ENDLIST"):
                     ended = True
-                if upper.startswith(("#EXT-X-SESSION-KEY:", "#EXT-X-CONTENT-STEERING:",
-                                     "#EXT-X-RENDITION-REPORT:")):
-                    raise _FlixtorFailure()
+                if upper.startswith("#EXT-X-SESSION-KEY:"):
+                    raise _FlixtorFailure("manifest_encryption")
+                if upper.startswith(("#EXT-X-CONTENT-STEERING:", "#EXT-X-RENDITION-REPORT:")):
+                    raise _FlixtorFailure("manifest_format")
                 if upper.startswith(resource_tags):
                     attributes = _attribute_list(line)
                     if upper.startswith("#EXT-X-KEY:") and attributes.get("METHOD") != ["NONE"]:
-                        raise _FlixtorFailure()
+                        raise _FlixtorFailure("manifest_encryption")
                     resources = attributes.get("URI", [])
                     if len(resources) > 1 or (not resources and upper.startswith(
                             ("#EXT-X-MAP:", "#EXT-X-I-FRAME-STREAM-INF:"))):
-                        raise _FlixtorFailure()
+                        raise _FlixtorFailure("manifest_format")
                     if resources:
                         resource = _hls_url(html.unescape(resources[0]), url).url
                         if upper.startswith(playlist_tags):
                             variants.append(resource)
                 elif "URI=" in upper or "SERVER-URI=" in upper:
-                    raise _FlixtorFailure()
+                    raise _FlixtorFailure("manifest_format")
                 continue
             resource = _hls_url(html.unescape(line), url).url
             if expect_variant:
                 variants.append(resource)
                 expect_variant = False
         if expect_variant or (not variants and not ended):
-            raise _FlixtorFailure()
+            raise _FlixtorFailure("manifest_format")
         if variants and depth >= 2:
-            raise _FlixtorFailure()
+            raise _FlixtorFailure("manifest_limit")
         pending.extend((variant, depth + 1) for variant in variants)
 
 
@@ -363,6 +374,7 @@ class FlixtorService:
             if found.status == "unavailable":
                 raise FlixtorUnavailable()
             if found.status != "found" or not found.url:
+                logger.warning("Flixtor Cast rejected tmdb_id=%d reason=title_lookup", ref.tmdb_id)
                 return None
             try:
                 client = self._client_for(credentials)
@@ -371,15 +383,22 @@ class FlixtorService:
                 except _SessionExpired:
                     client = self._client_for(credentials, relogin=True)
                     raw = self._playback_resources(client, found.url, credentials, on_signed_in, deadline)
-                payload = _player_json(raw)
+                try:
+                    payload = _player_json(raw)
+                except (ValueError, RecursionError):
+                    raise _FlixtorFailure("player_response") from None
                 if not isinstance(payload, dict) or not isinstance(payload.get("file"), str):
-                    raise _FlixtorFailure()
+                    raise _FlixtorFailure("player_response")
                 media = _hls_url(payload["file"], cast_enabled=True)
                 _validate_hls(client, media, deadline)
                 return media
             except (_FlixtorUnavailable, _SessionExpired, httpx.HTTPError, TimeoutError, OSError):
                 raise FlixtorUnavailable() from None
-            except (_FlixtorFailure, ValueError, RecursionError):
+            except _FlixtorFailure as error:
+                logger.warning("Flixtor Cast rejected tmdb_id=%d reason=%s", ref.tmdb_id, error.code)
+                return None
+            except (ValueError, RecursionError):
+                logger.warning("Flixtor Cast rejected tmdb_id=%d reason=unsupported", ref.tmdb_id)
                 return None
 
     def close(self) -> None:
@@ -433,7 +452,7 @@ class FlixtorService:
                                     "text/html,application/xhtml+xml", deadline=deadline)
         pid = _movie_pid(page)
         if pid is None:
-            raise _FlixtorFailure()
+            raise _FlixtorFailure("movie_player")
         return self._authorized_get(client, credentials, on_signed_in, f"/ajax/v4/m/{pid}",
                                     "text/plain,application/json", deadline=deadline)
 

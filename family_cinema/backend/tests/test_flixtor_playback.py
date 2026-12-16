@@ -108,12 +108,17 @@ def test_renews_an_expired_session_during_playback_resolution():
     assert feed.logins == 2
 
 
-@pytest.mark.parametrize("change", [
-    "no_vp", "wrong_host", "http", "encrypted", "encrypted_uri_method", "duplicate_method",
-    "missing_method", "session_key", "no_cors", "external_segment", "live", "not_playlist",
-    "invalid_json", "multiple_pid", "missing_pid", "bad_manifest_mime",
+@pytest.mark.parametrize(("change", "reason"), [
+    ("no_vp", "cast_flag"), ("wrong_host", "stream_url"), ("http", "stream_url"),
+    ("encrypted", "manifest_encryption"), ("encrypted_uri_method", "manifest_encryption"),
+    ("duplicate_method", "manifest_encryption"), ("missing_method", "manifest_encryption"),
+    ("session_key", "manifest_encryption"), ("no_cors", "manifest_cors"),
+    ("external_segment", "manifest_resource_url"), ("live", "manifest_format"),
+    ("not_playlist", "manifest_format"), ("invalid_json", "player_response"),
+    ("multiple_pid", "movie_player"), ("missing_pid", "movie_player"),
+    ("bad_manifest_mime", "manifest_content_type"),
 ])
-def test_refuses_unsupported_or_unsafe_playback(change):
+def test_refuses_unsupported_or_unsafe_playback(change, reason, caplog):
     feed = PlaybackFeed()
     if change == "no_vp":
         feed.player_text = json.dumps({"file": MEDIA_URL.replace("vp=1", "vp=0")})
@@ -150,6 +155,8 @@ def test_refuses_unsupported_or_unsafe_playback(change):
     elif change == "bad_manifest_mime":
         feed.manifest_mime = "video/mp4"
     assert playback(feed) is None
+    assert f"Flixtor Cast rejected tmdb_id=42 reason={reason}" in caplog.messages
+    assert "synthetic-secret" not in caplog.text
 
 
 def test_movie_only_and_sensitive_url_is_not_logged(caplog):

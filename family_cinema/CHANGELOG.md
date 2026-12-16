@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.23
+
+- Record the failed check in the app log when experimental Flixtor Cast rejects a movie. The entry contains the TMDB identifier and a fixed reason code.
+- Preserve title detail links and let users share them.
+
 ## 0.1.22
 
 - Fix experimental Flixtor casting on watch pages that auto-start an inline `playVid('m', …)` player instead of exposing one clickable movie row. The provider's unambiguous inline choice takes precedence over alternate source rows; conflicting players still fall back to Flixtor's own player.
