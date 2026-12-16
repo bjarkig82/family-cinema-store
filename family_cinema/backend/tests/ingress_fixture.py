@@ -23,7 +23,8 @@ from family_cinema.main import create_app
 from family_cinema.settings import Settings
 from test_catalogue import fixture
 from test_ha import state
-from test_flixtor_lookup import EMAIL, PASSWORD, Feed
+from test_flixtor_lookup import EMAIL, PASSWORD
+from test_flixtor_playback import MEDIA_URL, PlaybackFeed
 from test_ratings import omdb_fixture
 
 def no_screenwise():
@@ -164,11 +165,14 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
        screenwise_transport=no_screenwise())
     streaming.dependency_overrides[can_manage] = lambda: True
 
+    flixtor_receiver = EventReceiver()
+    flixtor_feed = PlaybackFeed()
+    flixtor_feed.cors = None
     flixtor = create_app(Settings(
         data_dir=root / "flixtor-data", media_root=root / "flixtor-media",
         ingress_only=False, static_dir=embedded.state.settings.static_dir,
-    ), tmdb_transport=StreamingCatalogue().transport(), ha_adapter=EventReceiver().adapter(),
-       flixtor_transport=httpx.MockTransport(Feed()), screenwise_transport=no_screenwise())
+    ), tmdb_transport=StreamingCatalogue().transport(), ha_adapter=flixtor_receiver.adapter(),
+       flixtor_transport=httpx.MockTransport(flixtor_feed), screenwise_transport=no_screenwise())
     flixtor.dependency_overrides[can_manage] = lambda: True
     flixtor.dependency_overrides[can_manage_flixtor] = lambda: True
 
@@ -217,6 +221,14 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
             "registry_reads": sum(command["type"] == "config/entity_registry/list" for command in receivers.commands),
             "service_calls": [{"path": path, "body": body} for method, path, body in receivers.calls
                               if method == "POST" and path.startswith("/core/api/services/")],
+        }
+
+    @app.get("/test/flixtor/receiver-calls")
+    def flixtor_receiver_calls():
+        return {
+            "service_calls": [{"path": path, "body": body} for method, path, body in flixtor_receiver.calls
+                              if method == "POST" and path.startswith("/core/api/services/")],
+            "expected_media_url": MEDIA_URL,
         }
 
     app.mount("/api/hassio_ingress/fake-session", embedded)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.28
+
+- Restore the **Playback target** selector and **Cast movie (experimental)** button under **Watch on TV → Flixtor** for matched movies, including the mpv or VLC native-player option.
+- Keep the Flixtor browser links for movies and series. When an episode is selected, the link opens the series page.
+
 ## 0.1.27
 
 - Show Flixtor in **Watch on TV** when an enabled account finds a matching movie or series, even when no regional streaming services are listed.

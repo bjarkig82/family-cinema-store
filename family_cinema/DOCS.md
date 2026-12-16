@@ -29,6 +29,12 @@ Family Cinema verifies the installed Supervisor version through its internal API
 
 Flixtor passwords are write-only and encrypted in the app database with AES-256-GCM. The installation generates a separate private key in its app data directory. The OAuth/API keys for other supported providers follow their own storage path in the private SQLite database and are not covered by Flixtor password encryption. Keep app data and cold backups private and encrypted, and restore the Flixtor database and key together. App state exports exclude these credentials. Never copy database files, key files or unredacted logs into reports or repository files. If a Flixtor credential error persists after a restore, verify that the database and key came from the same backup. If recovery isn't needed, remove the saved record and configure it again. There is no exposed automatic key-rotation workflow.
 
+### Experimental Flixtor movie Cast
+
+On a matched movie, an administrator can choose **Watch on TV → Flixtor**, select a Cast device under **Playback target**, and choose **Cast movie (experimental)**. For an OpenChromecast receiver using mpv or VLC, select **Receiver uses a native player (mpv or VLC)** before casting.
+
+Family Cinema resolves a short-lived Cast stream and sends it to Home Assistant and the receiver. The URL can appear in Home Assistant receiver state or logs. After **Cast requested**, check playback on the TV. The browser link remains available for movies and series. [Experimental Cast troubleshooting](../docs/flixtor-integration/08-direct-cast-prototype.md)
+
 ## Household streaming services
 
 Choose your household's services in **Settings**. These preferences help you choose between competing offers. Sign in and manage subscriptions, rentals and purchases in the provider's own app. New installations use Iceland (IS) for availability. Existing installations keep their saved region.

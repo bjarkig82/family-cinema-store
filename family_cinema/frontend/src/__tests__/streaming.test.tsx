@@ -36,8 +36,11 @@ const choose = (element: HTMLElement, value: string) => fireEvent.change(element
 it("adds a matched Flixtor movie alongside regional services without delaying their use", async () => {
   let finishLookup!: (value: unknown) => void;
   const lookup = new Promise(resolve => { finishLookup = resolve; });
-  const {calls, select, panel} = await openStreaming(true, path =>
-    path === "flixtor/title/movie/42" ? lookup : undefined);
+  const {calls, select, panel} = await openStreaming(true, path => {
+    if (path === "flixtor/title/movie/42") return lookup;
+    if (path === "settings/flixtor") return {enabled: true, can_manage: true};
+    if (path === "receivers") return [cast];
+  });
 
   choose(select, "337");
   choose(await panel.findByLabelText("Playback target"), "tv");
@@ -50,8 +53,15 @@ it("adds a matched Flixtor movie alongside regional services without delaying th
   const link = panel.getByRole("link", {name: "Open on Flixtor"});
   expect(link.getAttribute("href")).toBe(flixtorMovie);
   expect(link.getAttribute("target")).toBe("_blank");
-  expect(panel.queryByLabelText("Playback target")).toBeNull();
+  const directTarget = await panel.findByLabelText("Playback target");
+  expect(within(directTarget).queryByRole("option", {name: /^TV/})).toBeNull();
+  choose(directTarget, "cast");
+  expect((panel.getByRole("button", {name: "Cast movie (experimental)"}) as HTMLButtonElement).disabled).toBe(false);
   expect(calls.some(c => c.path === "streaming/launch" || c.path === "flixtor/cast")).toBe(false);
+  choose(select, "337");
+  const regionalTarget = await panel.findByLabelText("Playback target");
+  await waitFor(() => expect((regionalTarget as HTMLSelectElement).value).toBe("tv"));
+  expect(panel.getByRole("button", {name: "Open app on TV"})).toBeTruthy();
 });
 
 it("uses the series link on the overview and on a selected episode even without regional offers", async () => {
@@ -73,6 +83,7 @@ it("uses the series link on the overview and on a selected episode even without 
     expect(within(select).getAllByRole("option").map(o => o.textContent)).toEqual(["Choose a service", "Flixtor"]);
     choose(select, "flixtor");
     expect(panel.getByRole("link", {name: "Open series on Flixtor"}).getAttribute("href")).toBe(url);
+    expect(panel.getByText("Experimental Cast is available for movies.")).toBeTruthy();
     expect(panel.queryByLabelText("Playback target")).toBeNull();
   }
 

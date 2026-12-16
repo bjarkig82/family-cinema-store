@@ -1,0 +1,156 @@
+import asyncio
+import logging
+
+import httpx
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from family_cinema.api.connections import can_manage
+from family_cinema.main import create_app
+from family_cinema.models import CastSessionRecord
+from test_flixtor_lookup import EMAIL, PASSWORD, tmdb_detail
+from test_flixtor_playback import MEDIA_URL, PlaybackFeed
+
+BODY = {
+    "kind": "movie", "id": 42,
+    "receiver_id": "media_player.screen", "registry_id": "cast-registry",
+}
+HEADERS = {"X-Family-Cinema-Streaming": "1"}
+
+
+class RemoteHA:
+    def __init__(self):
+        self.media = None
+        self.receiver = None
+        self.before = None
+        self.sent = False
+
+    async def play_remote_media(self, receiver_id, registry_id, media, *, before_send=None):
+        self.receiver = (receiver_id, registry_id)
+        if self.before is not None:
+            self.before()
+        if before_send is not None:
+            await asyncio.to_thread(before_send)
+        self.media = media
+        self.sent = True
+
+
+def local_settings(settings):
+    return settings.model_copy(update={
+        "flixtor_email": SecretStr(EMAIL),
+        "flixtor_password": SecretStr(PASSWORD),
+    })
+
+
+def fixture_app(settings, ha=None, *, configured=True):
+    feed = PlaybackFeed()
+    current = local_settings(settings) if configured else settings
+    app = create_app(current, tmdb_transport=httpx.MockTransport(tmdb_detail),
+                     flixtor_transport=httpx.MockTransport(feed), ha_adapter=ha or RemoteHA())
+    app.dependency_overrides[can_manage] = lambda: True
+    return app, feed
+
+
+def test_api_requests_server_resolved_media_without_exposing_signature(settings, caplog):
+    ha = RemoteHA()
+    app, feed = fixture_app(settings, ha)
+    with caplog.at_level(logging.DEBUG), TestClient(app) as client:
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        response = client.post("/api/flixtor/cast", json=BODY, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"status": "requested"}
+        assert ha.media.url == MEDIA_URL and ha.receiver == (BODY["receiver_id"], BODY["registry_id"])
+        assert client.get("/api/playback").json() == []
+        with app.state.session_factory() as session:
+            assert session.query(CastSessionRecord).count() == 0
+        assert "synthetic-secret" not in response.text and "synthetic-secret" not in caplog.text
+        assert feed.manifest_calls == ["/hls/master", "/hls/720"]
+
+
+def test_api_rejects_client_supplied_url_and_unsupported_episode(settings):
+    ha = RemoteHA()
+    app, feed = fixture_app(settings, ha)
+    with TestClient(app) as client:
+        for body in ({**BODY, "url": "http://192.168.1.1/admin"},
+                     {**BODY, "headers": {"Authorization": "secret"}},
+                     {**BODY, "kind": "tv", "season": 1, "episode": 1}):
+            response = client.post("/api/flixtor/cast", json=body, headers=HEADERS)
+            assert response.status_code == 422
+        assert not ha.sent and feed.calls == []
+
+
+def test_native_player_skips_only_playlist_cors(settings):
+    ha = RemoteHA()
+    app, feed = fixture_app(settings, ha)
+    feed.cors = None
+    with TestClient(app) as client:
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        assert client.post("/api/flixtor/cast", json=BODY, headers=HEADERS).status_code == 409
+        assert not ha.sent
+
+        native_request = {**BODY, "native_player": True}
+        approved_media = feed.media
+        feed.media = approved_media.replace("segment-0.ts", "https://example.com/segment.ts")
+        assert client.post("/api/flixtor/cast", json=native_request, headers=HEADERS).status_code == 409
+        assert not ha.sent
+
+        feed.media = approved_media
+        response = client.post("/api/flixtor/cast", json=native_request, headers=HEADERS)
+        assert response.json() == {"status": "requested"}
+        assert ha.sent and ha.media.url == MEDIA_URL
+        assert ha.media.cast_content_type == "video"
+
+
+def test_api_requires_admin_and_enabled_account(settings):
+    ha = RemoteHA()
+    app, feed = fixture_app(settings, ha)
+    app.dependency_overrides = {}
+    with TestClient(app) as client:
+        assert client.post("/api/flixtor/cast", json=BODY, headers=HEADERS).status_code == 403
+        assert not ha.sent and feed.calls == []
+
+    app, feed = fixture_app(settings, ha, configured=False)
+    with TestClient(app) as client:
+        assert client.post("/api/flixtor/cast", json=BODY, headers=HEADERS).status_code == 409
+        assert not ha.sent and feed.calls == []
+
+
+def test_api_revalidates_account_before_dispatch(settings):
+    ha = RemoteHA()
+    app, feed = fixture_app(settings, ha)
+
+    def remove_account():
+        app.state.settings = app.state.settings.model_copy(update={
+            "flixtor_email": None, "flixtor_password": None,
+        })
+
+    ha.before = remove_account
+    with TestClient(app) as client:
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        response = client.post("/api/flixtor/cast", json=BODY, headers=HEADERS)
+        assert response.status_code == 409
+        assert "account changed" in response.json()["detail"]
+        assert not ha.sent and ha.media is None
+
+
+def test_api_distinguishes_temporary_provider_failure_from_unsupported_media(settings):
+    ha = RemoteHA()
+    app, feed = fixture_app(settings, ha)
+    feed.manifest_status = 503
+    with TestClient(app) as client:
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        response = client.post("/api/flixtor/cast", json=BODY, headers=HEADERS)
+        assert response.status_code == 503
+        assert "temporarily unavailable" in response.json()["detail"]
+        assert not ha.sent
+
+
+def test_api_distinguishes_temporary_tmdb_failure(settings):
+    ha = RemoteHA()
+    app, feed = fixture_app(settings, ha)
+    app.state.tmdb_transport = httpx.MockTransport(lambda _: httpx.Response(503))
+    with TestClient(app) as client:
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        response = client.post("/api/flixtor/cast", json=BODY, headers=HEADERS)
+        assert response.status_code == 503
+        assert not ha.sent and feed.calls == []

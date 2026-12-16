@@ -4,6 +4,7 @@ import { streamingAction, type StreamingChoice, type StreamingOptions, type Stre
 import { useResource } from "../api/useResource";
 import { External, Loading, Notice, safeLink } from "./ui";
 import { CastSelector } from "./CastSelector";
+import FlixtorDirectCast from "./FlixtorDirectCast";
 import { titlePath, type FlixtorLookup, type ReceiverSelection, type TitleRef } from "../types";
 
 type Lookup = { kind: "movie" | "tv"; id: number; season?: number; episode?: number; region: string };
@@ -138,8 +139,8 @@ function OfferDetails({ choice, lookup, admin, receiver, reload }: {
   );
 }
 
-function Listings({ lookup, fallback, flixtor, series, selected, select, target, selectTarget, reload, preferred }: {
-  lookup: Lookup | null; fallback: ReactNode; flixtor?: string; series: boolean;
+function Listings({ lookup, fallback, flixtor, title, selected, select, target, selectTarget, reload, preferred }: {
+  lookup: Lookup | null; fallback: ReactNode; flixtor?: string; title: TitleRef;
   selected: string; select: (value: string) => void; target: string; selectTarget: (id: string) => void; reload: () => void;
   preferred?: ReceiverSelection | null;
 }) {
@@ -171,10 +172,14 @@ function Listings({ lookup, fallback, flixtor, series, selected, select, target,
         </select>
       </label>
       {eligible && <PlaybackTargets receivers={receivers} value={receiver?.registry_id ?? ""} onChange={selectTarget} preferred={preferred} />}
+      {flixtor && title.kind === "movie" && (
+        <FlixtorDirectCast active={flixtorSelected} movieId={title.tmdb_id} preferred={preferred} />
+      )}
       </div>
       {flixtorSelected && <p><a href={flixtor} target="_blank" rel="noopener noreferrer">
-        {series ? "Open series on Flixtor" : "Open on Flixtor"}
+        {title.kind === "tv" ? "Open series on Flixtor" : "Open on Flixtor"}
       </a></p>}
+      {flixtorSelected && title.kind === "tv" && <p className="hint">Experimental Cast is available for movies.</p>}
       {choice && lookup && regional && <OfferDetails key={lookup.region + ":" + choice.provider_id} choice={choice} lookup={lookup} admin={regional.can_manage} receiver={receiver} reload={reload} />}
       {options.error && <Notice message={options.error} retry={options.reload} />}
     </>
@@ -192,7 +197,7 @@ export default function StreamingChoices({ title, lookup, fallback, preferred }:
   const [revision, setRevision] = useState(0);
   return (
     <div className="streaming-choices">
-      <Listings key={revision} lookup={lookup} fallback={fallback} flixtor={flixtor} series={title.kind === "tv"}
+      <Listings key={revision} lookup={lookup} fallback={fallback} flixtor={flixtor} title={title}
         preferred={preferred} selected={selected} select={select} target={target} selectTarget={selectTarget}
         reload={() => setRevision(n => n + 1)} />
     </div>

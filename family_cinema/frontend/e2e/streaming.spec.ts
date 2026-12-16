@@ -1,9 +1,14 @@
 import { expect, test } from "./fixture";
 
-test("opens the matched Flixtor title from the streaming service picker through Ingress", async ({page, context, request}) => {
+test("casts a matched Flixtor movie and keeps its browser link in the streaming service picker", async ({page, context, request}) => {
   const base = "/api/hassio_ingress/flixtor-fixture/";
   const url = "https://flixtor.vip/watch/movie/123/test-movie";
   await context.route(url, route => route.fulfill({body: "Flixtor movie fixture"}));
+  async function receiverHistory() {
+    const response = await request.get("/test/flixtor/receiver-calls");
+    expect(response.ok()).toBe(true);
+    return response.json();
+  }
   expect((await request.put(base + "api/settings/provider-keys/tmdb", {
     data: {key: "fixture-token"},
   })).ok()).toBe(true);
@@ -20,8 +25,25 @@ test("opens the matched Flixtor title from the streaming service picker through 
   const services = panel.getByRole("combobox", {name: "Streaming service"});
   await expect(services.getByRole("option", {name: /^Netflix/})).toBeAttached();
   await services.selectOption({label: "Flixtor"});
-  await expect(panel.getByLabel("Playback target")).toHaveCount(0);
-  await expect(page.getByText("Experimental direct Cast", {exact: true})).toHaveCount(0);
+  const target = panel.getByRole("combobox", {name: "Playback target"});
+  const cast = panel.getByRole("button", {name: "Cast movie (experimental)"});
+  await expect(cast).toBeDisabled();
+  await target.selectOption("cast-registry");
+  await panel.getByRole("checkbox", {name: /uses a native player/}).check();
+  await expect(cast).toBeEnabled();
+  expect((await receiverHistory()).service_calls).toEqual([]);
+
+  const castResponse = page.waitForResponse(response => response.url().endsWith(base + "api/flixtor/cast"));
+  await cast.click();
+  expect(await (await castResponse).json()).toEqual({status: "requested"});
+  await expect(panel.getByText("Cast requested. Check the TV for playback.")).toBeVisible();
+  await expect(cast).toBeDisabled();
+  const history = await receiverHistory();
+  expect(history.service_calls).toEqual([{
+    path: "/core/api/services/media_player/play_media",
+    body: {entity_id: "media_player.screen", media_content_type: "video", media_content_id: history.expected_media_url},
+  }]);
+  await expect(page).toHaveURL(/#\/title\/movie\/41$/);
 
   const popup = page.waitForEvent("popup");
   await panel.getByRole("link", {name: "Open on Flixtor"}).click();

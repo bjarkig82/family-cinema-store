@@ -1,26 +1,49 @@
-"""Resolve Flixtor watch pages."""
+"""Resolve Flixtor watch pages and request experimental direct movie casting."""
+import asyncio
 from datetime import UTC, datetime
-from typing import Annotated
+from time import monotonic
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Path, Request
+from fastapi import APIRouter, HTTPException, Path, Request
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..catalogue import CatalogueService, ProviderError
 from ..flixtor_account import FlixtorAccount, FlixtorCredentialError
+from ..ha import HACommandUncertain, HAError
 from ..models import TitleKind, TitleRef
+from ..playback import PlaybackError
 from ..providers.budget import ProviderBudget
-from ..providers.flixtor import FlixtorLookup, load_credentials
+from ..providers.flixtor import FlixtorLookup, FlixtorUnavailable, RESOLUTION_SECONDS, load_credentials
 from ..providers.tmdb import TMDBProvider
 from ..settings import get_provider_key
+from .playback import ReceiverId
+from .streaming import Body, _parse
 
 router = APIRouter(prefix="/api/flixtor")
 TMDBID = Annotated[int, Path(gt=0, le=2**31 - 1)]
 
 
-def _imdb_id(request: Request, session, ref: TitleRef) -> str | None:
+class FlixtorCast(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    kind: Literal["movie"]
+    id: int = Field(gt=0, le=2**31 - 1)
+    receiver_id: ReceiverId
+    registry_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
+    native_player: bool = False
+
+    def ref(self) -> TitleRef:
+        return TitleRef(kind=self.kind, tmdb_id=self.id)
+
+
+def _imdb_id(request: Request, session, ref: TitleRef, *, deadline: float | None = None,
+             required: bool = False) -> str | None:
     token = get_provider_key(session, "tmdb")
+    budget = ProviderBudget()
+    if deadline is not None:
+        budget.deadline = deadline
     provider = (TMDBProvider(token, transport=request.app.state.tmdb_transport,
-                             budget=ProviderBudget()) if token else None)
+                             budget=budget) if token else None)
     service = CatalogueService(session, provider)
     cached = service.get_cached_detail(ref)
     if cached is not None and cached.external_ids.imdb_id:
@@ -30,6 +53,8 @@ def _imdb_id(request: Request, session, ref: TitleRef) -> str | None:
     try:
         return service.detail(ref).external_ids.imdb_id
     except ProviderError:
+        if required:
+            raise FlixtorUnavailable() from None
         return None
 
 
@@ -57,4 +82,53 @@ def title_link(kind: TitleKind, tmdb_id: TMDBID, request: Request):
             return request.app.state.flixtor.lookup(ref, _imdb_id(request, session, ref), credentials,
                                                     _sign_in_recorder(session))
     except (FlixtorCredentialError, SQLAlchemyError):
+        # This optional shortcut must never prevent the manual browser handoff.
         return FlixtorLookup(status="unavailable")
+
+
+@router.post("/cast")
+async def cast(request: Request, body: Body):
+    query = _parse(FlixtorCast, body)
+    ref = query.ref()
+
+    def resolve():
+        deadline = monotonic() + RESOLUTION_SECONDS
+        with request.app.state.session_factory() as session:
+            credentials = load_credentials(session, request.app.state.settings)
+            if credentials is None:
+                raise HTTPException(409, "Save and enable a Flixtor account before casting")
+            media = request.app.state.flixtor.playback(
+                ref, _imdb_id(request, session, ref, deadline=deadline, required=True), credentials,
+                _sign_in_recorder(session), deadline=deadline, native_player=query.native_player)
+            if media is None:
+                raise HTTPException(
+                    409, "Flixtor did not provide a compatible Cast-enabled stream. Use its own player.")
+            return credentials.revision, media
+
+    try:
+        revision, media = await asyncio.to_thread(resolve)
+    except FlixtorUnavailable:
+        raise HTTPException(
+            503, "Flixtor or its media host is temporarily unavailable. Try again later or use its own player.") from None
+    except (FlixtorCredentialError, SQLAlchemyError):
+        raise HTTPException(503, "Flixtor account storage is unavailable") from None
+
+    def revalidate_account():
+        with request.app.state.session_factory() as session:
+            current = load_credentials(session, request.app.state.settings)
+            if current is None or current.revision != revision:
+                raise HTTPException(409, "The Flixtor account changed. Choose the receiver again.")
+
+    try:
+        await request.app.state.playback_service.request_remote(
+            query.receiver_id, query.registry_id, media, before_send=revalidate_account)
+    except HACommandUncertain:
+        raise HTTPException(
+            502, "Home Assistant could not confirm the request. Check the TV before retrying.") from None
+    except HAError:
+        raise HTTPException(409, "This receiver is unavailable or cannot accept this stream") from None
+    except PlaybackError as error:
+        raise HTTPException(409, str(error)) from None
+    except (FlixtorCredentialError, SQLAlchemyError):
+        raise HTTPException(503, "Flixtor account storage is unavailable") from None
+    return {"status": "requested"}

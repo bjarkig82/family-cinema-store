@@ -65,7 +65,7 @@ function AccountForm({ initial }: { initial: Account }) {
           ? <time dateTime={lastSuccess}>{new Date(lastSuccess).toLocaleString()}</time> : "Never"}
       </p>
       <p className="hint">
-        Family Cinema uses this account to find movies and series under Watch on TV.
+        Family Cinema uses this account to find titles and request experimental movie Cast under Watch on TV.
         Browser playback uses a separate Flixtor sign-in.
       </p>
       <fieldset disabled={busy}>

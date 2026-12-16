@@ -19,6 +19,7 @@ from .ha_streaming import ENTITY, StreamingReceiver, registered_players, registe
 from .ha_transport import (HACommandUncertain, HAError, REST_TIMEOUT, WS, WS_SEND_TIMEOUT,
                            SupervisorWebSocketConnect, discovery_deadline, supervisor_websocket)
 from .models import Receiver
+from .remote_media import RemoteMedia
 from .storage import SELECTION_PATH
 from .streaming import LaunchTarget, valid_target
 
@@ -231,6 +232,40 @@ class HAAdapter:
             await asyncio.to_thread(before_send)
         result = await self._rest('POST', 'services/media_player/play_media', {
             'entity_id': receiver_id, 'media_content_type': target.media_type, 'media_content_id': target.media_id})
+        if not isinstance(result, list):
+            raise HACommandUncertain('Home Assistant command outcome unknown')
+
+    async def play_remote_media(self, receiver_id: str, registry_id: str, media: RemoteMedia, *,
+                                before_send: Callable[[], None] | None = None) -> None:
+        """Dispatch one backend-resolved URL without creating a managed session.
+
+        A service acknowledgement only means that Core accepted the request. It
+        is not evidence that the receiver fetched, decoded or played the media.
+        """
+        if not isinstance(media, RemoteMedia):
+            raise HAError('Unsupported remote media target')
+        try:
+            media.validate()
+        except ValueError:
+            raise HAError('Unsupported remote media target') from None
+        receiver = await self.receiver_state(receiver_id)
+        if receiver.registry_id != registry_id:
+            raise HAError('Cast receiver identity changed; select again')
+        if receiver.state not in ('idle', 'off', 'on'):
+            raise HAError('Cast receiver is already in use')
+        await self._confirm_registry(receiver_id, registry_id)
+        if before_send is not None:
+            await asyncio.to_thread(before_send)
+        latest = await self.receiver_state(receiver_id)
+        if latest.registry_id != registry_id:
+            raise HAError('Cast receiver identity changed; select again')
+        if latest.state not in ('idle', 'off', 'on'):
+            raise HAError('Cast receiver is already in use')
+        await self._confirm_registry(receiver_id, registry_id)
+        result = await self._rest('POST', 'services/media_player/play_media', {
+            'entity_id': receiver_id, 'media_content_id': media.url,
+            'media_content_type': media.cast_content_type,
+        })
         if not isinstance(result, list):
             raise HACommandUncertain('Home Assistant command outcome unknown')
 

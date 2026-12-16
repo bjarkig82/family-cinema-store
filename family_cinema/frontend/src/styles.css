@@ -919,7 +919,7 @@ td button {
 .file-input input {
   width: 100%;
 }
-.streaming-choices select, .streaming-choices input {
+.streaming-choices select, .streaming-choices input[type="url"] {
   width: 100%;
   max-width: 100%;
 }
@@ -933,9 +933,16 @@ td button {
 .watch-tv-selectors {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  align-items: start;
   gap: 12px;
 }
 .watch-tv-selectors > label { min-width: 0; }
+.flixtor-direct-cast {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+}
 .streaming-choices form {
   margin-block: 1rem;
 }
