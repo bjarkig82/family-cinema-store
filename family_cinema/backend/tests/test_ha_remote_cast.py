@@ -31,6 +31,52 @@ class RemoteFixture(HAFixture):
         return [call for call in self.calls if call[0] == "POST"]
 
 
+class ReplacingFixture(RemoteFixture):
+    def __init__(self, status="paused"):
+        super().__init__()
+        self.states[0] = state(status=status, content="previous-media")
+        self.stop_clears_playback = True
+
+    def http(self, request):
+        response = super().http(request)
+        if request.url.path.endswith("/media_stop") and response.is_success and self.stop_clears_playback:
+            self.states[0] = state()
+        return response
+
+
+@pytest.mark.parametrize("status", ["playing", "paused", "buffering"])
+def test_explicit_stop_waits_for_ready_state(status):
+    async def run():
+        fixture = ReplacingFixture(status)
+        result = await fixture.adapter().stop_for_remote_cast(CAST, REGISTRY)
+        assert result.state == "idle" and result.media_id_clear
+        assert fixture.posts() == [("POST", "/core/api/services/media_player/media_stop", {"entity_id": CAST})]
+    asyncio.run(run())
+
+
+def test_explicit_stop_leaves_idle_and_unsupported_receivers_alone():
+    async def run():
+        fixture = ReplacingFixture("idle")
+        adapter = fixture.adapter()
+        assert await adapter.stop_for_remote_cast(CAST, REGISTRY) is None
+        fixture.states[0] = state(status="paused", supported_features=512)
+        with pytest.raises(HAError, match="cannot stop"):
+            await adapter.stop_for_remote_cast(CAST, REGISTRY)
+        assert not fixture.posts()
+    asyncio.run(run())
+
+
+def test_explicit_stop_requires_playback_to_end(monkeypatch):
+    async def run():
+        fixture = ReplacingFixture()
+        fixture.stop_clears_playback = False
+        monkeypatch.setattr("family_cinema.ha.CAST_STOP_TIMEOUT", 0.02)
+        with pytest.raises(HAError, match="did not stop playback"):
+            await fixture.adapter().stop_for_remote_cast(CAST, REGISTRY)
+        assert fixture.posts() == [("POST", "/core/api/services/media_player/media_stop", {"entity_id": CAST})]
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(("native_player", "cast_content_type"), [(False, HLS), (True, "video")])
 def test_remote_cast_dispatches_once_after_identity_and_authorization_checks(native_player, cast_content_type):
     async def run():

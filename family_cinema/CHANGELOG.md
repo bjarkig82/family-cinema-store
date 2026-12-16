@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.29
+
+- Add **Stop playback and cast** for Flixtor movies when the selected Cast receiver is playing, paused, or buffering and supports Stop.
+- Prepare the new stream before interrupting playback. Wait for the receiver to report it’s ready before sending the movie.
+
 ## 0.1.28
 
 - Restore the **Playback target** selector and **Cast movie (experimental)** button under **Watch on TV → Flixtor** for matched movies, including the mpv or VLC native-player option.

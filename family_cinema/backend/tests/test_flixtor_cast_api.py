@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 import logging
 
 import httpx
@@ -10,6 +11,7 @@ from family_cinema.main import create_app
 from family_cinema.models import CastSessionRecord
 from test_flixtor_lookup import EMAIL, PASSWORD, tmdb_detail
 from test_flixtor_playback import MEDIA_URL, PlaybackFeed
+from test_ha_remote_cast import ReplacingFixture
 
 BODY = {
     "kind": "movie", "id": 42,
@@ -65,6 +67,52 @@ def test_api_requests_server_resolved_media_without_exposing_signature(settings,
             assert session.query(CastSessionRecord).count() == 0
         assert "synthetic-secret" not in response.text and "synthetic-secret" not in caplog.text
         assert feed.manifest_calls == ["/hls/master", "/hls/720"]
+
+
+def test_api_replaces_paused_playback_after_validating_stream_and_releases_local_session(settings):
+    fixture = ReplacingFixture()
+    app, feed = fixture_app(settings, fixture.adapter())
+    with TestClient(app) as client:
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        old = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=15)
+        with app.state.session_factory.begin() as session:
+            session.add(CastSessionRecord(
+                id="a" * 32, receiver_id=BODY["receiver_id"], registry_id=BODY["registry_id"],
+                ref_json='{"kind":"movie","tmdb_id":41}', media_id="previous-media", origins_json="[]",
+                status="paused", active=True, started_at=old, observed_at=old, created_at=old, updated_at=old,
+                watch_status="partial",
+            ))
+
+        replacement = {**BODY, "replace_playback": True}
+        feed.manifest_status = 503
+        assert client.post("/api/flixtor/cast", json=replacement, headers=HEADERS).status_code == 503
+        assert not fixture.posts()
+
+        feed.manifest_status = 200
+        response = client.post("/api/flixtor/cast", json=replacement, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"status": "requested"}
+        assert fixture.posts() == [
+            ("POST", "/core/api/services/media_player/media_stop", {"entity_id": BODY["receiver_id"]}),
+            ("POST", "/core/api/services/media_player/play_media", {
+                "entity_id": BODY["receiver_id"], "media_content_id": MEDIA_URL,
+                "media_content_type": "application/x-mpegURL",
+            }),
+        ]
+        with app.state.session_factory() as session:
+            row = session.get(CastSessionRecord, "a" * 32)
+            assert not row.active and row.status == "ended" and row.watch_status == "partial"
+
+
+def test_api_does_not_cast_after_an_uncertain_stop(settings):
+    fixture = ReplacingFixture()
+    fixture.post_status = 502
+    app, _ = fixture_app(settings, fixture.adapter())
+    with TestClient(app) as client:
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        response = client.post("/api/flixtor/cast", json={**BODY, "replace_playback": True}, headers=HEADERS)
+        assert response.status_code == 502
+        assert fixture.posts() == [("POST", "/core/api/services/media_player/media_stop", {"entity_id": BODY["receiver_id"]})]
 
 
 def test_api_rejects_client_supplied_url_and_unsupported_episode(settings):

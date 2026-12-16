@@ -274,22 +274,52 @@ class PlaybackService:
                 session.add(row);session.commit()
                 return self._public(row)
 
-    def _assert_no_local_session(self, receiver_id):
+    def _validate_remote_session(self, receiver_id, replacement_registry=None):
         with STORAGE_LOCK, self.session_factory() as session:
-            if session.scalar(select(CastSessionRecord.id).where(
+            active_registry = session.scalar(select(CastSessionRecord.registry_id).where(
                     CastSessionRecord.receiver_id == receiver_id,
-                    CastSessionRecord.active.is_(True)).limit(1)) is not None:
+                    CastSessionRecord.active.is_(True)).limit(1))
+            if active_registry is not None and active_registry != replacement_registry:
                 raise PlaybackError('Receiver has an active or unresolved playback session')
 
+    def _finish_replaced_session(self, receiver: PlayerState):
+        with STORAGE_LOCK, self.session_factory() as session:
+            row = session.scalar(select(CastSessionRecord).where(
+                CastSessionRecord.receiver_id == receiver.entity_id, CastSessionRecord.active.is_(True)))
+            if row is None:
+                return
+            observed = receiver.updated_at.astimezone(UTC).replace(tzinfo=None) if receiver.updated_at else None
+            if (receiver.registry_id != row.registry_id or receiver.state != 'idle' or not receiver.media_id_clear or
+                    observed is None or any(observed <= stamp for stamp in
+                                            (row.started_at, row.observed_at, row.loss_at) if stamp is not None)):
+                raise PlaybackError('Home Assistant could not verify that the managed playback session ended')
+            row.active = False
+            if row.status != 'unknown':
+                row.status = 'ended'
+            row.reason = 'Receiver stopped for replacement playback'
+            row.position = row.duration = None
+            row.observed_at, row.updated_at = observed, now()
+            self._resume.pop(row.id, None)
+            self._resume_confirmation.pop(row.id, None)
+            session.commit()
+
     async def request_remote(self, receiver_id: str, registry_id: str, media: RemoteMedia, *,
+                             replace_playback: bool = False,
                              before_send: Callable[[], None] | None = None) -> None:
         """Serialize a remote request with managed starts, but persist no session."""
         with self._reserve_start(receiver_id):
             async with self._commands:
-                self._assert_no_local_session(receiver_id)
+                if replace_playback:
+                    if not isinstance(media, RemoteMedia):
+                        raise PlaybackError('Unsupported remote media target')
+                    self._validate_remote_session(receiver_id, registry_id)
+                    stopped = await self.ha.stop_for_remote_cast(receiver_id, registry_id, before_send=before_send)
+                    if stopped is not None:
+                        await self._ordered_write(self._finish_replaced_session, stopped)
+                self._validate_remote_session(receiver_id)
 
                 def revalidate():
-                    self._assert_no_local_session(receiver_id)
+                    self._validate_remote_session(receiver_id)
                     if before_send is not None:
                         before_send()
 

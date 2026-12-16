@@ -96,11 +96,28 @@ it.each([{ enabled: false, can_manage: true }, { enabled: true, can_manage: fals
     expect(card.queryByRole("button", { name: "Cast movie (experimental)" })).toBeNull();
   });
 
-it("refuses a busy receiver", async () => {
-  const { card } = await openCast(path => path === "receivers"
-    ? [{ ...receiver, state: "playing" }] : undefined);
+it.each(["playing", "paused", "buffering"])("explicitly replaces %s playback", async state => {
+  const { calls, card } = await openCast(path => {
+    if (path === "receivers") return [{ ...receiver, state, supported_features: receiver.supported_features | 4096 }];
+    if (path === "flixtor/cast") return { status: "requested" };
+  });
   fireEvent.change(card.getByLabelText("Playback target"), { target: { value: receiver.registry_id } });
-  await card.findByText("The selected receiver is already in use.");
+  const button = card.getByRole("button", { name: "Stop playback and cast" }) as HTMLButtonElement;
+  expect(button.disabled).toBe(false);
+  expect(calls.some(call => call.path === "flixtor/cast")).toBe(false);
+  fireEvent.click(button);
+  await card.findByText("Cast requested. Check the TV for playback.");
+  const request = calls.find(call => call.path === "flixtor/cast")!;
+  expect(JSON.parse(String(request.init.body))).toEqual({
+    kind: "movie", id: 42, receiver_id: receiver.entity_id, registry_id: receiver.registry_id, replace_playback: true,
+  });
+});
+
+it("blocks replacement when the busy receiver cannot stop playback", async () => {
+  const { card } = await openCast(path => path === "receivers"
+    ? [{ ...receiver, state: "playing", supported_features: 512 }] : undefined);
+  fireEvent.change(card.getByLabelText("Playback target"), { target: { value: receiver.registry_id } });
+  await card.findByText("Stop playback on the receiver before casting.");
   expect((card.getByRole("button", { name: "Cast movie (experimental)" }) as HTMLButtonElement).disabled).toBe(true);
 });
 

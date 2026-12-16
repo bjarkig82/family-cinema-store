@@ -31,6 +31,7 @@ class FlixtorCast(BaseModel):
     receiver_id: ReceiverId
     registry_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
     native_player: bool = False
+    replace_playback: bool = False
 
     def ref(self) -> TitleRef:
         return TitleRef(kind=self.kind, tmdb_id=self.id)
@@ -121,12 +122,14 @@ async def cast(request: Request, body: Body):
 
     try:
         await request.app.state.playback_service.request_remote(
-            query.receiver_id, query.registry_id, media, before_send=revalidate_account)
+            query.receiver_id, query.registry_id, media, replace_playback=query.replace_playback,
+            before_send=revalidate_account)
     except HACommandUncertain:
         raise HTTPException(
             502, "Home Assistant could not confirm the request. Check the TV before retrying.") from None
-    except HAError:
-        raise HTTPException(409, "This receiver is unavailable or cannot accept this stream") from None
+    except HAError as error:
+        detail = str(error) if query.replace_playback else "This receiver is unavailable or cannot accept this stream"
+        raise HTTPException(409, detail) from None
     except PlaybackError as error:
         raise HTTPException(409, str(error)) from None
     except (FlixtorCredentialError, SQLAlchemyError):

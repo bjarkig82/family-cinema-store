@@ -34,6 +34,8 @@ MIMES = {'mp4': 'video/mp4', 'webm': 'video/webm'}
 FEATURES = {'play_media': 512, 'pause': 1, 'seek': 2, 'stop': 4096, 'play': 16384, 'volume': 4}
 OFFLINE = {'unavailable', 'unknown', 'standby'}
 ACTIVE_STATES = {'playing', 'paused', 'buffering'}
+READY_STATES = {'idle', 'off', 'on'}
+CAST_STOP_TIMEOUT = 5
 
 
 def number(value):
@@ -251,7 +253,7 @@ class HAAdapter:
         receiver = await self.receiver_state(receiver_id)
         if receiver.registry_id != registry_id:
             raise HAError('Cast receiver identity changed; select again')
-        if receiver.state not in ('idle', 'off', 'on'):
+        if receiver.state not in READY_STATES:
             raise HAError('Cast receiver is already in use')
         await self._confirm_registry(receiver_id, registry_id)
         if before_send is not None:
@@ -259,7 +261,7 @@ class HAAdapter:
         latest = await self.receiver_state(receiver_id)
         if latest.registry_id != registry_id:
             raise HAError('Cast receiver identity changed; select again')
-        if latest.state not in ('idle', 'off', 'on'):
+        if latest.state not in READY_STATES:
             raise HAError('Cast receiver is already in use')
         await self._confirm_registry(receiver_id, registry_id)
         result = await self._rest('POST', 'services/media_player/play_media', {
@@ -268,6 +270,35 @@ class HAAdapter:
         })
         if not isinstance(result, list):
             raise HACommandUncertain('Home Assistant command outcome unknown')
+
+    async def stop_for_remote_cast(self, receiver_id: str, registry_id: str, *,
+                                   before_send: Callable[[], None] | None = None) -> PlayerState | None:
+        """Stop active playback once and return the receiver state after it stops."""
+        if before_send is not None:
+            await asyncio.to_thread(before_send)
+        receiver = await self.receiver_state(receiver_id)
+        if receiver.registry_id != registry_id:
+            raise HAError('Cast receiver identity changed; select again')
+        if receiver.state in READY_STATES:
+            return None
+        if receiver.state not in ACTIVE_STATES or not receiver.supported_features & FEATURES['stop']:
+            raise HAError('The selected receiver cannot stop its current playback')
+        await self._confirm_registry(receiver_id, registry_id)
+        result = await self._rest('POST', 'services/media_player/media_stop', {'entity_id': receiver_id})
+        if not isinstance(result, list):
+            raise HACommandUncertain('Home Assistant could not confirm the stop command')
+
+        try:
+            async with asyncio.timeout(CAST_STOP_TIMEOUT):
+                while True:
+                    current = await self.receiver_state(receiver_id)
+                    if current.registry_id != registry_id:
+                        raise HAError('Cast receiver identity changed; select again')
+                    if current.state in READY_STATES:
+                        return current
+                    await asyncio.sleep(0.25)
+        except TimeoutError:
+            raise HAError('The receiver did not stop playback. Check the TV before retrying.') from None
 
     async def list_receivers(self) -> list[Receiver]:
         return sorted((state.receiver() for state in await self._states() if state.supported_features & 512),

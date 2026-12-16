@@ -44,6 +44,18 @@ class StreamingCatalogue(CatalogueFixture):
         }}})
 
 
+class FlixtorReceiver(EventReceiver):
+    def __init__(self):
+        super().__init__()
+        self.states[0] = state(status="paused", content="previous-media")
+
+    def http(self, request):
+        response = super().http(request)
+        if request.url.path == "/core/api/services/media_player/media_stop":
+            self.states[0] = state()
+        return response
+
+
 def synthetic_imdb(request):
     assert request.method == "GET" and str(request.url) == "https://datasets.imdbws.com/title.ratings.tsv.gz"
     rows = (f"tt{i:07d}\t7.4\t123\n" for i in range(1, 100_001))
@@ -165,7 +177,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
        screenwise_transport=no_screenwise())
     streaming.dependency_overrides[can_manage] = lambda: True
 
-    flixtor_receiver = EventReceiver()
+    flixtor_receiver = FlixtorReceiver()
     flixtor_feed = PlaybackFeed()
     flixtor_feed.cors = None
     flixtor = create_app(Settings(

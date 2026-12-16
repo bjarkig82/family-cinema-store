@@ -7,6 +7,7 @@ import { CastSelector } from "./CastSelector";
 import { Loading, Notice } from "./ui";
 
 type Account = { enabled: boolean; can_manage: boolean };
+const stopFeature = 4096;
 
 export default function FlixtorDirectCast({ active, movieId, preferred }: {
   active: boolean;
@@ -27,7 +28,9 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
   const [requested, setRequested] = useState(false);
   const [error, setError] = useState("");
   const ready = !!selected && ["idle", "off", "on"].includes(selected.state);
-  const canCast = eligible && ready && !receivers.error && !busy && !requested;
+  const playing = !!selected && ["playing", "paused", "buffering"].includes(selected.state);
+  const canReplace = playing && !!(selected.supported_features & stopFeature);
+  const canCast = eligible && (ready || canReplace) && !receivers.error && !busy && !requested;
 
   async function cast() {
     if (!canCast || !selected) return;
@@ -38,6 +41,7 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
         kind: "movie", id: movieId,
         receiver_id: selected.entity_id, registry_id: selected.registry_id,
         ...(nativePlayer ? { native_player: true } : {}),
+        ...(canReplace ? { replace_playback: true } : {}),
       });
       if (result.status !== "requested") throw new Error("Unexpected Cast response.");
       setRequested(true);
@@ -80,12 +84,12 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
               Receiver uses a native player (mpv or VLC)
             </label>
           )}
-          {selected && !ready && (
-            <p className="hint">The selected receiver is already in use.</p>
+          {selected && !ready && !canReplace && (
+            <p className="hint">Stop playback on the receiver before casting.</p>
           )}
           <div className="button-row">
             <button type="button" className="primary" disabled={!canCast} onClick={() => void cast()}>
-              {busy ? "Resolving stream…" : "Cast movie (experimental)"}
+              {busy ? "Preparing Cast…" : canReplace ? "Stop playback and cast" : "Cast movie (experimental)"}
             </button>
           </div>
         </>

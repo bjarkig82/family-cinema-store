@@ -1,6 +1,6 @@
 import { expect, test } from "./fixture";
 
-test("casts a matched Flixtor movie and keeps its browser link in the streaming service picker", async ({page, context, request}) => {
+test("replaces paused playback with a matched Flixtor movie and keeps its browser link", async ({page, context, request}) => {
   const base = "/api/hassio_ingress/flixtor-fixture/";
   const url = "https://flixtor.vip/watch/movie/123/test-movie";
   await context.route(url, route => route.fulfill({body: "Flixtor movie fixture"}));
@@ -26,10 +26,11 @@ test("casts a matched Flixtor movie and keeps its browser link in the streaming 
   await expect(services.getByRole("option", {name: /^Netflix/})).toBeAttached();
   await services.selectOption({label: "Flixtor"});
   const target = panel.getByRole("combobox", {name: "Playback target"});
-  const cast = panel.getByRole("button", {name: "Cast movie (experimental)"});
-  await expect(cast).toBeDisabled();
+  await expect(panel.getByRole("button", {name: "Cast movie (experimental)"})).toBeDisabled();
+  await expect(target.getByRole("option", {name: /paused/})).toBeAttached();
   await target.selectOption("cast-registry");
   await panel.getByRole("checkbox", {name: /uses a native player/}).check();
+  const cast = panel.getByRole("button", {name: "Stop playback and cast"});
   await expect(cast).toBeEnabled();
   expect((await receiverHistory()).service_calls).toEqual([]);
 
@@ -37,12 +38,13 @@ test("casts a matched Flixtor movie and keeps its browser link in the streaming 
   await cast.click();
   expect(await (await castResponse).json()).toEqual({status: "requested"});
   await expect(panel.getByText("Cast requested. Check the TV for playback.")).toBeVisible();
-  await expect(cast).toBeDisabled();
   const history = await receiverHistory();
-  expect(history.service_calls).toEqual([{
-    path: "/core/api/services/media_player/play_media",
-    body: {entity_id: "media_player.screen", media_content_type: "video", media_content_id: history.expected_media_url},
-  }]);
+  expect(history.service_calls).toEqual([
+    {path: "/core/api/services/media_player/media_stop", body: {entity_id: "media_player.screen"}},
+    {path: "/core/api/services/media_player/play_media", body: {
+      entity_id: "media_player.screen", media_content_type: "video", media_content_id: history.expected_media_url,
+    }},
+  ]);
   await expect(page).toHaveURL(/#\/title\/movie\/41$/);
 
   const popup = page.waitForEvent("popup");
