@@ -1,6 +1,5 @@
 """Durable complete-file Cast sessions; unknown is not playback completion."""
 import asyncio
-from collections.abc import Callable
 import hashlib
 import math
 import time
@@ -21,7 +20,6 @@ from .library import REF
 from .media_reference import MediaBinding
 from .progress import HOUSEHOLD, ProgressService, position_stamp, valid_sample
 from .models import CastSession, CastSessionRecord, DownloadJobRecord, LibraryRecord
-from .remote_media import RemoteMedia
 from .settings import load_public_settings
 from .storage import STORAGE_LOCK, StorageError
 
@@ -273,28 +271,6 @@ class PlaybackService:
                     created_at=now(),updated_at=now())
                 session.add(row);session.commit()
                 return self._public(row)
-
-    def _assert_no_local_session(self, receiver_id):
-        with STORAGE_LOCK, self.session_factory() as session:
-            if session.scalar(select(CastSessionRecord.id).where(
-                    CastSessionRecord.receiver_id == receiver_id,
-                    CastSessionRecord.active.is_(True)).limit(1)) is not None:
-                raise PlaybackError('Receiver has an active or unresolved playback session')
-
-    async def request_remote(self, receiver_id: str, registry_id: str, media: RemoteMedia, *,
-                             before_send: Callable[[], None] | None = None) -> None:
-        """Serialize a remote request with managed starts, but persist no session."""
-        with self._reserve_start(receiver_id):
-            async with self._commands:
-                self._assert_no_local_session(receiver_id)
-
-                def revalidate():
-                    self._assert_no_local_session(receiver_id)
-                    if before_send is not None:
-                        before_send()
-
-                await self.ha.play_remote_media(receiver_id, registry_id, media,
-                                                before_send=revalidate)
 
     async def _start(self,item_id,receiver_id,registry_id,*,job_id=None,job_ref=None,job_root=None,resume=False):
         # Check the local identity first, before any HA traffic, then prove Core

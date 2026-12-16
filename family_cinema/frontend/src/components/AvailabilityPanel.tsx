@@ -92,12 +92,18 @@ export default function AvailabilityPanel({
       </div>
       {watchOpen && (
         <section className="watch-tv-panel" id={watchPanelId} aria-label="Watch on TV">
-          {busy || result.loading ? <p role="status">Checking streaming availability…</p> : error ? <Notice message={error} retry={check} />
-            : canChoose ? <StreamingChoices key={regional.region + regional.checked_at} preferred={preferred} lookup={{...availabilityArgs(media), region: regional.region}} />
-            : regional?.status === "not_configured" ? <p>Set up TMDB in <Link to="/settings">Settings</Link> to find streaming services.</p>
-            : <><p>{regional?.status === "unavailable" ? "No streaming offers reported" : "No current streaming listing"}{regional?.region ? " in " + regional.region : ""} for this selection.</p>
-              {cooldown ? <p>Check again after {dateTime(regional.retry_after!)}.</p>
-                : <button type="button" onClick={check}>Refresh streaming availability</button>}</>}
+          <StreamingChoices
+            title={titleOf(media)}
+            preferred={preferred}
+            lookup={canChoose && !busy && !result.loading && !error
+              ? { ...availabilityArgs(media), region: regional.region } : null}
+            fallback={busy || result.loading ? <p role="status">Checking streaming availability…</p>
+              : error ? <Notice message={error} retry={check} />
+              : regional?.status === "not_configured" ? <p>Set up TMDB in <Link to="/settings">Settings</Link> to find streaming services.</p>
+              : <><p>{regional?.status === "unavailable" ? "No streaming offers reported" : "No current streaming listing"}{regional?.region ? " in " + regional.region : ""} for this selection.</p>
+                {cooldown ? <p>Check again after {dateTime(regional.retry_after!)}.</p>
+                  : <button type="button" onClick={check}>Refresh streaming availability</button>}</>}
+          />
           {!busy && regional && <Credit source={regional.attribution} />}
         </section>
       )}

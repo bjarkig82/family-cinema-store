@@ -13,6 +13,7 @@ const rental = {
 };
 const receiver = {entity_id: "media_player.tv", registry_id: "tv", platform: "androidtv_remote", name: "TV", state: "on", can_launch: true};
 const cast = {...receiver, entity_id: "media_player.cast", registry_id: "cast", platform: "cast", name: "Cast receiver", can_launch: false};
+const flixtorMovie = "https://flixtor.vip/watch/movie/123/test-movie";
 
 async function openStreaming(admin = true, custom: Handler = () => undefined) {
   const calls = mount("/title/movie/42", (path, init) => {
@@ -31,6 +32,73 @@ async function openStreaming(admin = true, custom: Handler = () => undefined) {
   return {calls, select, panel: within(screen.getByRole("region", {name: "Watch on TV"}))};
 }
 const choose = (element: HTMLElement, value: string) => fireEvent.change(element, {target: {value}});
+
+it("adds a matched Flixtor movie alongside regional services without delaying their use", async () => {
+  let finishLookup!: (value: unknown) => void;
+  const lookup = new Promise(resolve => { finishLookup = resolve; });
+  const {calls, select, panel} = await openStreaming(true, path =>
+    path === "flixtor/title/movie/42" ? lookup : undefined);
+
+  choose(select, "337");
+  choose(await panel.findByLabelText("Playback target"), "tv");
+  expect(panel.getByRole("button", {name: "Open app on TV"})).toBeTruthy();
+  expect(panel.queryByRole("option", {name: "Flixtor"})).toBeNull();
+  finishLookup({status: "found", url: flixtorMovie});
+  await panel.findByRole("option", {name: "Flixtor"});
+  expect((select as HTMLSelectElement).value).toBe("337");
+  choose(select, "flixtor");
+  const link = panel.getByRole("link", {name: "Open on Flixtor"});
+  expect(link.getAttribute("href")).toBe(flixtorMovie);
+  expect(link.getAttribute("target")).toBe("_blank");
+  expect(panel.queryByLabelText("Playback target")).toBeNull();
+  expect(calls.some(c => c.path === "streaming/launch" || c.path === "flixtor/cast")).toBe(false);
+});
+
+it("uses the series link on the overview and on a selected episode even without regional offers", async () => {
+  const series = {kind: "tv", tmdb_id: 9};
+  const url = "https://flixtor.example/watch/tv/9/test-series";
+  const calls = mount("/title/tv/9", path => {
+    if (path === "titles/tv/9") return {...movie, ref: series, seasons: [{season: 1, name: "Season 1"}]};
+    if (path === "titles/tv/9/seasons/1") return [{ref: {series, season: 1, episode: 2}, title: "Episode two"}];
+    if (path === "flixtor/title/tv/9") return {status: "found", url};
+    if (path.startsWith("availability?")) return [{provider: "tmdb", status: "not_configured"}];
+  });
+  await screen.findByRole("heading", {name: "Test movie"});
+  expect(calls.some(c => c.path.startsWith("flixtor/title/"))).toBe(false);
+
+  async function checkSeriesLink() {
+    fireEvent.click(screen.getByRole("button", {name: "Watch on TV"}));
+    const panel = within(screen.getByRole("region", {name: "Watch on TV"}));
+    const select = await panel.findByLabelText("Streaming service");
+    expect(within(select).getAllByRole("option").map(o => o.textContent)).toEqual(["Choose a service", "Flixtor"]);
+    choose(select, "flixtor");
+    expect(panel.getByRole("link", {name: "Open series on Flixtor"}).getAttribute("href")).toBe(url);
+    expect(panel.queryByLabelText("Playback target")).toBeNull();
+  }
+
+  await checkSeriesLink();
+  choose(screen.getByLabelText("Season"), "1");
+  await screen.findByRole("option", {name: /Episode two/});
+  choose(screen.getByLabelText("Episode"), "2");
+  await checkSeriesLink();
+  expect(calls.filter(c => c.path.startsWith("flixtor/title/")).map(c => c.path))
+    .toEqual(["flixtor/title/tv/9", "flixtor/title/tv/9"]);
+  expect(calls.some(c => c.path.startsWith("streaming/"))).toBe(false);
+});
+
+it.each([
+  {status: "not_configured"},
+  {status: "not_found"},
+  {status: "unavailable"},
+  {status: "found", url: "https://flixtor.vip/watch/tv/123/wrong-kind"},
+  new Response(null, {status: 503}),
+])("keeps regional services available without a usable Flixtor match (%j)", async response => {
+  const {select, panel} = await openStreaming(false, path =>
+    path === "flixtor/title/movie/42" ? response : undefined);
+  choose(select, "8");
+  await panel.findByText(/An administrator can choose a playback target/);
+  expect(panel.queryByRole("option", {name: "Flixtor"})).toBeNull();
+});
 
 it("saves household preferences explicitly and removes a saved link even without current offers", async () => {
   let enabled: string[] = [];

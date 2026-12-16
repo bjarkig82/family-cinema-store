@@ -64,7 +64,7 @@ it("protects a file and sends manual watched corrections for its exact household
   ).toBe(true);
 });
 
-it.each(["/library", "/title/movie/42", "/downloads"])("disables unsupported containers in %s", async (route) => {
+it.each(["/library", "/downloads"])("disables unsupported containers in %s", async (route) => {
   const reason = "Cast supports MP4 and WebM containers";
   mount(route, p => {
     if (p === "library") return [{...item, name:"fixture.mkv", cast_candidate:false, cast_reason:reason}];

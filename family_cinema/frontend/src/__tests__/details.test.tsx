@@ -43,7 +43,7 @@ it("requests an exact episode and reports stale availability", async () => {
   expect(screen.getByText(/provider error/i)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Watch and save" })).toBeNull();
 });
-it("saves a title and sends the selected local item and receiver", async () => {
+it("saves a title and sends the selected local item and receiver from Library", async () => {
   const calls = mount("/title/movie/42", (p) =>
     p === "playback/start"
       ? {
@@ -64,6 +64,9 @@ it("saves a title and sends the selected local item and receiver", async () => {
       ),
     ).toBe(true),
   );
+  expect(screen.queryByLabelText("Cast receiver")).toBeNull();
+  fireEvent.click(screen.getByRole("link", {name: "Local library"}));
+  await screen.findByRole("option", {name: /Lounge TV/});
   fireEvent.change(await screen.findByLabelText("Cast receiver"), {
     target: { value: "lounge-registry" },
   });
@@ -82,8 +85,8 @@ it("saves a title and sends the selected local item and receiver", async () => {
   expect(await screen.findByText("Receiver disconnected")).toBeTruthy();
 });
 
-it("resumes only after a known partial checkpoint and explicit receiver selection", async () => {
-  const calls = mount("/title/movie/42", (path) =>
+it("resumes from Library only after a known partial checkpoint and explicit receiver selection", async () => {
+  const calls = mount("/library", (path) =>
     path === "playback/start"
       ? {
           id: "b".repeat(32),
@@ -93,10 +96,12 @@ it("resumes only after a known partial checkpoint and explicit receiver selectio
         }
       : undefined,
   );
+  fireEvent.click(await screen.findByText("Watch status & protection"));
   const resume = (await screen.findByRole("button", {
     name: "Resume",
   })) as HTMLButtonElement;
   expect(resume.disabled).toBe(true);
+  await screen.findByRole("option", {name: /Lounge TV/});
   fireEvent.change(screen.getByLabelText("Cast receiver"), {
     target: { value: "lounge-registry" },
   });
@@ -184,7 +189,7 @@ it("treats a failed individual session GET as unknown even when session-list pol
     status: "playing",
   };
   let lost = true;
-  const calls = mount("/title/movie/42", (p) => {
+  const calls = mount("/library", (p) => {
     if (p === "receivers")
       return [
         {

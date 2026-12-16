@@ -30,7 +30,7 @@ Family Cinema requires Home Assistant Supervisor 2026.10.2 or newer for admin-on
 
 ## Flixtor status
 
-When a Flixtor account is enabled in Settings, the backend signs in to search by the title's IMDb ID from TMDB and fills the exact title-page link; credentials never reach the browser. A movie-only **experimental direct Cast** prototype can also request a compatible provider HLS stream on a registered Chromecast without leaving Home Assistant. It returns requested rather than verified playback, has no remote progress/controls, and remains unverified with a live account and physical receiver. Episodes and unsupported/encrypted/ambiguous sources stay on Flixtor's own player. See [configuration, exposure limits and troubleshooting](family_cinema/DOCS.md) and the [prototype evidence and acceptance checklist](docs/flixtor-integration/08-direct-cast-prototype.md).
+With an enabled Flixtor account, **Watch on TV** includes Flixtor when the backend finds a matching movie or series by IMDb ID. The title link opens in the browser. For a selected episode, it opens the series page. Credentials stay in the backend. See the [operator guide](family_cinema/DOCS.md) for setup.
 
 ## Third-party notices
 

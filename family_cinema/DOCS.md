@@ -17,37 +17,17 @@ In the app's **Settings**, all supported providers show their credential status.
 
 Once a credential is saved, choose **Test connection** on its TMDB, OMDb or Common Sense Media card. The check uses the stored credential. Save a replacement before testing it. The result distinguishes a rejected credential, a rate limit, a timeout and a provider that could not confirm the connection.
 
-### Flixtor: automatic title links and experimental direct Cast
+### Flixtor title links
 
-On a movie or series page, the **Flixtor** card can fill in the exact Flixtor title page automatically. When an enabled **Flixtor account** is saved, the backend signs in to flixtor.vip, searches by the title's IMDb ID from TMDB, and accepts only an exact movie or TV watch page on flixtor.vip. The address is cached briefly in backend memory, then shown as **Open in Flixtor** and prefilled as **Title page URL**. Choose **Save title page** to keep the shortcut in this browser. Credentials, session cookies and Flixtor HTML stay in the backend and are not sent to the browser.
+Enable and save a **Flixtor account** in Settings. On a movie or series page, open **Watch on TV**. Family Cinema signs in to Flixtor and searches by the title’s IMDb ID. When it finds an exact match, **Flixtor** appears in the streaming service list, even when no regional offers are listed.
 
-If no account is saved, automatic lookup is unavailable, or no unambiguous page is found, the card offers **Search on Flixtor** and the manual save flow. Verify the title and year before saving a manually pasted address. A found title page does not confirm playback access; sign in, check availability and use the provider's own player or casting controls.
+Choose **Open on Flixtor** for a movie or **Open series on Flixtor** for a series. The series link also appears when an episode is selected. It opens the series page in a new tab. Check episode availability and playback there using your browser’s Flixtor session.
 
-The optional **Flixtor account** card stores the account used for this lookup and an explicit experimental Cast request. Saving or enabling an account does not contact Flixtor. The backend signs in on the first title lookup or direct-Cast resolution and records the last successful sign-in. There is no separate Flixtor **Test connection** operation. You don't need to save a password to use manual bookmarks. Choose **Remove credentials** to stop automatic lookup/direct resolution and remove the local record. Browser playback uses a separate Flixtor sign-in.
+Family Cinema signs in when it first looks up a title with the saved account. **Last successful Flixtor sign-in** in Settings records when sign-in worked. Choose **Remove credentials** to clear the saved account and stop automatic lookup. Credentials, session cookies and provider HTML stay in the backend.
 
 Family Cinema verifies the installed Supervisor version through its internal API before displaying or changing the account. Credential management requires administrator Ingress and a verified stable Supervisor version of 2026.10.2 or newer. Changing the saved email requires entering the password for that email. If another tab replaces or removes the saved credentials, reload Settings before editing or removing them again.
 
 Flixtor passwords are write-only and encrypted in the app database with AES-256-GCM. The installation generates a separate private key in its app data directory. The OAuth/API keys for other supported providers follow their own storage path in the private SQLite database and are not covered by Flixtor password encryption. Keep app data and cold backups private and encrypted, and restore the Flixtor database and key together. App state exports exclude these credentials. Never copy database files, key files or unredacted logs into reports or repository files. If a Flixtor credential error persists after a restore, verify that the database and key came from the same backup. If recovery isn't needed, remove the saved record and configure it again. There is no exposed automatic key-rotation workflow.
-
-### Experimental direct Chromecast for movies
-
-On a movie page, open **Experimental direct Cast**, choose a registered receiver and explicitly choose **Cast movie (experimental)**. The backend uses the saved account and exact TMDB/IMDb identity to request Flixtor's own Cast-enabled HLS source. It accepts only an unambiguous movie player, a provider-returned `vp=1` URL on the approved HTTPS CDN, and bounded unencrypted playlists whose resource URLs stay on that CDN. The browser never supplies a stream URL, headers, cookies or credentials.
-
-For an OpenChromecast receiver running mpv or VLC, select **Receiver uses a native player (mpv or VLC)**. Native players fetch playlists directly and can read responses without browser CORS headers. Standard Chromecast playback uses the playlist CORS check.
-
-If your OpenChromecast receiver uses mpv and the CDN returns HTTP 429 during playback, use a receiver-specific `mpv.conf` to limit prefetch and fetch segments serially. Start with the lowest available rendition. This configuration was verified with OpenChromecast 1.0.5 and its bundled mpv. Restart the receiver after saving the file. [mpv configuration guide](https://mpv.io/manual/stable/#configuration-files)
-
-```ini
-cache-secs=6
-hls-bitrate=min
-demuxer-lavf-o=http_multiple=0,http_persistent=1,seg_max_retry=0
-```
-
-The result is **Cast requested**, not proof of playback. Check the TV. There is no automatic retry, local movie copy, managed remote session, playback progress, resume, subtitle handling or Family Cinema transport control for this stream. TV series/episodes, multiple different movie player IDs, DRM/encrypted key methods, live playlists and unsupported resource hosts are refused. Temporary provider failures are reported separately from unsupported media. **Open in Flixtor** remains the fallback.
-
-The signed HLS URL is resolved fresh and is not returned to React, cached, stored in Family Cinema's database or included in its application logs/state exports. It must be sent to Home Assistant Core and the selected receiver, however, and can appear in HA receiver state or diagnostics. Keep those systems and logs private and redact them from reports.
-
-Physical Chromecast compatibility remains unverified. Backend playlist prefetch, single-use or expiring URLs, receiver source IP, segment CORS, codecs and rendition graphs can still prevent playback. Use an authorized account and title for the physical acceptance checklist, and keep the provider’s Cast flag and playlist validation in place. [Physical acceptance checklist](../docs/flixtor-integration/08-direct-cast-prototype.md)
 
 ## Household streaming services
 
@@ -55,7 +35,7 @@ Choose your household's services in **Settings**. These preferences help you cho
 
 Household service choices and saved Netflix title IDs are included in app state transfers. To import a bundle containing these choices, use a destination with streaming-service settings. Existing 0.1.13 bundles can still be imported.
 
-In **Title Details**, choose **Watch on TV** to open the provider and playback-target selector. Regional availability is checked if missing or stale. Select a provider, choose a playback target and explicitly request the title or app launch. **Check availability** in the separate viewing options rechecks listings. A subscription offer can carry an additional fee for your plan. Rental, purchase, free and ad-supported offers are shown separately. A season listing does not establish coverage of a specific episode. The regional watch page can help you find the provider's own link. [TMDB watch providers and JustWatch attribution](https://developer.themoviedb.org/reference/movie-watch-providers)
+In **Title Details**, choose **Watch on TV** to see the streaming services. Family Cinema checks regional availability if the listing is missing or stale. When a service supports TV launches, choose a playback target and request the title or app launch. **Check availability** in the separate viewing options rechecks listings. A subscription offer can carry an additional fee for your plan. Rental, purchase, free and ad-supported offers are shown separately. A season listing does not establish coverage of a specific episode. The regional watch page can help you find the provider's own link. [TMDB watch providers and JustWatch attribution](https://developer.themoviedb.org/reference/movie-watch-providers)
 
 ### Pair your TV in Home Assistant
 
@@ -78,12 +58,6 @@ On a TV paired through Home Assistant's **Android TV Remote** integration, selec
 Only recognized direct-provider IDs and names enable the corresponding TV action. Provider plans and regional catalogs can change. Home Assistant documents device-dependent limits for app launches by package ID. [Android TV Remote app launches](https://www.home-assistant.io/integrations/androidtv_remote/#launching-apps) · [Crunchyroll](https://play.google.com/store/apps/details?id=com.crunchyroll.crunchyroid) · [Apple TV](https://play.google.com/store/apps/details?id=com.apple.atve.androidtv.appletv) · [HBO Max](https://play.google.com/store/apps/details?id=com.wbd.stream)
 
 For a classic Chromecast, start playback in the provider's app and use its Cast control when available for your plan and device. Choose the receiver again in that app. Local-library Cast continues to use the existing playback controls. [Netflix device and plan support](https://help.netflix.com/en/node/100131) · [Prime Video Chromecast instructions](https://www.primevideo.com/help/?nodeId=GLK7BRU8S9LCUV8K) · [Disney+ casting](https://help.disneyplus.com/article/disneyplus-cast-airplay-tv) · [Crunchyroll Chromecast support](https://help.crunchyroll.com/article/how-can-i-fix-video-playing-issues-on-chromecast)
-
-## Provider website bookmarks
-
-In **Settings → Provider website**, enter a public HTTPS homepage and choose **Save homepage**. Open a movie or series in **Title Details** to save its page on the same website. Use ordinary page addresses without credentials, query strings or fragments. Choose **Open homepage** or **Open title page** to visit the displayed host in a new tab. Sign in and check availability on the provider’s website.
-
-Bookmarks stay in the current browser profile for this Home Assistant address. **Remove title page** clears one bookmark. Replacing or removing the homepage clears its title bookmarks. Family Cinema cannot see your account or sign-in status on the provider’s website.
 
 ## Optional ratings sources and watchlist
 
@@ -138,7 +112,7 @@ Set up the Google Cast integration in HA, then select an eligible video receiver
 
 Watch progress belongs to one household. The app accepts fresh position and duration from the selected receiver playing that exact media. Stopping halfway keeps a partial checkpoint. Resume waits for matching playback and a supported seek, and watched status defaults to 95% verified progress or an explicit manual mark. A disconnect or ambiguous command can leave progress unknown and the file pinned. A matching departure releases the session. If the app missed that event during an outage, choose **Verify idle receiver and release session**. The app checks the original registered device for a current idle state with no media. Watch history stays unknown and automatic cleanup continues to exclude the file. A service acknowledgement alone cannot prove that a frame played. Incomplete transfers wait for publication and require an explicit start. Progressive playback, transcoding and track selection are unavailable. Real HA OS, receiver access to private files and codec compatibility still need a physical test. [Cast validation protocol](../docs/research/haos-cast-validation.md)
 
-The same picker is used for eligible local Cast devices and supported provider launches. Unavailable receivers cannot be selected; a discovery failure disables the picker rather than presenting old values as live. Local controls are offered for the receiver and current session: **Pause**, **Play** (resume), **Stop**, **Seek** and **Volume**, where supported. **Disconnect controls** only disconnects the controls in that browser view. It doesn't stop the receiver or release its session. Use **Stop** to request that local playback end. For a provider’s own cast, use that provider's player or remote instead. Experimental remote Flixtor requests are intentionally separate from these verified local sessions and do not create progress or retention pins. A local-media acceptance checklist is in [Phase 7 casting](../docs/flixtor-integration/06-casting.md); the remote prototype has a [separate checklist](../docs/flixtor-integration/08-direct-cast-prototype.md).
+Choose the receiver in **Library** or **Downloads** for local files. The receiver picker also appears for supported streaming services in **Watch on TV**. A discovery failure disables the picker, and unavailable receivers cannot be selected. Local controls include **Pause**, **Play** (resume), **Stop**, **Seek** and **Volume** where supported. **Disconnect controls** closes the controls in the current browser view. Use **Stop** to end local playback. Control playback started from a streaming provider in that provider’s player or remote. See the [local Cast acceptance checklist](../docs/flixtor-integration/06-casting.md).
 
 ## Retention and deletion
 

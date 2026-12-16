@@ -1,5 +1,39 @@
 import { expect, test } from "./fixture";
 
+test("opens the matched Flixtor title from the streaming service picker through Ingress", async ({page, context, request}) => {
+  const base = "/api/hassio_ingress/flixtor-fixture/";
+  const url = "https://flixtor.vip/watch/movie/123/test-movie";
+  await context.route(url, route => route.fulfill({body: "Flixtor movie fixture"}));
+  expect((await request.put(base + "api/settings/provider-keys/tmdb", {
+    data: {key: "fixture-token"},
+  })).ok()).toBe(true);
+
+  await page.goto(base + "#/title/movie/41");
+  await expect(page.getByRole("heading", {name: "Shared Name"})).toBeVisible();
+  for (const name of ["Cast local media", "Flixtor", "Provider website"]) {
+    await expect(page.getByRole("heading", {name, exact: true})).toHaveCount(0);
+  }
+  const lookup = page.waitForResponse(response => response.url().endsWith(base + "api/flixtor/title/movie/41"));
+  await page.getByRole("button", {name: "Watch on TV", exact: true}).click();
+  expect(await (await lookup).json()).toEqual({status: "found", url});
+  const panel = page.getByRole("region", {name: "Watch on TV"});
+  const services = panel.getByRole("combobox", {name: "Streaming service"});
+  await expect(services.getByRole("option", {name: /^Netflix/})).toBeAttached();
+  await services.selectOption({label: "Flixtor"});
+  await expect(panel.getByLabel("Playback target")).toHaveCount(0);
+  await expect(page.getByText("Experimental direct Cast", {exact: true})).toHaveCount(0);
+
+  const popup = page.waitForEvent("popup");
+  await panel.getByRole("link", {name: "Open on Flixtor"}).click();
+  const external = await popup;
+  await expect(external).toHaveURL(url);
+  await external.close();
+
+  await page.getByRole("navigation").getByRole("link", {name: "Settings", exact: true}).click();
+  await expect(page.getByRole("heading", {name: "Flixtor account"})).toBeVisible();
+  await expect(page.getByRole("heading", {name: "Provider website", exact: true})).toHaveCount(0);
+});
+
 test("Watch on TV sends a title or app request only after the household confirms its choice", async ({
   page, context, request, baseURL,
 }) => {

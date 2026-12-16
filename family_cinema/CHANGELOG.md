@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.27
+
+- Show Flixtor in **Watch on TV** when an enabled account finds a matching movie or series, even when no regional streaming services are listed.
+- Open the matched title in a browser tab. For a selected episode, Flixtor opens the series page.
+- Remove the standalone **Cast local media**, **Flixtor**, and **Provider website** tiles, the generic provider bookmark settings, and experimental direct Flixtor casting. Cast local files from **Library** or **Downloads**.
+
 ## 0.1.26
 
 - Document the verified OpenChromecast and mpv setup for native Flixtor movie casting, including how to limit HLS prefetch when the CDN returns HTTP 429.

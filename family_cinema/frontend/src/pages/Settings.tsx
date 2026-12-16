@@ -4,7 +4,6 @@ import { apiFetch, errorText, send } from "../api/client";
 import { useResource } from "../api/useResource";
 import ProviderConnections from "../components/ProviderConnections";
 import FlixtorSettings from "../components/FlixtorSettings";
-import ProviderWebsite from "../components/ProviderWebsite";
 import StreamingServiceSettings from "../components/StreamingServiceSettings";
 import StateTransfer from "../components/StateTransfer";
 import ImdbRatingsCache from "../components/ImdbRatingsCache";
@@ -514,7 +513,6 @@ export default function Settings({
         <Loading label="Loading settings…" />
       )}
       <div className="secondary-settings">
-        <ProviderWebsite />
       </div>
       <Credits usesTmdb={Boolean(settings?.provider_keys.tmdb)} />
     </section>

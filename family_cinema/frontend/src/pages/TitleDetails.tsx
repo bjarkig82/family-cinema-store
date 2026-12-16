@@ -6,9 +6,7 @@ import {
   type Detail,
   type Episode,
   type Kind,
-  type MediaRef,
   type Title,
-  type LibraryItem,
   type ReceiverSelection,
   type Rating,
   type ScreenwiseGuidance,
@@ -26,13 +24,6 @@ import {
   Notice,
 } from "../components/ui";
 import AvailabilityPanel from "../components/AvailabilityPanel";
-import ProviderWebsite, { FlixtorTitleLinks } from "../components/ProviderWebsite";
-import {
-  useCast,
-  ReceiverPicker,
-  PlaybackStatus,
-} from "../components/ReceiverPicker";
-import ProgressStatus from "../components/ProgressStatus";
 import { isTitlePath, titleLink } from "../titleLinks";
 
 function CopyTitleLink({ path }: { path: string }) {
@@ -64,91 +55,6 @@ function CopyTitleLink({ path }: { path: string }) {
           <input readOnly value={manualLink} onFocus={(event) => event.currentTarget.select()} />
         </label>
       )}
-    </div>
-  );
-}
-
-function LocalMedia({
-  media,
-  preferred,
-}: {
-  media: MediaRef;
-  preferred?: ReceiverSelection | null;
-}) {
-  const library = useResource<LibraryItem[]>("library");
-  const cast = useCast(preferred);
-  const [chosen, setChosen] = useState("");
-  const copies =
-    library.data?.filter(
-      (i) => refKey(i.ref) === refKey(media) && i.state === "ready",
-    ) ?? [];
-  const item = copies.find((c) => c.id === chosen) ?? copies[0];
-  return (
-    <div className="panel">
-      <h2>
-        <Icon name="cast" />
-        Cast local media
-      </h2>
-      <p className="hint">
-        Play a complete file from your Home Assistant library.
-      </p>
-      <Notice message={library.error} retry={library.reload} />
-      {library.loading && <Loading />}
-      {copies.length > 1 && (
-        <label>
-          Library copy
-          <select value={item.id} onChange={(e) => setChosen(e.target.value)}>
-            {copies.map((i) => (
-              <option key={i.id} value={i.id}>
-                {i.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {copies.length === 1 && <p>{item.name}</p>}
-      {library.data && !item && (
-        <p>
-          No matching local file.{" "}
-          <Link
-            to={
-              "/downloads?" +
-              new URLSearchParams({ ref: JSON.stringify(media) })
-            }
-          >
-            Import a file
-          </Link>
-        </p>
-      )}
-      {item && !item.cast_candidate && <p>{item.cast_reason}</p>}
-      <ReceiverPicker cast={cast} />
-      <div className="button-row">
-        <button
-          className="primary"
-          disabled={!item?.cast_candidate || !cast.canStart}
-          onClick={() => cast.start(item.id)}
-        >
-          <Icon name="cast" />
-          Cast
-        </button>
-      </div>
-      <ProgressStatus media={media}>
-        {(resume) =>
-          resume && (
-            <button
-              disabled={
-                !item?.cast_candidate ||
-                !cast.canStart ||
-                !(Number(cast.selected?.supported_features) & 2)
-              }
-              onClick={() => cast.start(item.id, true)}
-            >
-              Resume
-            </button>
-          )
-        }
-      </ProgressStatus>
-      <PlaybackStatus cast={cast} />
     </div>
   );
 }
@@ -341,12 +247,10 @@ export default function TitleDetails({
                   View on TMDB <Icon name="external" />
                 </External>
               </AvailabilityPanel>
-              <FlixtorTitleLinks title={title.ref} name={title.title} preferred={preferred} />
               <DetailsRatings key={ratingsPath} path={ratingsPath}
                 heading={selected ? "Episode ratings" : kind === "tv" ? "Series ratings" : "Ratings"}
                 ratings={selected ? episodeRatings : { ...ratings, data: refreshedSeries ?? ratings.data }}
                 onUpdated={selected ? undefined : setRefreshedSeries} />
-              <ProviderWebsite title={title.ref} />
               <Notice
                 message={error || watchlist.error}
                 retry={watchlist.error ? watchlist.reload : undefined}
@@ -367,17 +271,6 @@ export default function TitleDetails({
                 screenwise={screenwise.data}
                 commonSense={guidance}
               />
-              {kind === "movie" || selected ? (
-                <LocalMedia
-                  key={refKey(media)}
-                  media={media}
-                  preferred={preferred}
-                />
-              ) : (
-                <p className="panel">
-                  Select an episode to match local media and household progress.
-                </p>
-              )}
             </div>
           </div>
           <Credit source={title.attribution} />

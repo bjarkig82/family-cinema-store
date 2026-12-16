@@ -1,13 +1,25 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { errorText } from "../api/client";
 import { streamingAction, type StreamingChoice, type StreamingOptions, type StreamingReceiver } from "../api/streaming";
 import { useResource } from "../api/useResource";
 import { External, Loading, Notice, safeLink } from "./ui";
 import { CastSelector } from "./CastSelector";
-import type { ReceiverSelection } from "../types";
+import { titlePath, type FlixtorLookup, type ReceiverSelection, type TitleRef } from "../types";
 
 type Lookup = { kind: "movie" | "tv"; id: number; season?: number; episode?: number; region: string };
 const categories = { flatrate: "Subscription", free: "Free", ads: "Ad-supported", rent: "Rent", buy: "Buy" };
+
+function flixtorWatchUrl(value: string, kind: TitleRef["kind"]) {
+  // The lookup has already checked the host against the configured Flixtor origin.
+  try {
+    const url = new URL(value);
+    const watch = /^\/watch\/(movie|tv)\/[1-9][0-9]*\/[^/]+$/.exec(url.pathname);
+    if (url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash && watch?.[1] === kind)
+      return url.href;
+  } catch {
+    // Ignore malformed lookup URLs.
+  }
+}
 
 function publicNetflixTitle(raw: string) {
   // Send only the public title ID. A shared link can include tracking parameters.
@@ -126,26 +138,33 @@ function OfferDetails({ choice, lookup, admin, receiver, reload }: {
   );
 }
 
-function Listings({ lookup, selected, select, target, selectTarget, reload, preferred }: {
-  lookup: Lookup; selected: string; select: (value: string) => void; target: string; selectTarget: (id: string) => void; reload: () => void;
+function Listings({ lookup, fallback, flixtor, series, selected, select, target, selectTarget, reload, preferred }: {
+  lookup: Lookup | null; fallback: ReactNode; flixtor?: string; series: boolean;
+  selected: string; select: (value: string) => void; target: string; selectTarget: (id: string) => void; reload: () => void;
   preferred?: ReceiverSelection | null;
 }) {
-  const query = new URLSearchParams(Object.entries(lookup).map(([key, value]) => [key, String(value)]));
-  const options = useResource<StreamingOptions>("streaming/options?" + query);
-  const eligible = !options.error && options.data?.can_manage && options.data.region === lookup.region && options.data.choices.length > 0;
+  const query = lookup && new URLSearchParams(Object.entries(lookup).map(([key, value]) => [key, String(value)]));
+  const options = useResource<StreamingOptions>(query && "streaming/options?" + query);
+  const regional = !options.error && options.data?.region === lookup?.region ? options.data : undefined;
+  const choices = regional?.choices ?? [];
+  const flixtorSelected = !!flixtor && selected === "flixtor";
+  const eligible = regional?.can_manage && choices.length > 0 && !flixtorSelected;
   const receivers = useResource<StreamingReceiver[]>(eligible ? "streaming/receivers" : null, 30000);
-  if (options.loading) return <Loading />;
-  if (options.error) return <Notice message={options.error} retry={options.reload} />;
-  if (options.data?.region !== lookup.region || !options.data.choices?.length)
+  if (!flixtor && choices.length === 0) {
+    if (!lookup) return fallback;
+    if (options.loading) return <Loading />;
+    if (options.error) return <Notice message={options.error} retry={options.reload} />;
     return <p>No current service choices for this selection in {lookup.region}.</p>;
-  const choice = options.data.choices.find(c => String(c.provider_id) === selected);
+  }
+  const choice = choices.find(c => String(c.provider_id) === selected);
   const receiver = !receivers.error ? receivers.data?.find(r => r.registry_id === target && !["unknown", "unavailable", "disconnected", "standby"].includes(r.state)) : undefined;
-  const sorted = [...options.data.choices].sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name));
+  const sorted = [...choices].sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name));
   return (
     <>
       <div className="watch-tv-selectors"><label>Streaming service
-        <select value={choice ? selected : ""} onChange={event => select(event.target.value)}>
+        <select value={choice || flixtorSelected ? selected : ""} onChange={event => select(event.target.value)}>
           <option value="">Choose a service</option>
+          {flixtor && <option value="flixtor">Flixtor</option>}
           {sorted.map(c => <option key={c.provider_id} value={c.provider_id}>
             {c.name} · {c.offer_types.map(type => categories[type]).join(" / ")}{c.configured && " · Household service"}
           </option>)}
@@ -153,18 +172,29 @@ function Listings({ lookup, selected, select, target, selectTarget, reload, pref
       </label>
       {eligible && <PlaybackTargets receivers={receivers} value={receiver?.registry_id ?? ""} onChange={selectTarget} preferred={preferred} />}
       </div>
-      {choice && <OfferDetails key={choice.provider_id} choice={choice} lookup={lookup} admin={options.data.can_manage} receiver={receiver} reload={reload} />}
+      {flixtorSelected && <p><a href={flixtor} target="_blank" rel="noopener noreferrer">
+        {series ? "Open series on Flixtor" : "Open on Flixtor"}
+      </a></p>}
+      {choice && lookup && regional && <OfferDetails key={lookup.region + ":" + choice.provider_id} choice={choice} lookup={lookup} admin={regional.can_manage} receiver={receiver} reload={reload} />}
+      {options.error && <Notice message={options.error} retry={options.reload} />}
     </>
   );
 }
 
-export default function StreamingChoices({ lookup, preferred }: { lookup: Lookup; preferred?: ReceiverSelection | null }) {
+export default function StreamingChoices({ title, lookup, fallback, preferred }: {
+  title: TitleRef; lookup: Lookup | null; fallback: ReactNode; preferred?: ReceiverSelection | null;
+}) {
+  const result = useResource<FlixtorLookup>("flixtor/title/" + titlePath(title));
+  const url = result.data?.status === "found" ? result.data.url : undefined;
+  const flixtor = url ? flixtorWatchUrl(url, title.kind) : undefined;
   const [selected, select] = useState("");
   const [target, selectTarget] = useState("");
   const [revision, setRevision] = useState(0);
   return (
     <div className="streaming-choices">
-      <Listings key={revision} lookup={lookup} preferred={preferred} selected={selected} select={select} target={target} selectTarget={selectTarget} reload={() => setRevision(n => n + 1)} />
+      <Listings key={revision} lookup={lookup} fallback={fallback} flixtor={flixtor} series={title.kind === "tv"}
+        preferred={preferred} selected={selected} select={select} target={target} selectTarget={selectTarget}
+        reload={() => setRevision(n => n + 1)} />
     </div>
   );
 }
