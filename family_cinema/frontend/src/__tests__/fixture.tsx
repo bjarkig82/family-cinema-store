@@ -74,6 +74,7 @@ export function mount(route: string, handler: Handler = () => undefined) {
         profile: {id: "fixture", is_admin: true},
         settings,
         "settings/flixtor": {can_manage: false},
+        "settings/plex": {can_manage: false},
         "settings/streaming": {services: [], enabled_services: [], saved_links: [], can_manage: false},
         watchlist: [],
         library: [item],

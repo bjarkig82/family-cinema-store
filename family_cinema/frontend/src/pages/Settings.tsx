@@ -4,6 +4,7 @@ import { apiFetch, errorText, send } from "../api/client";
 import { useResource } from "../api/useResource";
 import ProviderConnections from "../components/ProviderConnections";
 import FlixtorSettings from "../components/FlixtorSettings";
+import PlexSettings from "../components/PlexSettings";
 import StreamingServiceSettings from "../components/StreamingServiceSettings";
 import StateTransfer from "../components/StateTransfer";
 import ImdbRatingsCache from "../components/ImdbRatingsCache";
@@ -449,6 +450,7 @@ function Editor({
           canTest={!providers.error && providers.data?.some(p => p.can_manage) === true} />
         <ProviderConnections providers={providers} />
         <FlixtorSettings />
+        <PlexSettings />
         <StreamingServiceSettings />
         {!providers.error && providers.data?.some(p => p.can_manage === true) && (
           <>

@@ -41,6 +41,16 @@ Open **Now Playing** on any device signed into the Home Assistant account that s
 
 The Home Assistant Cast connection currently reports no subtitle or audio-track controls to Family Cinema. When the TV switches to another title or Family Cinema loses the session, the remote disables playback controls. Restarting Family Cinema clears its active Flixtor session records.
 
+### Plex shared libraries
+
+As a Home Assistant administrator, open **Settings → Plex account → Connect Plex**. Choose **Continue to Plex sign-in** and approve Family Cinema in Plex. Return to Settings and choose **Check Plex connection**.
+
+On a title page, choose **Watch on TV → Plex → Open in Plex**. Family Cinema searches the movie and TV libraries available to the linked account, including shared libraries. Plex appears when it can confirm the movie, series, or selected episode. The link opens the matching item in Plex Web on your current device. Use a Plex session with access to that item and press Play there.
+
+The Home Assistant app must be able to reach the Plex server over HTTPS. Matching needs an external ID supported by both catalogues, so a title with missing or conflicting IDs may need to be found in Plex itself. Remote playback follows [Plex’s remote playback requirements](https://support.plex.tv/articles/requirements-for-remote-playback-of-personal-media/).
+
+Family Cinema encrypts the linked account token in its private app database using a separate key in the app data directory. App state transfers exclude that connection. Choose **Disconnect Plex** to remove the saved token and its viewing options. You can manage Plex’s app authorization under **Authorized Devices** in Plex.
+
 ## Household streaming services
 
 Choose your household's services in **Settings**. These preferences help you choose between competing offers. Sign in and manage subscriptions, rentals and purchases in the provider's own app. New installations use Iceland (IS) for availability. Existing installations keep their saved region.

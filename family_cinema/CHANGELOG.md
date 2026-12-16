@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.35
+
+- Let a Home Assistant administrator link a Plex account in **Settings → Plex account**.
+- Show Plex to everyone in the household when the linked account can access a matching movie, series, or selected episode, including matches from shared libraries.
+- Open the matching item in Plex on the device you are browsing from. Press Play in Plex with an account that has access.
+
 ## 0.1.34
 
 - Let regular Home Assistant users cast matched Flixtor movies from **Watch on TV** when the household Flixtor account is enabled.

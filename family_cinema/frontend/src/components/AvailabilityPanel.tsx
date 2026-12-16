@@ -93,7 +93,7 @@ export default function AvailabilityPanel({
       {watchOpen && (
         <section className="watch-tv-panel" id={watchPanelId} aria-label="Watch on TV">
           <StreamingChoices
-            title={titleOf(media)}
+            media={media}
             preferred={preferred}
             lookup={canChoose && !busy && !result.loading && !error
               ? { ...availabilityArgs(media), region: regional.region } : null}

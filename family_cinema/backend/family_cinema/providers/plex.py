@@ -1,0 +1,287 @@
+"""Plex-hosted authorization and read-only lookups of library items."""
+from dataclasses import dataclass
+from time import monotonic
+import re
+from urllib.parse import quote, urlencode
+
+import httpx
+from pydantic import BaseModel, SecretStr
+
+from ..models import EpisodeRef, TitleDetail
+from .budget import ProviderBudget
+from .private_http import private_http
+
+WEB = "https://app.plex.tv"
+CLOUD = "https://plex.tv/api/v2"
+RESOURCES = "https://clients.plex.tv/api/v2/resources"
+PAGE_SIZE = 50
+IDENTIFIER = re.compile(r"[a-zA-Z0-9_-]{1,128}")
+ACCESS_VALUE = re.compile(r"[a-zA-Z0-9_-]{1,256}")
+RATING_KEY = re.compile(r"[1-9][0-9]{0,19}")
+EXTERNAL_GUID = re.compile(
+    r"(imdb|tmdb|tvdb|com\.plexapp\.agents\.(?:imdb|themoviedb|thetvdb))://(tt[0-9]+|[0-9]+)(?:\?.*)?"
+)
+LEGACY_AGENTS = {
+    "com.plexapp.agents.imdb": "imdb",
+    "com.plexapp.agents.themoviedb": "tmdb",
+    "com.plexapp.agents.thetvdb": "tvdb",
+}
+
+
+class PlexUnavailable(Exception):
+    """Plex could not answer this request."""
+
+
+class PlexUnauthorized(PlexUnavailable):
+    """Plex rejected the account token."""
+
+
+class PlexAuthorizationExpired(PlexUnavailable):
+    """Plex no longer recognizes this PIN."""
+
+
+@dataclass(frozen=True)
+class PlexPin:
+    id: int
+    code: str
+    expires: float
+
+    def url(self, client_id: str) -> str:
+        return WEB + "/auth#?" + urlencode({
+            "clientID": client_id, "code": self.code, "context[device][product]": "Family Cinema",
+        })
+
+
+@dataclass(frozen=True)
+class PlexServer:
+    id: str
+    name: str
+    token: SecretStr
+    origins: tuple[str, ...]
+
+
+class PlexMatch(BaseModel):
+    url: str
+    server: str
+
+
+def _matches(value, pattern: re.Pattern) -> bool:
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _rating_key(value) -> str | None:
+    key = str(value)
+    return key if RATING_KEY.fullmatch(key) else None
+
+
+def _connection(connection: dict) -> tuple[int, str] | None:
+    raw = connection.get("uri")
+    if not isinstance(raw, str) or not 1 <= len(raw) <= 512 or any(c.isspace() for c in raw):
+        return None
+    try:
+        url = httpx.URL(raw)
+    except (httpx.InvalidURL, ValueError):
+        return None
+    # Send server tokens only to Plex certificate hosts advertised by Plex.
+    # Cleartext endpoints and redirects cannot carry credentials.
+    if (url.scheme != "https" or url.userinfo or url.path != "/" or url.query or url.fragment
+            or not (url.host.endswith(".plex.direct") or url.host == "relay.plex.tv")):
+        return None
+    priority = 2 if connection.get("relay") is True else 0 if connection.get("local") is True else 1
+    return priority, str(url).rstrip("/")
+
+
+def _servers(payload: list) -> list[PlexServer]:
+    servers = {}
+    for row in payload:
+        if not isinstance(row, dict) or "server" not in str(row.get("provides", "")).split(","):
+            continue
+        server_id, token = row.get("clientIdentifier"), row.get("accessToken")
+        if not _matches(server_id, IDENTIFIER) or not _matches(token, ACCESS_VALUE):
+            continue
+        connections = row.get("connections", [])
+        if not isinstance(connections, list):
+            continue
+        candidates = (_connection(connection) for connection in connections if isinstance(connection, dict))
+        origins = tuple(dict.fromkeys(origin for _, origin in sorted(c for c in candidates if c)))
+        name = row.get("name")
+        servers[server_id] = PlexServer(
+            server_id, name[:120] if isinstance(name, str) and name.strip() else "Plex", SecretStr(token), origins,
+        )
+    return list(servers.values())
+
+
+def _container(payload: dict) -> dict:
+    node = payload.get("MediaContainer") if isinstance(payload, dict) else None
+    if not isinstance(node, dict):
+        raise PlexUnavailable
+    return node
+
+
+def _entries(node: dict, field: str) -> list[dict]:
+    rows = node.get(field, [])
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise PlexUnavailable
+    return rows
+
+
+def _same_title(item: dict, expected: dict[str, str]) -> bool:
+    values = _entries(item, "Guid")
+    matched = False
+    for value in [item.get("guid"), *(entry.get("id") for entry in values)]:
+        guid = EXTERNAL_GUID.fullmatch(value) if isinstance(value, str) else None
+        if guid:
+            provider = LEGACY_AGENTS.get(guid[1], guid[1])
+            if provider in expected:
+                if guid[2] != expected[provider]:
+                    return False
+                matched = True
+    return matched
+
+
+class PlexClient:
+    def __init__(self, transport: httpx.BaseTransport | None = None):
+        self.http = httpx.Client(transport=transport, follow_redirects=False, trust_env=False)
+
+    def close(self):
+        self.http.close()
+
+    def _json(self, method: str, url: str, client_id: str, budget: ProviderBudget, *,
+              token: SecretStr | None = None, params: dict | None = None, headers: dict | None = None):
+        request_headers = {
+            "Accept": "application/json",
+            "X-Plex-Client-Identifier": client_id,
+            "X-Plex-Product": "Family Cinema",
+            **(headers or {}),
+        }
+        if token is not None:
+            request_headers["X-Plex-Token"] = token.get_secret_value()
+        try:
+            with private_http(), self.http.stream(
+                method, url, headers=request_headers, params=params, timeout=budget.timeout(3),
+            ) as response:
+                response.raise_for_status()
+                return budget.read_json(response)
+        except httpx.HTTPStatusError as error:
+            if url == RESOURCES and error.response.status_code == 401:
+                raise PlexUnauthorized from None
+            if url.startswith(CLOUD + "/pins/") and error.response.status_code in (404, 410):
+                raise PlexAuthorizationExpired from None
+            raise PlexUnavailable from None
+        except (httpx.HTTPError, ValueError):
+            raise PlexUnavailable from None
+
+    def start(self, client_id: str) -> PlexPin:
+        payload = self._json("POST", CLOUD + "/pins", client_id, ProviderBudget(), params={"strong": "true"})
+        if not isinstance(payload, dict):
+            raise PlexUnavailable
+        pin_id, code, seconds = payload.get("id"), payload.get("code"), payload.get("expiresIn")
+        if (type(pin_id) is not int or pin_id < 1 or not _matches(code, ACCESS_VALUE)
+                or type(seconds) is not int or seconds < 1):
+            raise PlexUnavailable
+        return PlexPin(pin_id, code, monotonic() + min(seconds, 1800))
+
+    def token(self, client_id: str, pin: PlexPin) -> SecretStr | None:
+        if pin.expires <= monotonic():
+            raise PlexAuthorizationExpired
+        payload = self._json("GET", f"{CLOUD}/pins/{pin.id}", client_id, ProviderBudget())
+        if not isinstance(payload, dict) or payload.get("id") != pin.id or payload.get("code") != pin.code:
+            raise PlexUnavailable
+        token = payload.get("authToken")
+        if token is None:
+            return None
+        if not _matches(token, ACCESS_VALUE):
+            raise PlexUnavailable
+        return SecretStr(token)
+
+    def _items(self, url: str, client_id: str, server: PlexServer, budget: ProviderBudget, params=None):
+        offset = 0
+        while True:
+            node = _container(self._json("GET", url, client_id, budget, token=server.token, params=params, headers={
+                "X-Plex-Container-Start": str(offset), "X-Plex-Container-Size": str(PAGE_SIZE),
+            }))
+            rows = _entries(node, "Metadata")
+            if node.get("offset", offset) != offset:
+                raise PlexUnavailable
+            yield from rows
+            offset += len(rows)
+            total = node.get("totalSize")
+            if not rows or (offset >= total if type(total) is int else len(rows) < PAGE_SIZE):
+                return
+
+    def _sections(self, server: PlexServer, client_id: str, budget: ProviderBudget):
+        for origin in server.origins:
+            try:
+                sections = _container(self._json("GET", origin + "/library/sections", client_id, budget,
+                                                 token=server.token))
+                return origin, _entries(sections, "Directory")
+            except PlexUnavailable:
+                continue
+        raise PlexUnavailable
+
+    def _episode(self, origin: str, client_id: str, server: PlexServer, budget: ProviderBudget,
+                 key: str, episode: EpisodeRef) -> str | None:
+        for row in self._items(f"{origin}/library/metadata/{key}/allLeaves", client_id, server, budget):
+            if (row.get("type") == "episode" and row.get("parentIndex") == episode.season
+                    and row.get("index") == episode.episode and str(row.get("grandparentRatingKey", key)) == key):
+                if episode_key := _rating_key(row.get("ratingKey")):
+                    return episode_key
+        return None
+
+    def _server_matches(self, server: PlexServer, client_id: str, budget: ProviderBudget,
+                        detail: TitleDetail, episode: EpisodeRef | None) -> tuple[set[str], bool]:
+        origin, sections = self._sections(server, client_id, budget)
+        kind = "movie" if detail.ref.kind == "movie" else "show"
+        ids = {"tmdb": str(detail.ref.tmdb_id)}
+        if detail.external_ids.imdb_id:
+            ids["imdb"] = detail.external_ids.imdb_id
+        if detail.external_ids.tvdb_id and kind == "show":
+            ids["tvdb"] = str(detail.external_ids.tvdb_id)
+        titles = list(dict.fromkeys(title for title in (detail.title, detail.original_title) if title))
+        items = set()
+        incomplete = False
+        for section in sections:
+            key = _rating_key(section.get("key"))
+            if section.get("type") != kind or not key:
+                continue
+            try:
+                for title in titles:
+                    for row in self._items(f"{origin}/library/sections/{key}/all", client_id, server, budget,
+                                           {"title": title, "includeGuids": 1}):
+                        if row.get("type") == kind and _same_title(row, ids):
+                            if item := _rating_key(row.get("ratingKey")):
+                                items.add(item)
+            except PlexUnavailable:
+                incomplete = True
+        if episode is None:
+            return items, incomplete
+        episodes = set()
+        for show in sorted(items):
+            try:
+                if key := self._episode(origin, client_id, server, budget, show, episode):
+                    episodes.add(key)
+            except PlexUnavailable:
+                incomplete = True
+        return episodes, incomplete
+
+    def lookup(self, client_id: str, token: SecretStr, detail: TitleDetail,
+               episode: EpisodeRef | None) -> tuple[list[PlexMatch], bool]:
+        budget = ProviderBudget()
+        payload = self._json("GET", RESOURCES, client_id, budget, token=token,
+                             params={"includeHttps": 1, "includeRelay": 1, "includeIPv6": 1})
+        if not isinstance(payload, list):
+            raise PlexUnavailable
+        matches = []
+        incomplete = False
+        for server in _servers(payload):
+            try:
+                keys, partial = self._server_matches(server, client_id, budget, detail, episode)
+                for key in sorted(keys):
+                    path = quote(f"/library/metadata/{key}", safe="")
+                    matches.append(PlexMatch(
+                        server=server.name, url=f"{WEB}/desktop/#!/server/{server.id}/details?key={path}",
+                    ))
+                incomplete |= partial
+            except PlexUnavailable:
+                incomplete = True
+        return matches, incomplete

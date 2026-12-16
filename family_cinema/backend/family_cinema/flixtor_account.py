@@ -3,7 +3,6 @@ from datetime import UTC, datetime
 from hashlib import sha256
 import os
 from pathlib import Path
-from tempfile import mkstemp
 from typing import Literal
 
 from cryptography.exceptions import InvalidTag
@@ -12,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, StrictBo
 from sqlalchemy import CheckConstraint, DateTime, LargeBinary, String, text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from .credentials import credential_cipher
 from .db import Base
 
 
@@ -84,36 +84,8 @@ def public_settings(account: FlixtorAccount | None) -> FlixtorSettings:
 
 
 def _cipher(data_dir: Path, *, create: bool = False) -> AESGCM:
-    path = data_dir / "flixtor.key"
     try:
-        try:
-            with path.open("rb") as key_file:
-                key = key_file.read(33)
-        except FileNotFoundError:
-            if not create:
-                raise
-            # The SQLite write transaction serializes all account writers before
-            # provisioning the key. Publish only a complete, flushed key file.
-            key = AESGCM.generate_key(bit_length=256)
-            descriptor, temporary_name = mkstemp(dir=data_dir, prefix=".flixtor-")
-            temporary = Path(temporary_name)
-            try:
-                with os.fdopen(descriptor, "wb") as key_file:
-                    key_file.write(key)
-                    key_file.flush()
-                    os.fsync(key_file.fileno())
-                temporary.replace(path)
-                if os.name == "posix":
-                    directory = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY)
-                    try:
-                        os.fsync(directory)
-                    finally:
-                        os.close(directory)
-            finally:
-                temporary.unlink(missing_ok=True)
-        if len(key) != 32:
-            raise ValueError("Invalid key length")
-        return AESGCM(key)
+        return credential_cipher(data_dir / "flixtor.key", create=create)
     except (OSError, ValueError):
         raise FlixtorCredentialError("Flixtor credential storage is unavailable.") from None
 

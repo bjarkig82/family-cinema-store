@@ -1,0 +1,169 @@
+"""Household Plex settings and provider links for a film, series, or episode."""
+from dataclasses import dataclass
+from threading import Lock
+from time import monotonic
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, HTTPException, Path, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import text, update
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
+
+from ..catalogue import ProviderError
+from ..identity import Admin, account
+from ..models import EpisodeRef, TitleKind, TitleRef
+from ..plex_account import (
+    PlexAccount, PlexCredentialError, PlexStatus, plex_client_id, read_plex_token, save_plex_token,
+)
+from ..providers.budget import QUEUE_SECONDS
+from ..providers.plex import PlexAuthorizationExpired, PlexMatch, PlexPin, PlexUnauthorized, PlexUnavailable
+from .catalogue import Service, TMDBID
+
+router = APIRouter(prefix="/api")
+SETTINGS = "/settings/plex"
+Season = Annotated[int, Path(ge=0, le=2**31 - 1)]
+Episode = Annotated[int, Path(gt=0, le=2**31 - 1)]
+
+
+class PlexSettings(BaseModel):
+    status: PlexStatus = "disconnected"
+    can_manage: bool
+    authorization_url: str | None = None
+
+
+class PlexLookup(BaseModel):
+    status: Literal["found", "not_found", "disconnected", "unavailable"]
+    matches: list[PlexMatch] = Field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Authorization:
+    owner: str
+    client_id: str
+    pin: PlexPin
+
+
+class PlexAuthorization:
+    def __init__(self):
+        self.lock = Lock()
+        self.pending: Authorization | None = None
+
+    def active(self) -> Authorization | None:
+        if self.pending and self.pending.pin.expires <= monotonic():
+            self.pending = None
+        return self.pending
+
+
+def _settings(state, owner: str | None, active: Authorization | None) -> PlexSettings:
+    with state.session_factory() as session:
+        row = session.get(PlexAccount, 1)
+        return PlexSettings(
+            status=row.status if row else "disconnected",
+            can_manage=owner is not None,
+            authorization_url=active.pin.url(active.client_id) if active and active.owner == owner else None,
+        )
+
+
+@router.get(SETTINGS, response_model=PlexSettings)
+def settings(request: Request, admin: Admin):
+    if not admin:
+        return PlexSettings(can_manage=False)
+    state = request.app.state
+    try:
+        with state.plex_authorization.lock:
+            return _settings(state, account(request).id, state.plex_authorization.active())
+    except SQLAlchemyError:
+        raise HTTPException(503, "Plex credential storage is unavailable.") from None
+
+
+def _change_settings(state, owner: str, method: str) -> PlexSettings:
+    flow = state.plex_authorization
+    if not flow.lock.acquire(timeout=QUEUE_SECONDS):
+        raise HTTPException(503, "Another Plex settings request is still running. Try again shortly.")
+    try:
+        active = flow.active()
+        if method == "DELETE":
+            with state.session_factory.begin() as session:
+                session.execute(update(PlexAccount).values(
+                    token_ciphertext=None, reauthorization_required=False,
+                ))
+            flow.pending = None
+        elif method == "POST":
+            if active and active.owner != owner:
+                raise HTTPException(409, "Another administrator is connecting Plex. Try again after they finish.")
+            if not active:
+                with state.session_factory.begin() as session:
+                    client_id = plex_client_id(session)
+                flow.pending = Authorization(owner, client_id, state.plex.start(client_id))
+        elif active and active.owner == owner:
+            try:
+                token = state.plex.token(active.client_id, active.pin)
+            except PlexAuthorizationExpired:
+                flow.pending = None
+            else:
+                if token is not None:
+                    with state.session_factory.begin() as session:
+                        session.execute(text("BEGIN IMMEDIATE"))
+                        row = session.get(PlexAccount, 1)
+                        if row is None or row.client_id != active.client_id:
+                            raise HTTPException(409, "The Plex settings changed. Start a new connection.")
+                        save_plex_token(session, state.settings.data_dir, row, token)
+                    flow.pending = None
+        return _settings(state, owner, flow.pending)
+    except (PlexCredentialError, SQLAlchemyError):
+        raise HTTPException(503, "Plex credential storage is unavailable.") from None
+    except PlexUnavailable:
+        raise HTTPException(503, "Plex sign-in is temporarily unavailable. Try again shortly.") from None
+    finally:
+        flow.lock.release()
+
+
+@router.api_route(SETTINGS, methods=["POST", "PUT", "DELETE"], response_model=PlexSettings)
+async def change_settings(request: Request, admin: Admin):
+    if not admin or request.headers.get("x-family-cinema-plex") != "1":
+        raise HTTPException(403, "Use Family Cinema Settings as an administrator to manage Plex.")
+    if request.query_params:
+        raise HTTPException(422, "Plex settings actions take no parameters.")
+    async for chunk in request.stream():
+        if chunk:
+            raise HTTPException(422, "Plex settings actions take no parameters.")
+    return await run_in_threadpool(_change_settings, request.app.state, account(request).id, request.method)
+
+
+def _lookup(request: Request, service: Service, ref: TitleRef, episode: EpisodeRef | None = None) -> PlexLookup:
+    state = request.app.state
+    try:
+        with state.session_factory() as session:
+            row = session.get(PlexAccount, 1)
+            if row is None or row.token_ciphertext is None:
+                return PlexLookup(status="disconnected")
+            token = read_plex_token(row, state.settings.data_dir)
+        detail = service.get_cached_detail(ref) or service.detail(ref)
+        try:
+            matches, incomplete = state.plex.lookup(row.client_id, token, detail, episode)
+        except PlexUnauthorized:
+            with state.session_factory.begin() as session:
+                session.execute(update(PlexAccount).where(PlexAccount.token_ciphertext == row.token_ciphertext)
+                                .values(token_ciphertext=None, reauthorization_required=True))
+            return PlexLookup(status="disconnected")
+        with state.session_factory() as session:
+            current = session.get(PlexAccount, 1)
+            if current is None or current.token_ciphertext != row.token_ciphertext:
+                return PlexLookup(status="disconnected")
+        if matches:
+            return PlexLookup(status="found", matches=matches)
+        return PlexLookup(status="unavailable" if incomplete else "not_found")
+    except (PlexCredentialError, PlexUnavailable, ProviderError, SQLAlchemyError):
+        return PlexLookup(status="unavailable")
+
+
+@router.get("/plex/title/{kind}/{tmdb_id}", response_model=PlexLookup)
+def title(request: Request, kind: TitleKind, tmdb_id: TMDBID, service: Service):
+    return _lookup(request, service, TitleRef(kind=kind, tmdb_id=tmdb_id))
+
+
+@router.get("/plex/title/tv/{tmdb_id}/{season}/{episode}", response_model=PlexLookup)
+def episode_title(request: Request, tmdb_id: TMDBID, season: Season, episode: Episode, service: Service):
+    ref = TitleRef(kind="tv", tmdb_id=tmdb_id)
+    return _lookup(request, service, ref, EpisodeRef(series=ref, season=season, episode=episode))

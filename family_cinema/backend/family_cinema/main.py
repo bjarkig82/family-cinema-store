@@ -18,6 +18,7 @@ from .api.availability import router as availability_router
 from .api.connections import router as connections_router
 from .api.flixtor import router as flixtor_router
 from .api.flixtor_settings import router as flixtor_settings_router
+from .api.plex import PlexAuthorization, router as plex_router
 from .api.provider_checks import router as provider_checks_router
 from .api.imdb_cache import router as imdb_cache_router
 from .api.state_transfer import router as state_transfer_router
@@ -44,6 +45,7 @@ from .api.progress import router as progress_router
 from .ratings import RatingAdapter
 from .providers.commonsense import CommonSenseSync, PROVIDER as COMMON_SENSE, public_sync_state
 from .providers.flixtor import FlixtorService
+from .providers.plex import PlexClient
 from .providers.screenwise import ScreenwiseClient
 from .providers.imdb_snapshot import IMDbSnapshot
 from .imdb_cache import IMDbCacheService
@@ -63,10 +65,13 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                imdb_transport: httpx.BaseTransport | None = None,
                screenwise_transport: httpx.BaseTransport | None = None,
                common_sense_transport: httpx.AsyncBaseTransport | None = None,
-               flixtor_transport: httpx.BaseTransport | None = None) -> FastAPI:
+               flixtor_transport: httpx.BaseTransport | None = None,
+               plex_transport: httpx.BaseTransport | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.flixtor = FlixtorService(settings.flixtor_url, transport=flixtor_transport)
+        app.state.plex = PlexClient(plex_transport)
+        app.state.plex_authorization = PlexAuthorization()
         engine = create_database(settings.data_dir)
         try:
             migrate(engine)
@@ -138,6 +143,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                     pass
         finally:
             app.state.flixtor.close()
+            app.state.plex.close()
             engine.dispose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -265,6 +271,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     app.include_router(connections_router)
     app.include_router(flixtor_router)
     app.include_router(flixtor_settings_router)
+    app.include_router(plex_router)
     app.include_router(imdb_cache_router)
     app.include_router(state_transfer_router)
     app.include_router(streaming_router)
