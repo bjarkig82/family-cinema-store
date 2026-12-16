@@ -35,11 +35,19 @@ On a movie page, open **Experimental direct Cast**, choose a registered receiver
 
 For an OpenChromecast receiver running mpv or VLC, select **Receiver uses a native player (mpv or VLC)**. Native players fetch playlists directly and can read responses without browser CORS headers. Standard Chromecast playback uses the playlist CORS check.
 
+If your OpenChromecast receiver uses mpv and the CDN returns HTTP 429 during playback, use a receiver-specific `mpv.conf` to limit prefetch and fetch segments serially. Start with the lowest available rendition. This configuration was verified with OpenChromecast 1.0.5 and its bundled mpv. Restart the receiver after saving the file. [mpv configuration guide](https://mpv.io/manual/stable/#configuration-files)
+
+```ini
+cache-secs=6
+hls-bitrate=min
+demuxer-lavf-o=http_multiple=0,http_persistent=1,seg_max_retry=0
+```
+
 The result is **Cast requested**, not proof of playback. Check the TV. There is no automatic retry, local movie copy, managed remote session, playback progress, resume, subtitle handling or Family Cinema transport control for this stream. TV series/episodes, multiple different movie player IDs, DRM/encrypted key methods, live playlists and unsupported resource hosts are refused. Temporary provider failures are reported separately from unsupported media. **Open in Flixtor** remains the fallback.
 
 The signed HLS URL is resolved fresh and is not returned to React, cached, stored in Family Cinema's database or included in its application logs/state exports. It must be sent to Home Assistant Core and the selected receiver, however, and can appear in HA receiver state or diagnostics. Keep those systems and logs private and redact them from reports.
 
-Real Flixtor and physical Chromecast compatibility is unverified. Backend playlist prefetch, single-use/expiring URLs, receiver source IP, segment CORS, codecs and real rendition graphs can still prevent playback even when all automated checks pass. Use an authorized account/title for the [physical acceptance checklist](../docs/flixtor-integration/08-direct-cast-prototype.md), and do not manually add `vp=1` or weaken validation to force a failing stream.
+Physical Chromecast compatibility remains unverified. Backend playlist prefetch, single-use or expiring URLs, receiver source IP, segment CORS, codecs and rendition graphs can still prevent playback. Use an authorized account and title for the physical acceptance checklist, and keep the provider’s Cast flag and playlist validation in place. [Physical acceptance checklist](../docs/flixtor-integration/08-direct-cast-prototype.md)
 
 ## Household streaming services
 

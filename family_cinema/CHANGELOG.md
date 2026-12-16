@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.26
+
+- Document the verified OpenChromecast and mpv setup for native Flixtor movie casting, including how to limit HLS prefetch when the CDN returns HTTP 429.
+
 ## 0.1.25
 
 - Identify native-player Flixtor Cast requests as video so OpenChromecast enables picture output for HLS movies.
