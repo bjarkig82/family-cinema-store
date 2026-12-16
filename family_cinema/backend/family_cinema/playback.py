@@ -309,13 +309,16 @@ class PlaybackService:
         """Serialize a remote request with managed starts, but persist no session."""
         with self._reserve_start(receiver_id):
             async with self._commands:
+                allow_active = False
                 if replace_playback:
                     if not isinstance(media, RemoteMedia):
                         raise PlaybackError('Unsupported remote media target')
                     self._validate_remote_session(receiver_id, registry_id)
-                    stopped = await self.ha.stop_for_remote_cast(receiver_id, registry_id, before_send=before_send)
-                    if stopped is not None:
-                        await self._ordered_write(self._finish_replaced_session, stopped)
+                    current = await self.ha.stop_for_remote_cast(receiver_id, registry_id, before_send=before_send)
+                    if current is not None:
+                        allow_active = current.state in ACTIVE_STATES
+                        if not allow_active:
+                            await self._ordered_write(self._finish_replaced_session, current)
                 self._validate_remote_session(receiver_id)
 
                 def revalidate():
@@ -324,7 +327,7 @@ class PlaybackService:
                         before_send()
 
                 await self.ha.play_remote_media(receiver_id, registry_id, media,
-                                                before_send=revalidate)
+                                                allow_active=allow_active, before_send=revalidate)
 
     async def _start(self,item_id,receiver_id,registry_id,*,job_id=None,job_ref=None,job_root=None,resume=False):
         # Check the local identity first, before any HA traffic, then prove Core

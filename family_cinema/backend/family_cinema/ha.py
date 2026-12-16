@@ -238,6 +238,7 @@ class HAAdapter:
             raise HACommandUncertain('Home Assistant command outcome unknown')
 
     async def play_remote_media(self, receiver_id: str, registry_id: str, media: RemoteMedia, *,
+                                allow_active: bool = False,
                                 before_send: Callable[[], None] | None = None) -> None:
         """Dispatch one backend-resolved URL without creating a managed session.
 
@@ -250,10 +251,11 @@ class HAAdapter:
             media.validate()
         except ValueError:
             raise HAError('Unsupported remote media target') from None
+        allowed_states = READY_STATES | ACTIVE_STATES if allow_active else READY_STATES
         receiver = await self.receiver_state(receiver_id)
         if receiver.registry_id != registry_id:
             raise HAError('Cast receiver identity changed; select again')
-        if receiver.state not in READY_STATES:
+        if receiver.state not in allowed_states:
             raise HAError('Cast receiver is already in use')
         await self._confirm_registry(receiver_id, registry_id)
         if before_send is not None:
@@ -261,7 +263,7 @@ class HAAdapter:
         latest = await self.receiver_state(receiver_id)
         if latest.registry_id != registry_id:
             raise HAError('Cast receiver identity changed; select again')
-        if latest.state not in READY_STATES:
+        if latest.state not in allowed_states:
             raise HAError('Cast receiver is already in use')
         await self._confirm_registry(receiver_id, registry_id)
         result = await self._rest('POST', 'services/media_player/play_media', {
@@ -273,7 +275,7 @@ class HAAdapter:
 
     async def stop_for_remote_cast(self, receiver_id: str, registry_id: str, *,
                                    before_send: Callable[[], None] | None = None) -> PlayerState | None:
-        """Stop active playback once and return the receiver state after it stops."""
+        """Request Stop once and return the rechecked state, or None if already ready."""
         if before_send is not None:
             await asyncio.to_thread(before_send)
         receiver = await self.receiver_state(receiver_id)
@@ -298,7 +300,13 @@ class HAAdapter:
                         return current
                     await asyncio.sleep(0.25)
         except TimeoutError:
-            raise HAError('The receiver did not stop playback. Check the TV before retrying.') from None
+            # Some Cast apps acknowledge Stop while continuing to report an active session.
+            current = await self.receiver_state(receiver_id)
+            if current.registry_id != registry_id:
+                raise HAError('Cast receiver identity changed; select again') from None
+            if current.state not in READY_STATES | ACTIVE_STATES:
+                raise HAError('The receiver did not stop playback. Check the TV before retrying.') from None
+            return current
 
     async def list_receivers(self) -> list[Receiver]:
         return sorted((state.receiver() for state in await self._states() if state.supported_features & 512),

@@ -33,7 +33,7 @@ Flixtor passwords are write-only and encrypted in the app database with AES-256-
 
 On a matched movie, an administrator can choose **Watch on TV → Flixtor**, select a Cast device under **Playback target**, and choose **Cast movie (experimental)**. For an OpenChromecast receiver using mpv or VLC, select **Receiver uses a native player (mpv or VLC)** before casting.
 
-If the receiver is already playing, paused, or buffering and supports Stop, choose **Stop playback and cast**. Family Cinema prepares the movie stream first, then stops current playback on that receiver. It waits for Home Assistant to report the receiver ready before sending the movie.
+If the receiver is already playing, paused, or buffering and supports Stop, choose **Stop playback and cast**. Family Cinema prepares the movie stream first, then requests Stop. If an external Cast app still reports playback after acknowledging Stop, Family Cinema uses the movie Cast request to switch apps on that receiver.
 
 Family Cinema resolves a short-lived Cast stream and sends it to Home Assistant and the receiver. The URL can appear in Home Assistant receiver state or logs. After **Cast requested**, check playback on the TV. The browser link remains available for movies and series. [Experimental Cast troubleshooting](../docs/flixtor-integration/08-direct-cast-prototype.md)
 

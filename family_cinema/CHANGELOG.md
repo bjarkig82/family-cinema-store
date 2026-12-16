@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.30
+
+- Fix **Stop playback and cast** when an external Cast app such as Spotify acknowledges Stop but stays paused. Family Cinema sends the movie Cast request to switch apps on the selected receiver.
+
 ## 0.1.29
 
 - Add **Stop playback and cast** for Flixtor movies when the selected Cast receiver is playing, paused, or buffering and supports Stop.

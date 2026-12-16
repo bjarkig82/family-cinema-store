@@ -66,14 +66,23 @@ def test_explicit_stop_leaves_idle_and_unsupported_receivers_alone():
     asyncio.run(run())
 
 
-def test_explicit_stop_requires_playback_to_end(monkeypatch):
+def test_explicit_stop_reports_paused_when_cast_app_acknowledges_without_stopping(monkeypatch):
     async def run():
         fixture = ReplacingFixture()
         fixture.stop_clears_playback = False
         monkeypatch.setattr("family_cinema.ha.CAST_STOP_TIMEOUT", 0.02)
-        with pytest.raises(HAError, match="did not stop playback"):
-            await fixture.adapter().stop_for_remote_cast(CAST, REGISTRY)
+        result = await fixture.adapter().stop_for_remote_cast(CAST, REGISTRY)
+        assert result.state == "paused" and result.media_id == "previous-media"
         assert fixture.posts() == [("POST", "/core/api/services/media_player/media_stop", {"entity_id": CAST})]
+    asyncio.run(run())
+
+
+def test_active_takeover_still_refuses_unavailable_receiver():
+    async def run():
+        fixture = ReplacingFixture("unavailable")
+        with pytest.raises(HAError):
+            await fixture.adapter().play_remote_media(CAST, REGISTRY, MEDIA, allow_active=True)
+        assert not fixture.posts()
     asyncio.run(run())
 
 

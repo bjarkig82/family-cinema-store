@@ -1,6 +1,6 @@
 import { expect, test } from "./fixture";
 
-test("replaces paused playback with a matched Flixtor movie and keeps its browser link", async ({page, context, request}) => {
+test("takes over when an external Cast app acknowledges Stop but stays paused", async ({page, context, request}) => {
   const base = "/api/hassio_ingress/flixtor-fixture/";
   const url = "https://flixtor.vip/watch/movie/123/test-movie";
   await context.route(url, route => route.fulfill({body: "Flixtor movie fixture"}));

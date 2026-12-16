@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 import logging
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
@@ -27,7 +28,7 @@ class RemoteHA:
         self.before = None
         self.sent = False
 
-    async def play_remote_media(self, receiver_id, registry_id, media, *, before_send=None):
+    async def play_remote_media(self, receiver_id, registry_id, media, *, allow_active=False, before_send=None):
         self.receiver = (receiver_id, registry_id)
         if self.before is not None:
             self.before()
@@ -69,8 +70,12 @@ def test_api_requests_server_resolved_media_without_exposing_signature(settings,
         assert feed.manifest_calls == ["/hls/master", "/hls/720"]
 
 
-def test_api_replaces_paused_playback_after_validating_stream_and_releases_local_session(settings):
+@pytest.mark.parametrize("stop_clears_playback", [True, False])
+def test_api_only_releases_managed_session_after_verified_stop(settings, monkeypatch, stop_clears_playback):
     fixture = ReplacingFixture()
+    fixture.stop_clears_playback = stop_clears_playback
+    if not stop_clears_playback:
+        monkeypatch.setattr("family_cinema.ha.CAST_STOP_TIMEOUT", 0.02)
     app, feed = fixture_app(settings, fixture.adapter())
     with TestClient(app) as client:
         assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
@@ -90,6 +95,15 @@ def test_api_replaces_paused_playback_after_validating_stream_and_releases_local
 
         feed.manifest_status = 200
         response = client.post("/api/flixtor/cast", json=replacement, headers=HEADERS)
+        if not stop_clears_playback:
+            assert response.status_code == 409
+            assert fixture.posts() == [("POST", "/core/api/services/media_player/media_stop", {
+                "entity_id": BODY["receiver_id"],
+            })]
+            with app.state.session_factory() as session:
+                row = session.get(CastSessionRecord, "a" * 32)
+                assert row.active and row.status == "paused" and row.watch_status == "partial"
+            return
         assert response.status_code == 200, response.text
         assert response.json() == {"status": "requested"}
         assert fixture.posts() == [
@@ -102,6 +116,25 @@ def test_api_replaces_paused_playback_after_validating_stream_and_releases_local
         with app.state.session_factory() as session:
             row = session.get(CastSessionRecord, "a" * 32)
             assert not row.active and row.status == "ended" and row.watch_status == "partial"
+
+
+def test_api_replaces_external_paused_cast_after_stop_acknowledgment(settings, monkeypatch):
+    fixture = ReplacingFixture()
+    fixture.stop_clears_playback = False
+    monkeypatch.setattr("family_cinema.ha.CAST_STOP_TIMEOUT", 0.02)
+    app, _ = fixture_app(settings, fixture.adapter())
+    with TestClient(app) as client:
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        response = client.post("/api/flixtor/cast", json={**BODY, "replace_playback": True}, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"status": "requested"}
+        assert fixture.posts() == [
+            ("POST", "/core/api/services/media_player/media_stop", {"entity_id": BODY["receiver_id"]}),
+            ("POST", "/core/api/services/media_player/play_media", {
+                "entity_id": BODY["receiver_id"], "media_content_id": MEDIA_URL,
+                "media_content_type": "application/x-mpegURL",
+            }),
+        ]
 
 
 def test_api_does_not_cast_after_an_uncertain_stop(settings):

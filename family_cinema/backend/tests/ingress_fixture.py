@@ -47,12 +47,12 @@ class StreamingCatalogue(CatalogueFixture):
 class FlixtorReceiver(EventReceiver):
     def __init__(self):
         super().__init__()
-        self.states[0] = state(status="paused", content="previous-media")
+        self.states[0] = state(status="paused", content="previous-media", app_name="Spotify")
 
     def http(self, request):
         response = super().http(request)
-        if request.url.path == "/core/api/services/media_player/media_stop":
-            self.states[0] = state()
+        if request.url.path == "/core/api/services/media_player/play_media":
+            self.states[0] = state(status="playing", app_name="Default Media Receiver")
         return response
 
 
