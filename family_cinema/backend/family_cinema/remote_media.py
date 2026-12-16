@@ -22,9 +22,16 @@ class RemoteMedia:
     url: str = field(repr=False)
     media_type: RemoteMime
     allowed_hosts: tuple[str, ...] = field(repr=False)
+    native_player: bool = False
 
     def __post_init__(self):
         self.validate()
+
+    @property
+    def cast_content_type(self) -> str:
+        # OpenChromecast selects video output only for a video content type.
+        # mpv/VLC still detect the HLS format from the validated URL response.
+        return "video" if self.native_player and self.media_type == HLS else self.media_type
 
     def validate(self) -> None:
         invalid = ValueError("Unsupported remote media target")

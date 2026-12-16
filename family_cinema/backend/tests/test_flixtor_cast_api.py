@@ -98,6 +98,7 @@ def test_native_player_skips_only_playlist_cors(settings):
         response = client.post("/api/flixtor/cast", json=native_request, headers=HEADERS)
         assert response.json() == {"status": "requested"}
         assert ha.sent and ha.media.url == MEDIA_URL
+        assert ha.media.cast_content_type == "video"
 
 
 def test_api_requires_admin_and_enabled_account(settings):

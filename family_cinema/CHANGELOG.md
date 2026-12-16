@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.25
+
+- Identify native-player Flixtor Cast requests as video so OpenChromecast enables picture output for HLS movies.
+
 ## 0.1.24
 
 - Let administrators opt in to native-player mode for an experimental Flixtor Cast request to an mpv or VLC receiver. Native players can read playlists without browser CORS headers.

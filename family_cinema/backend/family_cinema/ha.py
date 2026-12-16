@@ -264,7 +264,7 @@ class HAAdapter:
         await self._confirm_registry(receiver_id, registry_id)
         result = await self._rest('POST', 'services/media_player/play_media', {
             'entity_id': receiver_id, 'media_content_id': media.url,
-            'media_content_type': media.media_type,
+            'media_content_type': media.cast_content_type,
         })
         if not isinstance(result, list):
             raise HACommandUncertain('Home Assistant command outcome unknown')

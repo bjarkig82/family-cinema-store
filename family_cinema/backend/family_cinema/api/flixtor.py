@@ -99,7 +99,7 @@ async def cast(request: Request, body: Body):
                 raise HTTPException(409, "Save and enable a Flixtor account before casting")
             media = request.app.state.flixtor.playback(
                 ref, _imdb_id(request, session, ref, deadline=deadline, required=True), credentials,
-                _sign_in_recorder(session), deadline=deadline, require_cors=not query.native_player)
+                _sign_in_recorder(session), deadline=deadline, native_player=query.native_player)
             if media is None:
                 raise HTTPException(
                     409, "Flixtor did not provide a compatible Cast-enabled stream. Use its own player.")

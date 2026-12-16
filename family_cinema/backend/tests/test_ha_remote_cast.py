@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -30,7 +31,8 @@ class RemoteFixture(HAFixture):
         return [call for call in self.calls if call[0] == "POST"]
 
 
-def test_remote_cast_dispatches_once_after_identity_and_authorization_checks():
+@pytest.mark.parametrize(("native_player", "cast_content_type"), [(False, HLS), (True, "video")])
+def test_remote_cast_dispatches_once_after_identity_and_authorization_checks(native_player, cast_content_type):
     async def run():
         fixture = RemoteFixture()
         checked = False
@@ -40,12 +42,13 @@ def test_remote_cast_dispatches_once_after_identity_and_authorization_checks():
             assert not fixture.posts()
             checked = True
 
-        await fixture.adapter().play_remote_media(CAST, REGISTRY, MEDIA, before_send=authorize)
+        media = replace(MEDIA, native_player=native_player)
+        await fixture.adapter().play_remote_media(CAST, REGISTRY, media, before_send=authorize)
         assert checked
         assert fixture.posts() == [("POST", "/core/api/services/media_player/play_media", {
             "entity_id": CAST,
             "media_content_id": MEDIA.url,
-            "media_content_type": HLS,
+            "media_content_type": cast_content_type,
         })]
     asyncio.run(run())
 

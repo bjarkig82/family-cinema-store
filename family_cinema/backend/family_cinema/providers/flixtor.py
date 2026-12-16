@@ -10,7 +10,7 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import html
@@ -365,7 +365,7 @@ class FlixtorService:
 
     def playback(self, ref: TitleRef, imdb_id: str | None, credentials: FlixtorCredentials,
                  on_signed_in: Callable[[], None] | None = None, *,
-                 deadline: float | None = None, require_cors: bool = True) -> RemoteMedia | None:
+                 deadline: float | None = None, native_player: bool = False) -> RemoteMedia | None:
         """Resolve one cast-enabled movie HLS URL without caching its signature."""
         if ref.kind != "movie":
             return None
@@ -391,8 +391,8 @@ class FlixtorService:
                 if not isinstance(payload, dict) or not isinstance(payload.get("file"), str):
                     raise _FlixtorFailure("player_response")
                 media = _hls_url(payload["file"], cast_enabled=True)
-                _validate_hls(client, media, deadline, require_cors=require_cors)
-                return media
+                _validate_hls(client, media, deadline, require_cors=not native_player)
+                return replace(media, native_player=True) if native_player else media
             except (_FlixtorUnavailable, _SessionExpired, httpx.HTTPError, TimeoutError, OSError):
                 raise FlixtorUnavailable() from None
             except _FlixtorFailure as error:
