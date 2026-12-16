@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import patch
 
 import httpx
@@ -24,7 +25,7 @@ from family_cinema.flixtor_account import FlixtorUpdate, save_flixtor_settings
 from family_cinema.main import create_app
 from family_cinema.settings import Settings, store_provider_key
 from test_catalogue import fixture
-from test_ha import state
+from test_ha import FEATURES, state
 from test_flixtor_lookup import EMAIL, PASSWORD
 from test_flixtor_playback import MEDIA_URL, PlaybackFeed
 from test_plex import PlexFixture, store_titles as store_plex_titles
@@ -238,10 +239,14 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
 
     source = transfer_fixture("transfer-source")
     destination = transfer_fixture("transfer-destination")
+    profiles_media = root / "profiles-media"
+    profiles_media.mkdir()
+    profiles_receiver = EventReceiver()
     profiles = create_app(Settings(
         data_dir=root / "profiles-data", static_dir=embedded.state.settings.static_dir,
-        media_root=root / "profiles-media" / "family_cinema",
-    ), tmdb_transport=CatalogueFixture().transport(), screenwise_transport=no_screenwise())
+        media_root=profiles_media / "family_cinema",
+    ), tmdb_transport=CatalogueFixture().transport(), screenwise_transport=no_screenwise(),
+       ha_adapter=profiles_receiver.adapter(), monitor_playback=True)
     profiles.state.supervisor_version.supported = True
     profiles.state.supervisor_version.expires = float("inf")
     plex_feed = PlexFixture()
@@ -271,7 +276,8 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
             plex.router.lifespan_context(plex),
         ):
             # Only these dedicated temporary directories are fixture mounts.
-            with (patch("family_cinema.storage.is_media_mount", lambda path, fd=None: path in (mount, provider_root.parent)),
+            with (patch("family_cinema.storage.is_media_mount",
+                        lambda path, fd=None: path in (mount, provider_root.parent, profiles_media)),
                   patch("family_cinema.storage.disk_usage",
                         lambda fd: SimpleNamespace(total=100*1024**3, free=50*1024**3))):
                 with flixtor.state.session_factory.begin() as session:
@@ -301,6 +307,17 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
                               if method == "POST" and path.startswith("/core/api/services/")],
             "expected_media_url": MEDIA_URL,
         }
+
+    @app.post("/test/profile-receiver")
+    async def profile_receiver(status: Literal["idle", "playing"], filename: str | None = None,
+                               position: float | None = None, seek: bool = True):
+        if filename is not None:
+            profiles_receiver.media = f"media-source://media_source/local/family_cinema/{filename}"
+        attributes = {"supported_features": FEATURES if seek else FEATURES & ~2}
+        if position is not None:
+            attributes.update(media_position=position, media_duration=120)
+        profiles_receiver.publish(state(status=status, content=profiles_receiver.media if status == "playing" else None,
+                                        **attributes))
 
     app.mount("/api/hassio_ingress/fake-session", embedded)
     app.mount("/api/hassio_ingress/catalogue-fixture", catalogue)

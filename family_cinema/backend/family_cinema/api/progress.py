@@ -1,11 +1,13 @@
 """Personal watch progress and administrator cleanup controls."""
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..library import REF
 from ..identity import CurrentProfile, require_admin
 from ..models import MediaRef
-from ..progress import HOUSEHOLD, ProgressError, ProgressService, clock
+from ..progress import HOUSEHOLD, ProgressError, ProgressService, WatchHistoryPage, clock
 from ..storage import STORAGE_LOCK
 
 router = APIRouter(prefix="/api")
@@ -15,6 +17,16 @@ class ManualProgress(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ref: MediaRef
     watched: bool = Field(strict=True)
+
+
+@router.get("/progress/history", response_model=WatchHistoryPage)
+def watch_history(request: Request, profile_id: CurrentProfile, status: Literal["partial"] | None = None,
+                  limit: int = Query(default=24, ge=1, le=50), cursor: str | None = Query(default=None, max_length=100)):
+    try:
+        with request.app.state.session_factory() as db:
+            return ProgressService(db).history(profile_id, partial_only=status == "partial", limit=limit, cursor=cursor)
+    except ProgressError as error:
+        raise HTTPException(422, str(error)) from None
 
 
 @router.get("/progress")

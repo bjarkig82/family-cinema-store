@@ -85,6 +85,8 @@ async function openDiscover(page: Page) {
         selection: "family_cinema", available_roots: ["family_cinema"] };
     } else if (endpoint === "progress") {
       body = { status: "unwatched", position: 0, duration: 7080 };
+    } else if (endpoint === "progress/history") {
+      body = { items: [], next_cursor: null };
     }
     await route.fulfill({ json: body });
   });

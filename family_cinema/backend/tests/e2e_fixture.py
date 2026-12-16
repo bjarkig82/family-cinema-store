@@ -68,15 +68,16 @@ class EventReceiver(HAFixture):
             yield socket
 
     def emit(self, client, current):
-        def publish():
-            previous = self.states[0]
-            self.states[0] = current
-            self.updates.put_nowait(json.dumps({"type": "event", "id": 2, "event": {
-                "event_type": "state_changed", "data": {
-                    "entity_id": CAST, "old_state": previous, "new_state": current,
-                },
-            }}))
-        client.portal.call(publish)
+        client.portal.call(self.publish, current)
+
+    def publish(self, current):
+        previous = self.states[0]
+        self.states[0] = current
+        self.updates.put_nowait(json.dumps({"type": "event", "id": 2, "event": {
+            "event_type": "state_changed", "data": {
+                "entity_id": CAST, "old_state": previous, "new_state": current,
+            },
+        }}))
 
 
 class LocalFileReceiver(EventReceiver):

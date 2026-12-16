@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.36
+
+- Add personal **Watch history** for movies and TV episodes, including saved positions and watched marks.
+- Show recent unfinished titles under **Continue watching** on Discover.
+- Resume local-library Cast from either view on a TV that supports seeking. Keep the saved position visible if the matching file is unavailable.
+
 ## 0.1.35
 
 - Let a Home Assistant administrator link a Plex account in **Settings → Plex account**.

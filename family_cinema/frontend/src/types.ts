@@ -148,6 +148,17 @@ export interface Progress {
   position: number | null;
   duration: number | null;
 }
+export interface WatchHistoryEntry extends Progress {
+  ref: MediaRef;
+  status: "partial" | "watched";
+  updated_at: string;
+  manual: boolean;
+  title: string | null;
+}
+export interface WatchHistoryPage {
+  items: WatchHistoryEntry[];
+  next_cursor: string | null;
+}
 export interface CastSession extends Progress {
   id: string;
   registry_id?: string | null;

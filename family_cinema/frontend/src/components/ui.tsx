@@ -6,6 +6,7 @@ const shapes = {
     "M3 9h18v12H3z M3 9 2 5l18-4 1 4z M6 4l3 3 M13 2.8l3 3 M10 12l5 3-5 3z",
   discover: "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20z M16.5 7.5l-3 6-6 3 3-6z",
   watchlist: "M6 3h12v18l-6-4-6 4z",
+  history: "M12 7v5l3 2 M3 11a9 9 0 1 1 2 7 M3 5v6h6",
   library: "M5 4h14l3 10v6H2v-6z M2 14h20 M10 17h4",
   downloads: "M12 2v13m-5-5 5 5 5-5 M3 15v6h18v-6",
   settings:

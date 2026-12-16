@@ -16,6 +16,7 @@ import { Icon, Loading, Notice, type IconName } from "./components/ui";
 import Discover from "./pages/Discover";
 import TitleDetails from "./pages/TitleDetails";
 import Watchlist from "./pages/Watchlist";
+import WatchHistory from "./pages/WatchHistory";
 import Downloads from "./pages/Downloads";
 import Library from "./pages/Library";
 import NowPlaying from "./pages/NowPlaying";
@@ -24,6 +25,7 @@ import Settings from "./pages/Settings";
 const nav: [string, string, IconName][] = [
   ["/", "Discover", "discover"],
   ["/watchlist", "Watchlist", "watchlist"],
+  ["/history", "Watch history", "history"],
   ["/library", "Local library", "library"],
   ["/downloads", "Downloads", "downloads"],
   ["/now-playing", "Now Playing", "cast"],
@@ -140,6 +142,7 @@ function Shell({ isAdmin }: { isAdmin: boolean }) {
               <Discover
                 configured={settings.data?.provider_keys.tmdb}
                 ageFilterAvailable={commonSense?.has_editorial_ages}
+                preferred={settings.data?.preferred_receiver}
               />
             }
           />
@@ -153,6 +156,7 @@ function Shell({ isAdmin }: { isAdmin: boolean }) {
             }
           />
           <Route path="/watchlist" element={<Watchlist />} />
+          <Route path="/history" element={<WatchHistory preferred={settings.data?.preferred_receiver} />} />
           <Route path="/now-playing" element={<NowPlaying />} />
           <Route
             path="/downloads"

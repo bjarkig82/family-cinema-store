@@ -1112,6 +1112,8 @@ dialog > .button-row {
     padding: 6px 1px;
     min-height: 44px;
     font-size: clamp(10px, 2.8vw, 13px);
+    text-align: center;
+    white-space: normal;
   }
   nav a .icon {
     width: 17px;

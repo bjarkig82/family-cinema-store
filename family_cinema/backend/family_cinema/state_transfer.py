@@ -12,11 +12,11 @@ from sqlalchemy.orm import Session
 
 from .media_transfer import MediaTransferError, export_media, import_media, validate_media
 from .models import CastSessionRecord, DownloadJobRecord, HouseholdProfile, WatchlistRecord, WatchProgressRecord
-from .progress import HOUSEHOLD, ref_key
+from .progress import HOUSEHOLD, parse_progress_ref, ref_key
 from .providers.commonsense import SYNC_SETTING
 from .providers.mock import GRANT
 from .settings import PROVIDERS, ProviderKey, PublicSettings, SettingRecord, Settings
-from .state_transfer_models import Checkpoint, Envelope, Preferences, SavedTitle, Snapshot, TransferState, parse_progress_ref
+from .state_transfer_models import Checkpoint, Envelope, Preferences, SavedTitle, Snapshot, TransferState
 from .storage import STORAGE_LOCK
 
 MAX_TRANSFER_BYTES = 8 * 1024 * 1024

@@ -548,8 +548,12 @@ class PlaybackService:
                 raise PlaybackError(str(error)) from None
             else:
                 if action != 'volume':
-                    self._resume.pop(session_id,None)
-                    self._resume_confirmation.pop(session_id,None)
+                    pending = self._resume.pop(session_id, None)
+                    confirmation = self._resume_confirmation.pop(session_id, None)
+                    if pending is not None or confirmation is not None:
+                        with STORAGE_LOCK, self.session_factory.begin() as session:
+                            row = session.get(CastSessionRecord, session_id)
+                            row.reason = "Resume was interrupted by a playback control"
             return self.get(session_id)
 
     @staticmethod
@@ -609,7 +613,9 @@ class PlaybackService:
                 # There is still no evidence of playing or completion.
                 row.updated_at = now()
             elif event.state in ACTIVE_STATES and matches_media(event.media_id,row.media_id,origins):
-                row.status,row.reason = event.state,None
+                if row.status == 'starting':
+                    row.reason = None
+                row.status = event.state
                 sample = position_stamp(row,event,observed)
                 previous = row.position_observed_at
                 valid = sample is not None and valid_sample(event.position,event.duration)
@@ -634,24 +640,31 @@ class PlaybackService:
                 checkpoint = self._resume.get(row.id)
                 confirmation = self._resume_confirmation.get(row.id)
                 if checkpoint is not None:
+                    row.reason = "Waiting for verified resume position"
                     if (row.status in ("playing","paused") and row.duration is not None and row.position is not None):
                         self._resume.pop(row.id,None)
                         current = progress.get(row.profile_id,self._public(row).ref)
                         if (current == checkpoint and row.duration == checkpoint.duration and
                                 event.supported_features & FEATURES["seek"]):
                             seek = (row.receiver_id,checkpoint.position,row.registry_id,row.media_id,origins,checkpoint)
-                            row.reason = "Waiting for verified resume position"
                         else:
                             row.reason = "Resume unavailable: checkpoint or receiver duration/seek support changed"
                     # Buffering and initial play never overwrite the saved
                     # checkpoint; retain independent per-cast evidence.
                     progress.observe(self._public(row),event,commit=False,update_checkpoint=False)
                 elif confirmation is not None:
-                    current = progress.get(row.profile_id,self._public(row).ref)
-                    if current != confirmation or (row.status in ("playing","paused") and
-                            row.duration == confirmation.duration and row.position is not None and
-                            row.position >= max(0,confirmation.position-1)):
+                    checkpoint, sent_at = confirmation
+                    current_checkpoint = progress.get(row.profile_id, self._public(row).ref)
+                    confirmed = (current_checkpoint == checkpoint and row.status in ("playing", "paused") and
+                                 row.duration == checkpoint.duration and
+                                 row.position is not None and sample is not None and sample >= sent_at and
+                                 (previous is None or sample > previous) and
+                                 checkpoint.position - 1 <= row.position <=
+                                 checkpoint.position + 1 + (sample - sent_at).total_seconds())
+                    if current_checkpoint != checkpoint or confirmed:
                         self._resume_confirmation.pop(row.id,None)
+                        row.reason = ("Resumed from saved position" if confirmed else
+                                      "Resume unavailable: saved checkpoint changed")
                         progress.observe(self._public(row),event,commit=False)
                     else:
                         row.reason = "Resume not yet confirmed; saved checkpoint retained"
@@ -689,6 +702,7 @@ class PlaybackService:
             result, seek = recorded
             if seek:
                 receiver,position,registry,media_id,origins,checkpoint = seek
+                sent_at = now()
                 try:
                     await self.ha.control(receiver,"seek",position,expected_registry=registry,
                                           expected_media=media_id,expected_origins=origins)
@@ -700,7 +714,7 @@ class PlaybackService:
                     # Suppress pre-seek samples only after actual dispatch was
                     # acknowledged. A known no-dispatch/refusal preserves the
                     # initial checkpoint but allows subsequent real progress.
-                    self._resume_confirmation[result.id] = checkpoint
+                    self._resume_confirmation[result.id] = (checkpoint, sent_at)
             return result
 
     async def monitor(self):

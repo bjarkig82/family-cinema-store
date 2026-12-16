@@ -32,6 +32,7 @@ test("built app loads assets and local API under nested Ingress with no provider
   ).toBeVisible();
   for (const label of [
     "Watchlist",
+    "Watch history",
     "Downloads",
     "Local library",
     "Settings",

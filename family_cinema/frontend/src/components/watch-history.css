@@ -1,0 +1,80 @@
+.continue-watching {
+  margin-bottom: 20px;
+}
+
+.history-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 10px;
+}
+
+.history-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.watch-history-list {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.watch-history-list li {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  padding: 10px 12px;
+}
+
+.history-entry {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.history-title {
+  font-weight: 650;
+}
+
+.history-entry small {
+  display: block;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.history-entry progress {
+  display: block;
+  height: 6px;
+  width: min(100%, 240px);
+  margin-top: 8px;
+  accent-color: var(--accent);
+}
+
+.resume-dialog {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.resume-dialog label {
+  margin-top: 14px;
+}
+
+.resume-dialog select {
+  max-width: 100%;
+}
+
+@media (min-width: 900px) {
+  .continue-watching .watch-history-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

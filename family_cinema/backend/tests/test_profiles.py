@@ -14,12 +14,13 @@ from family_cinema.db import create_database, make_session_factory, migrate
 from family_cinema.ha import PlayerState
 from family_cinema.identity import SupervisorVersion
 from family_cinema.main import create_app
-from family_cinema.models import HouseholdProfile, WatchProgressRecord
+from family_cinema.models import EpisodeRef, HouseholdProfile, TitleRef, WatchProgressRecord
 from family_cinema.playback import PlaybackError
 from family_cinema.progress import HOUSEHOLD, ProgressService, clock, ref_key
 from family_cinema.retention import RetentionService
 from family_cinema.settings import SettingsPatch, patch_public_settings
 from ingress_identity import ADMIN_ID, SUPERVISOR_PEER, VIEWER_ID, identity_headers, ingress_client
+from e2e_fixture import CatalogueFixture
 from test_ha import CAST, state
 from test_playback import REF, playback
 from test_progress import observed
@@ -56,6 +57,56 @@ def test_profiles_isolate_watchlist_and_progress_and_keep_household_archive(sett
         assert VIEWER_ID not in archive.text
         with app.state.session_factory() as db:
             assert ProgressService(db).get(HOUSEHOLD, REF).status == "watched"
+
+
+def test_watch_history_pages_existing_personal_checkpoints_and_uses_only_cached_titles(settings):
+    catalogue = CatalogueFixture()
+    catalogue_online = True
+
+    def respond(request):
+        assert catalogue_online, "History should not call the catalogue provider"
+        return catalogue.respond(request)
+
+    app = create_app(settings.model_copy(update={"ingress_only": True}),
+                     tmdb_transport=httpx.MockTransport(respond))
+    url = "/api/progress/history"
+    movie = TitleRef(kind="movie", tmdb_id=41)
+    episode = EpisodeRef(series=TitleRef(kind="tv", tmdb_id=41), season=0, episode=2)
+    watched = TitleRef(kind="movie", tmdb_id=42)
+    stamp = clock()
+    with ingress_client(app) as client:
+        client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).raise_for_status()
+        client.get("/api/titles/movie/41").raise_for_status()
+        catalogue_online = False
+        assert client.get(url, headers=VIEWER).json() == {"items": [], "next_cursor": None}
+        with app.state.session_factory.begin() as db:
+            db.add_all([
+                WatchProgressRecord(profile_id=VIEWER_ID, ref_key=ref_key(movie), status="partial",
+                                    position=25, duration=100, updated_at=stamp),
+                WatchProgressRecord(profile_id=VIEWER_ID, ref_key=ref_key(episode), status="partial",
+                                    position=15, duration=100, updated_at=stamp),
+                WatchProgressRecord(profile_id=VIEWER_ID, ref_key=ref_key(watched), status="watched",
+                                    manual=True, updated_at=stamp - timedelta(days=1)),
+                WatchProgressRecord(profile_id=VIEWER_ID, ref_key="movie:7", status="unwatched", updated_at=stamp),
+                WatchProgressRecord(profile_id=HOUSEHOLD, ref_key="movie:99", status="watched", updated_at=stamp),
+            ])
+
+        first = client.get(url, params={"limit": 1}, headers=VIEWER)
+        assert first.headers["cache-control"] == "no-store"
+        assert first.json()["items"][0]["ref"] == episode.model_dump()
+        assert first.json()["items"][0]["title"] is None
+        cursor = first.json()["next_cursor"]
+        second = client.get(url, params={"cursor": cursor}, headers=VIEWER).json()
+        assert second["next_cursor"] is None
+        assert second["items"][0] == {
+            "ref": movie.model_dump(), "status": "partial", "position": 25, "duration": 100,
+            "updated_at": stamp.isoformat() + "Z", "manual": False, "title": "Shared Name",
+        }
+        assert second["items"][1]["status"] == "watched" and second["items"][1]["manual"] is True
+        partial = client.get(url, params={"status": "partial"}, headers=VIEWER).json()
+        assert [item["ref"] for item in partial["items"]] == [episode.model_dump(), movie.model_dump()]
+        assert client.get(url, params={"cursor": cursor, "profile_id": VIEWER_ID}).json()["items"] == []
+        assert client.get(url, params={"cursor": "bad"}, headers=VIEWER).status_code == 422
 
 
 def test_regular_viewers_cannot_manage_shared_settings_or_clear_household_protection(settings):

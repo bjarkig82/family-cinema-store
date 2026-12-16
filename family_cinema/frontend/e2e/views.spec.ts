@@ -191,6 +191,8 @@ async function mockApi(page: Page) {
     else if (endpoint === "library") body = library;
     else if (endpoint === "progress")
       body = { status: "partial", position: 1200, duration: 7080 };
+    else if (endpoint === "progress/history")
+      body = { items: [], next_cursor: null };
     else if (endpoint === "receivers")
       body = [
         receiver,
@@ -255,7 +257,7 @@ for (const [size, width, height] of [
 ] as const) {
   test(
     size +
-      " supports six separate views, real navigation and an explicit theme change",
+      " supports app navigation and an explicit theme change",
     async ({ page }) => {
       await page.setViewportSize({ width, height });
       await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
@@ -309,6 +311,7 @@ for (const [size, width, height] of [
       await page.getByRole("button", { name: "Add to Watchlist" }).click();
       for (const [label, view] of [
         ["Watchlist", "watchlist"],
+        ["Watch history", "watch-history"],
         ["Local library", "library"],
         ["Downloads", "downloads"],
         ["Settings", "settings"],

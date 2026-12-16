@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useResource } from "../api/useResource";
-import { type Catalogue, type Kind } from "../types";
+import { type Catalogue, type Kind, type ReceiverSelection } from "../types";
 import DiscoverGrid from "../components/DiscoverGrid";
+import { ContinueWatching } from "../components/WatchHistoryEntries";
 import "./discover.css";
 import AgeFilter from "../components/AgeFilter";
 import {
@@ -58,9 +59,10 @@ const initial = {
   source: "imdb",
   sort: "popularity.desc",
 };
-export default function Discover({ configured, ageFilterAvailable = false }: {
+export default function Discover({ configured, ageFilterAvailable = false, preferred }: {
   configured?: boolean;
   ageFilterAvailable?: boolean;
+  preferred?: ReceiverSelection | null;
 }) {
   const [kind, setKind] = useState<Kind>("movie");
   const [filters, setFilters] = useState(initial);
@@ -135,6 +137,7 @@ export default function Discover({ configured, ageFilterAvailable = false }: {
         />
       </div>
       </div>
+      {!search.trim() && <ContinueWatching preferred={preferred} />}
       <div className="browse-toolbar">
         <div className="segmented">
           {(["movie", "tv"] as const).map((k) => (

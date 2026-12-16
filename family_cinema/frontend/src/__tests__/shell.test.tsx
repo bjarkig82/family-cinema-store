@@ -63,6 +63,7 @@ describe("Ingress navigation", () => {
       ).toBeTruthy();
       for (const label of [
         "Watchlist",
+        "Watch history",
         "Downloads",
         "Local library",
         "Settings",

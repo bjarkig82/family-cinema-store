@@ -98,6 +98,7 @@ export function mount(route: string, handler: Handler = () => undefined) {
         (await handler(path, init)) ??
         routes[path] ??
         (path.startsWith("retention/household-protection?") ? {protected: false} :
+          path.startsWith("progress/history") ? {items: [], next_cursor: null} :
           path.startsWith("catalogue?")
           ? {
               items: [movie],

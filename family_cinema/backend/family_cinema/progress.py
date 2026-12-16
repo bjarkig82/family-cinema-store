@@ -1,11 +1,17 @@
 """Exact movie and episode checkpoints scoped to a playback profile."""
 import json
 import math
+import re
 from datetime import UTC, datetime
+from typing import Literal
 
+from pydantic import BaseModel
+from sqlalchemy import and_, or_, select
+
+from .catalogue import CatalogueService
 from .ha import ACTIVE_STATES, PlayerState, matches_media
 from .library import REF
-from .models import CastSession, CastSessionRecord, HouseholdProfile, TitleRef, WatchProgress, WatchProgressRecord
+from .models import CastSession, CastSessionRecord, EpisodeRef, HouseholdProfile, MediaRef, TitleRef, WatchProgress, WatchProgressRecord
 from .settings import load_public_settings
 from .storage import STORAGE_LOCK
 
@@ -14,6 +20,21 @@ HOUSEHOLD = "household"
 
 class ProgressError(ValueError):
     pass
+
+
+class WatchHistoryEntry(BaseModel):
+    ref: MediaRef
+    status: Literal["partial", "watched"]
+    position: float | None
+    duration: float | None
+    updated_at: datetime
+    manual: bool
+    title: str | None
+
+
+class WatchHistoryPage(BaseModel):
+    items: list[WatchHistoryEntry]
+    next_cursor: str | None
 
 
 def utc_naive(value):
@@ -47,6 +68,16 @@ def ref_key(ref):
     return f"episode:{ref.series.tmdb_id}:{ref.season}:{ref.episode}"
 
 
+def parse_progress_ref(key: str) -> TitleRef | EpisodeRef:
+    if re.fullmatch(r"movie:[1-9][0-9]{0,9}", key):
+        return TitleRef(kind="movie", tmdb_id=int(key.split(":")[1]))
+    if re.fullmatch(r"episode:[1-9][0-9]{0,9}:(?:0|[1-9][0-9]{0,9}):[1-9][0-9]{0,9}", key):
+        _, series, season, episode = key.split(":")
+        return EpisodeRef(series=TitleRef(kind="tv", tmdb_id=int(series)),
+                          season=int(season), episode=int(episode))
+    raise ValueError("Unrecognized progress identity")
+
+
 class ProgressService:
     def __init__(self, session):
         self.session = session
@@ -63,6 +94,40 @@ class ProgressService:
 
     def get(self, profile_id, ref):
         return self._public(profile_id, ref, self.record(profile_id, ref))
+
+    def history(self, profile_id: str, *, partial_only: bool, limit: int, cursor: str | None) -> WatchHistoryPage:
+        progress = WatchProgressRecord
+        statuses = ("partial",) if partial_only else ("partial", "watched")
+        query = select(progress).where(progress.profile_id == profile_id, progress.status.in_(statuses))
+        if cursor is not None:
+            try:
+                stamp, key = cursor.split("|", 1)
+                updated_at = datetime.fromisoformat(stamp)
+                if updated_at.tzinfo is not None:
+                    raise ValueError
+                parse_progress_ref(key)
+            except ValueError:
+                raise ProgressError("Invalid watch history cursor") from None
+            query = query.where(or_(progress.updated_at < updated_at,
+                                   and_(progress.updated_at == updated_at, progress.ref_key > key)))
+        rows = self.session.scalars(query.order_by(progress.updated_at.desc(), progress.ref_key).limit(limit + 1)).all()
+        refs = [parse_progress_ref(row.ref_key) for row in rows[:limit]]
+        titles = [ref.series if isinstance(ref, EpisodeRef) else ref for ref in refs]
+        catalogue = CatalogueService(self.session, None)
+        details = {title: catalogue.get_cached_detail(title) for title in set(titles)}
+        entries = []
+        for row, ref, title in zip(rows, refs, titles):
+            detail = details[title]
+            entries.append(WatchHistoryEntry(
+                ref=ref, status=row.status, position=row.position, duration=row.duration,
+                updated_at=row.updated_at.replace(tzinfo=UTC), manual=row.manual,
+                title=detail.title if detail is not None else None,
+            ))
+        next_cursor = None
+        if len(rows) > limit:
+            last = rows[limit - 1]
+            next_cursor = f"{last.updated_at.isoformat()}|{last.ref_key}"
+        return WatchHistoryPage(items=entries, next_cursor=next_cursor)
 
     def _make(self, profile_id, ref):
         row = WatchProgressRecord(profile_id=profile_id, ref_key=ref_key(ref), status="unknown", updated_at=clock())

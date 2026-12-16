@@ -1,6 +1,5 @@
 """Version-one portable state. Extend deliberately when a transferable field changes."""
 from datetime import date, datetime
-import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -120,13 +119,3 @@ class Envelope(TransferModel):
     version: int = Field(ge=1, le=1)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     state: TransferState
-
-
-def parse_progress_ref(key: str) -> TitleRef | EpisodeRef:
-    if re.fullmatch(r"movie:[1-9][0-9]{0,9}", key):
-        return TitleRef(kind="movie", tmdb_id=int(key.split(":")[1]))
-    if re.fullmatch(r"episode:[1-9][0-9]{0,9}:(?:0|[1-9][0-9]{0,9}):[1-9][0-9]{0,9}", key):
-        _, series, season, episode = key.split(":")
-        return EpisodeRef(series=TitleRef(kind="tv", tmdb_id=int(series)),
-                          season=int(season), episode=int(episode))
-    raise ValueError("Unrecognized progress identity")

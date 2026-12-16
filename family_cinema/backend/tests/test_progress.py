@@ -81,8 +81,15 @@ def test_explicit_resume_waits_for_matching_fresh_playing_and_supported_seek(pla
         await service.observe(observed(fake, 0, status='playing'))
         assert any(path.endswith('/media_seek') for _, path, *_ in fake.calls)
         assert get(factory).position == 45
+        assert service.get(cast.id).reason == 'Waiting for verified resume position'
+        await service.observe(observed(fake, 60))
+        assert get(factory).position == 45
+        assert service.get(cast.id).reason == 'Resume not yet confirmed; saved checkpoint retained'
         await service.observe(observed(fake, 46))
-        assert get(factory).position == 46 and service.get(cast.id).status == 'playing'
+        assert get(factory).position == 46
+        assert service.get(cast.id).reason == 'Resumed from saved position'
+        await service.observe(observed(fake, 47))
+        assert service.get(cast.id).reason == 'Resumed from saved position'
     asyncio.run(run())
 
 
