@@ -10,6 +10,7 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from ipaddress import ip_address
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 import httpx
@@ -27,6 +28,7 @@ REST = 'http://supervisor/core/api/'
 CORE_MEDIA_HOST = 'homeassistant'
 LEGACY_CORE_MEDIA_PORT = 8123
 UNSUPPORTED_COMMAND = object()
+DNS_NAME = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', re.ASCII)
 MAX_PROOF_BYTES = 128*1024**3
 PROOF_TIMEOUT = 120
 PROOF_CHUNK = 1024**2
@@ -143,11 +145,12 @@ class VerifiedMedia:
 
 class HAAdapter:
     def __init__(self, token: SecretStr | str | None, *, transport=None,
-                 websocket_connect=supervisor_websocket, reconnect_delay=1):
+                 websocket_connect=supervisor_websocket, reconnect_delay=1, core_tls_hostname=None):
         self._token = token.get_secret_value() if isinstance(token, SecretStr) else token
         self._transport = transport
         self._connect = websocket_connect
         self._reconnect_delay = reconnect_delay
+        self._core_tls_hostname = core_tls_hostname
         self._verified_media: dict[str,VerifiedMedia] = {}
 
     def _configured(self):
@@ -369,22 +372,41 @@ class HAAdapter:
                 not re.fullmatch(r'[0-9a-f]{64}',content.sha256)):
             raise HAError('Verified managed file content proof required')
 
-    async def _core_media_port(self, socket) -> int:
+    def _tls_hostname(self, config) -> str:
+        hostname = self._core_tls_hostname
+        if not hostname:
+            for key in ('internal_url', 'external_url'):
+                configured = origin(config.get(key))
+                if configured and configured.startswith('https://'):
+                    hostname = urlsplit(configured).hostname
+                    break
+        if isinstance(hostname, str):
+            hostname = hostname.strip().lower()
+            try:
+                if '%' not in hostname:
+                    return str(ip_address(hostname))
+            except ValueError:
+                pass
+            if len(hostname) <= 253 and DNS_NAME.fullmatch(hostname):
+                return hostname
+        raise HAError('Configure a Home Assistant HTTPS URL or set the Core TLS hostname in Family Cinema app options')
+
+    async def _core_media_listener(self, socket) -> tuple[int, bool]:
         config = await self._command(socket, 3, 'http/config', allow_unsupported=True)
         if config is UNSUPPORTED_COMMAND:
-            return LEGACY_CORE_MEDIA_PORT
+            # Before http/config, an explicit TLS name also selects HTTPS on
+            # the legacy listener. A reverse proxy alone does not imply TLS here.
+            return LEGACY_CORE_MEDIA_PORT, bool(self._core_tls_hostname)
         active = config.get('active_config_type') if isinstance(config, dict) else None
         if active == 'default_legacy_port':
-            return LEGACY_CORE_MEDIA_PORT
+            return LEGACY_CORE_MEDIA_PORT, False
         listener = config.get(active) if active in ('stable', 'pending', 'default') else None
         port = listener.get('server_port') if isinstance(listener, dict) else None
         if type(port) is not int or not 1 <= port <= 65535:
             raise HAError('Home Assistant Core HTTP port unavailable')
-        if listener.get('ssl_certificate'):
-            raise HAError('Managed media verification requires an internal HTTP connection to Home Assistant Core')
-        return port
+        return port, bool(listener.get('ssl_certificate'))
 
-    async def _verify_core_content(self, signed, expected_path, media_type, content, core_port):
+    async def _verify_core_content(self, signed, expected_path, media_type, content, core_port, tls_hostname):
         # Signed path comes only from authenticated Core WS, never input or a
         # configured/returned host. Only our exact escaped path and a single
         # short-lived authSig query are accepted. No app bearer credential.
@@ -403,15 +425,20 @@ class HAAdapter:
         # transport logging at INFO/DEBUG rather than revealing this credential.
         for name in ('httpx','httpcore'):
             logging.getLogger(name).setLevel(logging.WARNING)
+        # Keep the socket destination inside Supervisor's network. Use the
+        # configured name only for SNI and normal certificate verification.
+        scheme = 'https' if tls_hostname else 'http'
+        extensions = {'sni_hostname': tls_hostname} if tls_hostname else None
         size = 0
         digest = hashlib.sha256()
         try:
             async with asyncio.timeout(PROOF_TIMEOUT):
                 async with httpx.AsyncClient(transport=self._transport,trust_env=False,
                                              follow_redirects=False,timeout=10) as client:
-                    async with client.stream('GET',f'http://{CORE_MEDIA_HOST}:{core_port}{value.path}',
+                    async with client.stream('GET',f'{scheme}://{CORE_MEDIA_HOST}:{core_port}{value.path}',
                                              params={'authSig':params[0][1]},
-                                             headers={'Accept-Encoding':'identity'}) as response:
+                                             headers={'Accept-Encoding':'identity'},
+                                             extensions=extensions) as response:
                         length = response.headers.get('content-length')
                         if (response.status_code != 200 or response.headers.get('content-type','').split(';',1)[0].strip() != media_type or
                                 response.headers.get('content-encoding','identity').lower() != 'identity' or
@@ -423,6 +450,10 @@ class HAAdapter:
                             if size > content.size:
                                 raise HAError('Home Assistant managed file content mismatch')
                             digest.update(chunk)
+        except httpx.ConnectError:
+            if tls_hostname:
+                raise HAError('Could not verify the Home Assistant Core HTTPS connection. Check its certificate and Family Cinema Core TLS hostname.') from None
+            raise HAError('Home Assistant managed media read verification unavailable') from None
         except (httpx.HTTPError,TimeoutError,ValueError):
             raise HAError('Home Assistant managed media read verification unavailable') from None
         if size != content.size or digest.hexdigest() != content.sha256:
@@ -461,12 +492,13 @@ class HAAdapter:
             url = urlsplit(resolved.get('url',''))
             if ((url.scheme or url.netloc) and origin(resolved.get('url')) not in origins) or unquote(url.path) != expected_path or url.fragment:
                 raise HAError('Home Assistant media identity mismatch')
-            core_port = await self._core_media_port(socket)
+            core_port, core_tls = await self._core_media_listener(socket)
+            tls_hostname = self._tls_hostname(config) if core_tls else None
             # Use the documented signed-path API for the exact already-resolved
             # local file. Auth is checked when the GET begins; no long-lived token.
             signed = await self._command(socket,4,'auth/sign_path',path=quote(expected_path,safe='/'),expires=30)
         await self._verify_core_content(signed.get('path') if isinstance(signed,dict) else None,
-                                        expected_path,media_type,content,core_port)
+                                        expected_path,media_type,content,core_port,tls_hostname)
         grant = VerifiedMedia(receiver_id,receiver.registry_id,media_id,media_type,content,origins,time.monotonic())
         self._verified_media[receiver_id] = grant
         return grant

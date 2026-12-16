@@ -1,5 +1,6 @@
 """Application factory. Production requests must come from the Supervisor."""
 import asyncio
+import json
 import os
 import logging
 import stat
@@ -88,7 +89,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                     is_active=app.state.library_is_active)
 
             app.state.playback_service = PlaybackService(app.state.session_factory, library_factory,
-                ha_adapter or HAAdapter(settings.supervisor_token))
+                ha_adapter or HAAdapter(settings.supervisor_token, core_tls_hostname=settings.core_tls_hostname))
             app.state.library_is_active = app.state.playback_service.is_active
             app.state.playback_service.recover()
             demo_provider = MockProvider(app.state.session_factory, availability_clock)
@@ -282,8 +283,13 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
 
 def production_app() -> FastAPI:
     os.umask(0o077)
+    try:
+        options = json.loads(Path("/data/options.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        options = {}
     return create_app(Settings(
         supervisor_token=os.environ.get("SUPERVISOR_TOKEN"),
+        core_tls_hostname=options.get("core_tls_hostname"),
         flixtor_email=os.environ.get("FLIXTOR_EMAIL"),
         flixtor_password=os.environ.get("FLIXTOR_PASSWORD"),
         flixtor_url=os.environ.get("FLIXTOR_URL") or "https://flixtor.vip",

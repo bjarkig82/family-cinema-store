@@ -44,11 +44,15 @@ class HAFixture:
         self.read_status = 200
         self.media_reads = []
         self.core_port = 8123
+        self.tls_hostname = None
+        self.core_config = {'internal_url':'http://ha.test:8123'}
         self.http_config = {'active_config_type': 'stable', 'stable': {'server_port': self.core_port}}
 
     def http(self, request):
         if request.url.host == 'homeassistant':
-            assert request.url.scheme == 'http' and (request.url.port or 80) == self.core_port
+            assert request.url.scheme == ('https' if self.tls_hostname else 'http')
+            assert (request.url.port or (443 if self.tls_hostname else 80)) == self.core_port
+            assert request.extensions.get('sni_hostname') == self.tls_hostname
             assert request.method == 'GET' and request.url.path == '/media/local/' + self.media.split('/local/',1)[1]
             assert 'Authorization' not in request.headers
             assert request.url.params == httpx.QueryParams({'authSig':'signed-fixture'})
@@ -60,7 +64,7 @@ class HAFixture:
         if request.url.path == '/core/api/states':
             return httpx.Response(200, json=self.states)
         if request.url.path == '/core/api/config':
-            return httpx.Response(200, json={'internal_url':'http://ha.test:8123'})
+            return httpx.Response(200, json=self.core_config)
         if request.url.path.startswith('/core/api/services/media_player/'):
             return httpx.Response(200, json=[])
         raise AssertionError(request.url.path)
@@ -109,9 +113,9 @@ class HAFixture:
                 raise OSError('fixture disconnect')
         yield Socket()
 
-    def adapter(self):
+    def adapter(self, **kwargs):
         return HAAdapter('fixture-token', transport=httpx.MockTransport(self.http), websocket_connect=self.ws,
-                         reconnect_delay=0)
+                         reconnect_delay=0, **kwargs)
 
 
 @pytest.mark.parametrize('core_port', [80, 8123])
@@ -143,7 +147,7 @@ def test_registry_filters_cast_and_only_supported_actions_sent(core_port):
     ({}, 'port unavailable'),
     ({'server_port': '80'}, 'port unavailable'),
     ({'server_port': 65536}, 'port unavailable'),
-    ({'server_port': 8123, 'ssl_certificate': '/ssl/fullchain.pem'}, 'internal HTTP connection'),
+    ({'server_port': 8123, 'ssl_certificate': '/ssl/fullchain.pem'}, 'Core TLS hostname'),
 ])
 def test_unusable_core_listener_blocks_managed_media_read(listener, message):
     fake = HAFixture()
@@ -168,6 +172,43 @@ def test_media_proof_uses_the_active_core_listener_or_legacy_port(active, port):
     }
     asyncio.run(fake.adapter().play_media(CAST, MEDIA, 'video/mp4', content=CONTENT))
     assert len(fake.media_reads) == 1
+
+
+@pytest.mark.parametrize(('internal_url', 'override', 'expected'), [
+    ('https://ha.test:443', None, 'ha.test'),
+    ('http://ha.test', None, 'external.test'),
+    ('https://reverse-proxy.test', 'Core.Example.Test', 'core.example.test'),
+])
+def test_https_media_proof_connects_only_to_core_and_verifies_the_certificate_name(internal_url, override, expected):
+    fake = HAFixture()
+    fake.core_port = 443
+    fake.tls_hostname = expected
+    fake.core_config = {'internal_url': internal_url, 'external_url': 'https://external.test'}
+    fake.http_config['stable'] = {'server_port': 443, 'ssl_certificate': '/ssl/fullchain.pem'}
+    asyncio.run(fake.adapter(core_tls_hostname=override).play_media(CAST, MEDIA, 'video/mp4', content=CONTENT))
+    assert len(fake.media_reads) == 1
+    assert fake.calls[-1][1] == '/core/api/services/media_player/play_media'
+
+
+def test_core_https_connection_error_never_retries_in_plain_http_or_starts_cast():
+    fake = HAFixture()
+    fake.core_port = 443
+    fake.tls_hostname = 'ha.test'
+    fake.core_config = {'internal_url': 'https://ha.test'}
+    fake.http_config['stable'] = {'server_port': 443, 'ssl_certificate': '/ssl/fullchain.pem'}
+    original_http = fake.http
+
+    def failing_tls(request):
+        response = original_http(request)
+        if request.url.host == 'homeassistant':
+            raise httpx.ConnectError('certificate mismatch', request=request)
+        return response
+
+    fake.http = failing_tls
+    with pytest.raises(HAError, match='verify the Home Assistant Core HTTPS connection'):
+        asyncio.run(fake.adapter().play_media(CAST, MEDIA, 'video/mp4', content=CONTENT))
+    assert len(fake.media_reads) == 1
+    assert not any(method == 'POST' for method, _, _ in fake.calls)
 
 
 def test_media_verification_and_seek_bounds():

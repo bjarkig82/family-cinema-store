@@ -12,7 +12,8 @@ def test_package_only_requests_required_mount_and_api_permissions():
     assert config["map"] == [{"type": "media", "read_only": False}]
     for key in ("ports", "hassio_api", "host_network", "privileged", "full_access", "docker_api"):
         assert not config.get(key)
-    assert config["options"] == config["schema"] == {}
+    assert config["options"] == {}
+    assert config["schema"] == {"core_tls_hostname": "str?"}
     build = yaml.safe_load((app_dir / "build.yaml").read_text())
     assert set(build["build_from"]) == set(config["arch"])
     repository = yaml.safe_load((app_dir.parent / "repository.yaml").read_text())

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.33
+
+- Fix local Cast when Home Assistant Core serves HTTPS. Family Cinema verifies the certificate and the managed video using the internal Core connection.
+- Add the optional `core_tls_hostname` app setting for installations where Core’s certificate uses a different hostname than the configured Home Assistant URL.
+- Document how to refresh the sidebar shortcut if regular users cannot open Family Cinema after an upgrade.
+
 ## 0.1.32
 
 - Add a dedicated **Now Playing** screen for movies cast from Flixtor. Open it on any device signed in to the Home Assistant account that started the movie.

@@ -1,5 +1,5 @@
 name: Family Cinema
-version: "0.1.32"
+version: "0.1.33"
 slug: family_cinema
 description: Household movie and series discovery and authorized local media companion
 url: https://github.com/bjarkig82/family-cinema-store
@@ -20,7 +20,8 @@ map:
   - type: media
     read_only: false
 options: {}
-schema: {}
+schema:
+  core_tls_hostname: str?
 backup: cold
 backup_exclude:
   - "imdb-cache"
