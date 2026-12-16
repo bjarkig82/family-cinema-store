@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -35,7 +35,9 @@ from .providers.mock_acquisition import SyntheticAcquisitionSource
 from .api.jobs import router as jobs_router
 from .api.playback import router as playback_router
 from .ha import HAAdapter, HAError
+from .identity import Account, SUPERVISOR_PEER, SupervisorVersion, account, ingress_account, require_admin
 from .playback import PlaybackService
+from .progress import HOUSEHOLD
 from .retention import RetentionService
 from .api.progress import router as progress_router
 from .ratings import RatingAdapter
@@ -145,13 +147,30 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     app.state.screenwise = ScreenwiseClient(screenwise_transport)
     app.state.availability_clock = availability_clock
     app.state.availability_coordinator = AvailabilityCoordinator()
+    app.state.supervisor_version = SupervisorVersion(settings.supervisor_token)
 
     @app.middleware("http")
     async def supervisor_only(request: Request, call_next):
         # Uvicorn must be launched with --no-proxy-headers: trust the TCP peer,
         # never a caller-supplied forwarding header.
-        if settings.ingress_only and (not request.client or request.client.host != "172.30.32.2"):
-            return JSONResponse({"detail": "Supervisor ingress required"}, status_code=403)
+        path = request.scope["path"]
+        root_path = request.scope.get("root_path", "")
+        if root_path and path.startswith(root_path + "/"):
+            path = path[len(root_path):]
+        is_api = path.startswith("/api/")
+        if settings.ingress_only:
+            if not request.client or request.client.host != SUPERVISOR_PEER:
+                return JSONResponse({"detail": "Supervisor ingress required"}, status_code=403)
+            if is_api and path != "/api/health":
+                if not await app.state.supervisor_version.verify():
+                    return JSONResponse({"detail": "Family Cinema requires verified Home Assistant Supervisor 2026.11.0 or newer."},
+                                        status_code=503, headers={"Cache-Control": "no-store"})
+                request.state.account = ingress_account(request)
+                if request.state.account is None:
+                    return JSONResponse({"detail": "Sign in to Home Assistant to open your Family Cinema profile."},
+                                        status_code=401, headers={"Cache-Control": "no-store"})
+        else:
+            request.state.account = Account(HOUSEHOLD, True)
         started = monotonic()
         status = 500
         try:
@@ -168,7 +187,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                         "Slow API request method=%s route=%s status=%d elapsed_ms=%d",
                         method, template, status, round(elapsed * 1000),
                     )
-        if request.url.path.startswith("/api/"):
+        if is_api:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -181,15 +200,25 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     def health():
         return {"status": "ok"}
 
+    @app.get("/api/profile")
+    def current_profile(request: Request):
+        user = account(request)
+        return {"id": user.id, "is_admin": user.is_admin}
+
     def public_settings(session):
         public = get_public_settings(session, settings)
         public["common_sense_media"] = public_sync_state(session, configured=public["provider_keys"][COMMON_SENSE])
         return public
 
     @app.get("/api/settings")
-    def read_settings():
+    def read_settings(request: Request):
         with app.state.session_factory() as session:
-            return public_settings(session)
+            public = public_settings(session)
+            if not account(request).is_admin:
+                return {key: public[key] for key in (
+                    "theme", "region", "preferred_receiver", "provider_keys", "common_sense_media",
+                )}
+            return public
 
     def save_settings(patch: SettingsPatch):
         independent = {"region", "theme", "availability_cache_hours", "preferred_receiver"}
@@ -206,7 +235,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                 patch_public_settings(session, patch)
                 return public_settings(session)
 
-    @app.patch("/api/settings")
+    @app.patch("/api/settings", dependencies=[Depends(require_admin)])
     async def update_settings(patch: SettingsPatch):
         if selection := patch.preferred_receiver:
             try:
@@ -221,7 +250,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
         with app.state.session_factory() as session:
             return store_provider_key(session, provider, payload.key)
 
-    @app.put("/api/settings/provider-keys/{provider}")
+    @app.put("/api/settings/provider-keys/{provider}", dependencies=[Depends(require_admin)])
     async def put_key(provider: str, payload: ProviderKeyInput):
         if provider not in PROVIDERS:
             raise HTTPException(status_code=404, detail="Unsupported provider")

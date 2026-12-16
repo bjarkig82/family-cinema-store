@@ -90,10 +90,10 @@ class PlaybackService:
         except SQLAlchemyError:
             return True
 
-    def get(self, session_id: str) -> CastSession:
+    def get(self, session_id: str, *, viewer: str | None = None) -> CastSession:
         with STORAGE_LOCK,self.session_factory() as session:
             row = session.get(CastSessionRecord,session_id)
-            if row is None:
+            if row is None or (viewer is not None and not row.active and row.profile_id != viewer):
                 raise PlaybackError('Playback session not found')
             if row.status == 'waiting':
                 job = session.get(DownloadJobRecord,row.job_id)
@@ -104,11 +104,22 @@ class PlaybackService:
                     row.reason = 'Acquisition complete; select play again to start the verified file'
             return self._public(row)
 
-    def list_sessions(self):
+    def list_sessions(self, *, viewer: str | None = None):
         with STORAGE_LOCK,self.session_factory() as session:
+            waiting = CastSessionRecord.status == 'waiting'
+            if viewer is not None:
+                waiting = waiting & (CastSessionRecord.profile_id == viewer)
             ids = session.scalars(select(CastSessionRecord.id).where(or_(CastSessionRecord.active.is_(True),
-                CastSessionRecord.status == 'waiting')).order_by(CastSessionRecord.created_at)).all()
-        return [value for session_id in ids if (value:=self.get(session_id)).active or value.status=='waiting']
+                waiting)).order_by(CastSessionRecord.created_at)).all()
+        visible = []
+        for session_id in ids:
+            try:
+                value = self.get(session_id, viewer=viewer)
+            except PlaybackError:
+                continue
+            if value.active or value.status == 'waiting':
+                visible.append(value)
+        return visible
 
     def recover(self):
         """Do not replay commands or assume a restarted service has continuity."""
@@ -229,12 +240,14 @@ class PlaybackService:
             if fd is not None:
                 os.close(fd)
 
-    async def start(self,item_id: str,receiver_id: str | None = None, *, registry_id: str | None = None, resume: bool = False) -> CastSession:
+    async def start(self,item_id: str,receiver_id: str | None = None, *, registry_id: str | None = None,
+                    resume: bool = False, profile_id: str = HOUSEHOLD) -> CastSession:
         receiver_id, registry_id = self._selected(receiver_id, registry_id)
         with self._reserve_start(receiver_id):
-            return await self._start(item_id,receiver_id,registry_id,resume=resume)
+            return await self._start(item_id,receiver_id,registry_id,resume=resume,profile_id=profile_id)
 
-    async def start_job(self,job_id: str,receiver_id: str | None = None, *, registry_id: str | None = None, resume: bool = False) -> CastSession:
+    async def start_job(self,job_id: str,receiver_id: str | None = None, *, registry_id: str | None = None,
+                        resume: bool = False, profile_id: str = HOUSEHOLD) -> CastSession:
         receiver_id, registry_id = self._selected(receiver_id, registry_id)
         with self._reserve_start(receiver_id):
             with STORAGE_LOCK,self.session_factory() as session:
@@ -248,7 +261,8 @@ class PlaybackService:
                 else:
                     item_id = None
             if item_id:
-                return await self._start(item_id,receiver_id,registry_id,job_id=job_id,job_ref=ref_json,job_root=root_id,resume=resume)
+                return await self._start(item_id,receiver_id,registry_id,job_id=job_id,job_ref=ref_json,
+                                         job_root=root_id,resume=resume,profile_id=profile_id)
             try:
                 receiver = await self.ha.receiver_state(receiver_id)
                 if receiver.registry_id != registry_id:
@@ -260,14 +274,15 @@ class PlaybackService:
                 if job is None or job.status not in (*WAITING,'completed'):
                     raise PlaybackError('Acquisition job unavailable or aborted')
                 existing = session.scalar(select(CastSessionRecord).where(CastSessionRecord.job_id==job_id,
-                    CastSessionRecord.receiver_id==receiver_id,CastSessionRecord.status=='waiting').limit(1))
+                    CastSessionRecord.receiver_id==receiver_id,CastSessionRecord.status=='waiting',
+                    CastSessionRecord.profile_id==profile_id).limit(1))
                 if existing is not None:
                     if existing.registry_id != receiver.registry_id:
                         existing.status,existing.reason,existing.updated_at = 'failed','Cast receiver identity changed; select again',now()
                         session.commit()
                         raise PlaybackError('Cast receiver identity changed; select again')
                     return self._public(existing)
-                row = CastSessionRecord(id=uuid4().hex,item_id=None,job_id=job_id,receiver_id=receiver_id,
+                row = CastSessionRecord(id=uuid4().hex,item_id=None,job_id=job_id,receiver_id=receiver_id,profile_id=profile_id,
                     registry_id=receiver.registry_id,ref_json=job.ref_json,media_id=None,origins_json='[]',status='waiting',active=False,
                     reason='Progressive playback is not supported; wait for verified completion, then select play again',
                     created_at=now(),updated_at=now())
@@ -329,13 +344,13 @@ class PlaybackService:
                 await self.ha.play_remote_media(receiver_id, registry_id, media,
                                                 allow_active=allow_active, before_send=revalidate)
 
-    async def _start(self,item_id,receiver_id,registry_id,*,job_id=None,job_ref=None,job_root=None,resume=False):
+    async def _start(self,item_id,receiver_id,registry_id,*,profile_id,job_id=None,job_ref=None,job_root=None,resume=False):
         # Check the local identity first, before any HA traffic, then prove Core
         # sees this precise media source. Recheck and pin immediately before the
         # only side-effecting command. If deletion won the lock, never cast.
         with STORAGE_LOCK,self.session_factory() as session:
             item,media_id,mime,fingerprint = self._ready(self.library_factory(session),item_id)
-            checkpoint = ProgressService(session).get(HOUSEHOLD,item.ref) if resume else None
+            checkpoint = ProgressService(session).get(profile_id,item.ref) if resume else None
             if resume and (checkpoint.status != "partial" or not checkpoint.position or not checkpoint.duration):
                 raise PlaybackError("No valid partial checkpoint to resume")
             if job_id and (item.ref != REF.validate_json(job_ref) or item.root_id != job_root):
@@ -405,7 +420,7 @@ class PlaybackService:
                     if (job is None or job.status != 'completed' or job.library_item_id != item_id or
                         job.ref_json != job_ref or job.root_id != job_root):
                         raise PlaybackError('Acquisition item identity changed')
-                if resume and ProgressService(session).get(HOUSEHOLD,item.ref) != checkpoint:
+                if resume and ProgressService(session).get(profile_id,item.ref) != checkpoint:
                     raise PlaybackError("Saved resume checkpoint changed; select resume again")
                 stamp = now()
                 row = None
@@ -417,7 +432,7 @@ class PlaybackService:
                         session.commit()
                         raise PlaybackError('Cast receiver identity changed; select again')
                 if row is None:
-                    row = CastSessionRecord(id=uuid4().hex,job_id=job_id,receiver_id=receiver_id,
+                    row = CastSessionRecord(id=uuid4().hex,job_id=job_id,receiver_id=receiver_id,profile_id=profile_id,
                         registry_id=receiver.registry_id,ref_json=item.ref.model_dump_json(),created_at=stamp)
                     session.add(row)
                 row.item_id,row.media_id,row.origins_json = item.id,media_id,json.dumps(origins)
@@ -584,7 +599,7 @@ class PlaybackService:
                 if checkpoint is not None:
                     if (row.status in ("playing","paused") and row.duration is not None and row.position is not None):
                         self._resume.pop(row.id,None)
-                        current = progress.get(HOUSEHOLD,self._public(row).ref)
+                        current = progress.get(row.profile_id,self._public(row).ref)
                         if (current == checkpoint and row.duration == checkpoint.duration and
                                 event.supported_features & FEATURES["seek"]):
                             seek = (row.receiver_id,checkpoint.position,row.registry_id,row.media_id,origins,checkpoint)
@@ -593,9 +608,9 @@ class PlaybackService:
                             row.reason = "Resume unavailable: checkpoint or receiver duration/seek support changed"
                     # Buffering and initial play never overwrite the saved
                     # checkpoint; retain independent per-cast evidence.
-                    progress.observe(self._public(row),event,commit=False,update_household=False)
+                    progress.observe(self._public(row),event,commit=False,update_checkpoint=False)
                 elif confirmation is not None:
-                    current = progress.get(HOUSEHOLD,self._public(row).ref)
+                    current = progress.get(row.profile_id,self._public(row).ref)
                     if current != confirmation or (row.status in ("playing","paused") and
                             row.duration == confirmation.duration and row.position is not None and
                             row.position >= max(0,confirmation.position-1)):
@@ -603,7 +618,7 @@ class PlaybackService:
                         progress.observe(self._public(row),event,commit=False)
                     else:
                         row.reason = "Resume not yet confirmed; saved checkpoint retained"
-                        progress.observe(self._public(row),event,commit=False,update_household=False)
+                        progress.observe(self._public(row),event,commit=False,update_checkpoint=False)
                 else:
                     progress.observe(self._public(row),event,commit=False)
             elif row.status != "starting":

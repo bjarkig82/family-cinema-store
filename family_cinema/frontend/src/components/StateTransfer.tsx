@@ -59,7 +59,7 @@ export default function StateTransfer({ onImported }: { onImported: () => void }
   return (
     <section className="panel" aria-labelledby="state-transfer-heading">
       <h2 id="state-transfer-heading">App state transfer</h2>
-      <p>Export settings, watchlist, watch progress and library references for a fresh Family Cinema installation. Keep the file private. Credentials and media files stay on the source.</p>
+      <p>Export shared settings, archived Household activity and library references for a fresh Family Cinema installation. Keep the file private. Use an encrypted Home Assistant backup for personal profiles.</p>
       <button type="button" disabled={busy} onClick={() => void perform("export")}>Export state file</button>
       <label>
         Transfer file

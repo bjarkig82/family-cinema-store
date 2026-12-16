@@ -88,8 +88,9 @@ function PlaybackTargets({ receivers, value, onChange, preferred }: {
     emptyMessage="No playback targets found. Open the streaming service on your device." />;
 }
 
-function OfferDetails({ choice, lookup, admin, receiver, reload }: {
-  choice: StreamingChoice; lookup: Lookup; admin: boolean; receiver?: StreamingReceiver; reload: () => void;
+function OfferDetails({ choice, lookup, admin, canUseReceiver, receiver, reload }: {
+  choice: StreamingChoice; lookup: Lookup; admin: boolean; canUseReceiver: boolean;
+  receiver?: StreamingReceiver; reload: () => void;
 }) {
   const [url, setUrl] = useState(choice.title_url ?? "");
   const [busy, setBusy] = useState(false);
@@ -118,8 +119,8 @@ function OfferDetails({ choice, lookup, admin, receiver, reload }: {
       {savedLink && <p><a href={savedLink} target="_blank" rel="noopener noreferrer">Open household-supplied Netflix title link</a></p>}
       {safeLink(choice.listing_url) && <p><External href={choice.listing_url}>View regional watch listing on TMDB</External></p>}
       {lookup.episode !== undefined && choice.scope !== "episode" && <p>This {choice.scope} listing does not confirm availability of the selected episode.</p>}
-      {!busy && receiver && admin && <ReceiverAction key={receiver.registry_id} receiver={receiver} choice={choice} lookup={lookup} />}
-      {!admin && <p>Open {choice.name} in the provider app. An administrator can choose a playback target here.</p>}
+      {!busy && receiver && <ReceiverAction key={receiver.registry_id} receiver={receiver} choice={choice} lookup={lookup} />}
+      {!canUseReceiver && <p>Open {choice.name} in the provider app. An administrator can choose a playback target here.</p>}
       {choice.accepts_title_link && choice.service === "netflix" && admin && lookup.episode === undefined && (
         <details>
           <summary>Netflix title link</summary>
@@ -149,7 +150,8 @@ function Listings({ lookup, fallback, flixtor, title, selected, select, target, 
   const regional = !options.error && options.data?.region === lookup?.region ? options.data : undefined;
   const choices = regional?.choices ?? [];
   const flixtorSelected = !!flixtor && selected === "flixtor";
-  const eligible = regional?.can_manage && choices.length > 0 && !flixtorSelected;
+  const canUseReceiver = regional?.can_use_receiver ?? regional?.can_manage ?? false;
+  const eligible = canUseReceiver && choices.length > 0 && !flixtorSelected;
   const receivers = useResource<StreamingReceiver[]>(eligible ? "streaming/receivers" : null, 30000);
   if (!flixtor && choices.length === 0) {
     if (!lookup) return fallback;
@@ -180,7 +182,8 @@ function Listings({ lookup, fallback, flixtor, title, selected, select, target, 
         {title.kind === "tv" ? "Open series on Flixtor" : "Open on Flixtor"}
       </a></p>}
       {flixtorSelected && title.kind === "tv" && <p className="hint">Experimental Cast is available for movies.</p>}
-      {choice && lookup && regional && <OfferDetails key={lookup.region + ":" + choice.provider_id} choice={choice} lookup={lookup} admin={regional.can_manage} receiver={receiver} reload={reload} />}
+      {choice && lookup && regional && <OfferDetails key={lookup.region + ":" + choice.provider_id} choice={choice} lookup={lookup}
+        admin={regional.can_manage} canUseReceiver={canUseReceiver} receiver={receiver} reload={reload} />}
       {options.error && <Notice message={options.error} retry={options.reload} />}
     </>
   );

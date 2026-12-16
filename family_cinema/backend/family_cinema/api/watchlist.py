@@ -1,35 +1,33 @@
-"""The fixed household profile is the only identity exposed through admin Ingress."""
+"""Watchlist actions for the signed-in profile."""
 from fastapi import APIRouter, Response
 
 from .catalogue import Service, TMDBID, provider_http_error
 from ..catalogue import ProviderError
+from ..identity import CurrentProfile
 from ..models import TitleKind, TitleRef, TitleSummary
 from ..watchlist import WatchlistService
 
 router = APIRouter(prefix="/api/watchlist")
-HOUSEHOLD = "household"
-
 
 
 @router.put("/{kind}/{tmdb_id}", status_code=204)
-def save_title(kind: TitleKind, tmdb_id: TMDBID, catalogue: Service):
+def save_title(kind: TitleKind, tmdb_id: TMDBID, catalogue: Service, profile_id: CurrentProfile):
     try:
-        WatchlistService(catalogue.session, catalogue).set_saved(HOUSEHOLD, TitleRef(kind=kind, tmdb_id=tmdb_id), True)
+        WatchlistService(catalogue.session, catalogue).set_saved(profile_id, TitleRef(kind=kind, tmdb_id=tmdb_id), True)
     except ProviderError as error:
         raise provider_http_error(error) from None
     return Response(status_code=204)
 
 
 @router.delete("/{kind}/{tmdb_id}", status_code=204)
-def remove_title(kind: TitleKind, tmdb_id: TMDBID, catalogue: Service):
-    WatchlistService(catalogue.session, catalogue).set_saved(HOUSEHOLD, TitleRef(kind=kind, tmdb_id=tmdb_id), False)
+def remove_title(kind: TitleKind, tmdb_id: TMDBID, catalogue: Service, profile_id: CurrentProfile):
+    WatchlistService(catalogue.session, catalogue).set_saved(profile_id, TitleRef(kind=kind, tmdb_id=tmdb_id), False)
     return Response(status_code=204)
 
 
 @router.get("", response_model=list[TitleSummary])
-def saved_titles(catalogue: Service):
-    """List saved titles for the household."""
+def saved_titles(catalogue: Service, profile_id: CurrentProfile):
     try:
-        return WatchlistService(catalogue.session, catalogue).list_saved(HOUSEHOLD)
+        return WatchlistService(catalogue.session, catalogue).list_saved(profile_id)
     except ProviderError as error:
         raise provider_http_error(error) from None

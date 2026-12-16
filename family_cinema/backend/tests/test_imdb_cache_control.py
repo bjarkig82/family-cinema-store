@@ -7,12 +7,14 @@ import sqlite3
 import threading
 from types import SimpleNamespace
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from ingress_identity import SUPERVISOR_PEER, identity_headers, ingress_client
 import pytest
 
 from family_cinema.api.imdb_cache import router
 from family_cinema.imdb_cache import COOLDOWN, STALE_AFTER, CacheActionError, IMDbCacheService
+from family_cinema.identity import can_manage
 from family_cinema.main import create_app
 from family_cinema.providers.imdb_snapshot import SnapshotError
 
@@ -224,6 +226,20 @@ def test_refuse_symlinks_before_opening_private_controls(tmp_path, name):
     assert list(outside.iterdir()) == [] if outside.is_dir() else outside.read_bytes() == b"fixture"
 
 
+def cache_api(service):
+    app = FastAPI()
+    app.include_router(router)
+    app.state.settings = SimpleNamespace(ingress_only=True)
+    app.state.imdb_cache = service
+
+    def fixture_admin(request: Request):
+        return request.client.host == SUPERVISOR_PEER[0] and (
+            request.headers.get("x-remote-user-groups") == "system-admin")
+
+    app.dependency_overrides[can_manage] = fixture_admin
+    return app
+
+
 @pytest.mark.parametrize("damage", ["corrupt", "missing_consent", "unsafe_mode"])
 def test_startup_handles_damaged_controls_without_resetting_or_fetching(service, damage):
     if damage == "corrupt":
@@ -238,11 +254,7 @@ def test_startup_handles_damaged_controls_without_resetting_or_fetching(service,
     restarted.start()
     restarted.run_due()
     assert restarted.thread is None and not restarted.enabled and restarted.rating("tt1234567") is None
-    app = FastAPI()
-    app.include_router(router)
-    app.state.settings = SimpleNamespace(ingress_only=True)
-    app.state.imdb_cache = restarted
-    with TestClient(app, client=("172.30.32.2", 3333)) as client:
+    with TestClient(cache_api(restarted), client=SUPERVISOR_PEER, headers=identity_headers()) as client:
         assert client.get("/api/settings/imdb-cache").status_code == 503
         assert client.post("/api/settings/imdb-cache/enable",
                            headers={"X-Family-Cinema-IMDb": "1"}).status_code == 503
@@ -250,16 +262,13 @@ def test_startup_handles_damaged_controls_without_resetting_or_fetching(service,
 
 
 def test_admin_http_controls_are_bounded_and_take_no_external_parameters(service):
-    app = FastAPI()
-    app.include_router(router)
-    app.state.settings = SimpleNamespace(ingress_only=True)
-    app.state.imdb_cache = service
+    app = cache_api(service)
     path = "/api/settings/imdb-cache"
     headers = {"X-Family-Cinema-IMDb": "1"}
     with TestClient(app, client=("10.0.0.2", 3333)) as direct:
         assert direct.get(path).status_code == 403
         assert direct.post(path + "/enable", headers={**headers, "X-Forwarded-For": "172.30.32.2"}).status_code == 403
-    with TestClient(app, client=("172.30.32.2", 3333)) as client:
+    with TestClient(app, client=SUPERVISOR_PEER, headers=identity_headers()) as client:
         assert client.get(path).json()["status"] == "disabled"
         assert client.post(path + "/enable").status_code == 403
         assert client.post(path + "/enable?url=test", headers=headers).status_code == 400
@@ -275,7 +284,7 @@ def test_application_health_survives_unavailable_control_store(settings):
     settings = settings.model_copy(update={"ingress_only": True, "supervisor_token": None})
     settings.data_dir.mkdir()
     (settings.data_dir / "imdb-cache-control").write_bytes(b"existing fixture")
-    with TestClient(create_app(settings), client=("172.30.32.2", 3333)) as client:
+    with ingress_client(create_app(settings), client=("172.30.32.2", 3333)) as client:
         assert client.get("/api/health").json() == {"status": "ok"}
         assert client.get("/api/settings/imdb-cache").status_code == 503
         assert not client.app.state.imdb_cache.enabled

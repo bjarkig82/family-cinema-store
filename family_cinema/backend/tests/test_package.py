@@ -6,7 +6,7 @@ def test_package_only_requests_required_mount_and_api_permissions():
     app_dir = Path(__file__).resolve().parents[2]
     config = yaml.safe_load((app_dir / "config.yaml").read_text())
     assert config["arch"] == ["amd64"]
-    assert config["ingress"] and config["panel_admin"]
+    assert config["ingress"] and config["panel_admin"] is False
     assert config["ingress_port"] == 8099
     assert config["homeassistant_api"]
     assert config["map"] == [{"type": "media", "read_only": False}]

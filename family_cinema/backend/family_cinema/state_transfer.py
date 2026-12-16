@@ -86,7 +86,7 @@ def _locked(session: Session):
                 session.execute(text("BEGIN IMMEDIATE"))
                 if set(inspect(session.connection()).get_table_names()) != SUPPORTED_TABLES or list(
                     session.scalars(text("SELECT version_num FROM alembic_version LIMIT 2"))
-                ) != ["0013_flixtor_account"]:
+                ) != ["0014_personal_profiles"]:
                     raise TransferError("The database schema is unsupported by this transfer version.", 409)
                 yield
         except OperationalError:
@@ -127,35 +127,37 @@ def _preferences(session: Session) -> Preferences:
 
 
 def _check_profile(session):
-    rows = session.execute(select(HouseholdProfile.id, HouseholdProfile.name).limit(2)).all()
-    if rows != [(HOUSEHOLD, "Household")]:
+    profile = session.get(HouseholdProfile, HOUSEHOLD)
+    unknown = session.scalar(select(HouseholdProfile.id).where(
+        HouseholdProfile.id != HOUSEHOLD, ~HouseholdProfile.id.regexp_match(r"^[0-9a-f]{32}$")).limit(1))
+    if profile is None or profile.name != "Household" or unknown is not None:
         raise TransferError("The installation contains an unsupported household profile.", 409)
 
 
 def _snapshot(session):
+    household = WatchlistRecord.profile_id == HOUSEHOLD
     count, size = session.execute(select(func.count(), func.sum(func.length(cast(
-        WatchlistRecord.payload, LargeBinary)))).select_from(WatchlistRecord)).one()
+        WatchlistRecord.payload, LargeBinary)))).where(household)).one()
     if count > MAX_ROWS or (size or 0) > MAX_TRANSFER_BYTES:
         raise TransferError("The watchlist exceeds the transfer limit.", 413)
     watchlist = []
-    fields = (WatchlistRecord.profile_id, WatchlistRecord.kind, WatchlistRecord.tmdb_id,
+    fields = (WatchlistRecord.kind, WatchlistRecord.tmdb_id,
               WatchlistRecord.saved_at, WatchlistRecord.payload)
-    for profile, kind, tmdb_id, stamp, raw in session.execute(select(*fields).order_by(*fields[:3])):
+    for kind, tmdb_id, stamp, raw in session.execute(select(*fields).where(household).order_by(*fields[:2])):
         summary = Snapshot.model_validate(_load(raw))
-        if profile != HOUSEHOLD or (kind, tmdb_id) != (summary.ref.kind, summary.ref.tmdb_id):
+        if (kind, tmdb_id) != (summary.ref.kind, summary.ref.tmdb_id):
             raise TransferError("The saved watchlist has an inconsistent title identity.", 409)
         watchlist.append(SavedTitle(summary=summary, saved_at=stamp.isoformat()))
     return watchlist
 
 
 def _checkpoints(session):
-    count = session.scalar(select(func.count()).select_from(WatchProgressRecord))
+    household = WatchProgressRecord.profile_id == HOUSEHOLD
+    count = session.scalar(select(func.count()).where(household))
     if count > MAX_ROWS:
         raise TransferError("The playback history exceeds the transfer limit.", 413)
     progress = []
-    for row in session.scalars(select(WatchProgressRecord).order_by(WatchProgressRecord.ref_key)):
-        if row.profile_id != HOUSEHOLD:
-            raise TransferError("The installation contains an unsupported household profile.", 409)
+    for row in session.scalars(select(WatchProgressRecord).where(household).order_by(WatchProgressRecord.ref_key)):
         progress.append(Checkpoint(
             ref=parse_progress_ref(row.ref_key), position=row.position, duration=row.duration,
             status=row.status, updated_at=row.updated_at.isoformat(), manual=row.manual,

@@ -24,10 +24,12 @@ function Transfer({
   job,
   cast,
   reload,
+  isAdmin,
 }: {
   job: Job;
   cast: Cast;
   reload: () => void;
+  isAdmin: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -65,12 +67,12 @@ function Transfer({
       </p>
       {job.error && <p>{job.error}</p>}
       <div className="button-row">
-        {["queued", "running"].includes(job.status) && (
+        {isAdmin && ["queued", "running"].includes(job.status) && (
           <button disabled={busy} onClick={() => update("cancel")}>
             Cancel transfer
           </button>
         )}
-        {["failed", "cancelled"].includes(job.status) && (
+        {isAdmin && ["failed", "cancelled"].includes(job.status) && (
           <button disabled={busy} onClick={() => update("retry")}>
             Retry transfer
           </button>
@@ -93,9 +95,11 @@ function Transfer({
 export default function Downloads({
   preferred,
   operation,
+  isAdmin,
 }: {
   preferred?: ReceiverSelection | null;
   operation: ImportOperation;
+  isAdmin: boolean;
 }) {
   const jobs = useResource<Job[]>("jobs", 4000);
   const cast = useCast(preferred);
@@ -114,12 +118,12 @@ export default function Downloads({
             {jobs.loading && <Loading />}
             {jobs.data?.length === 0 && (
               <Empty icon="downloads" title="No transfers queued">
-                Check a title’s viewing options to queue an authorized transfer,
-                or import a local file.
+                Check a title’s viewing options to queue an authorized transfer
+                {isAdmin ? ", or import a local file." : "."}
               </Empty>
             )}
             {jobs.data?.map((j) => (
-              <Transfer key={j.id} job={j} cast={cast} reload={jobs.reload} />
+              <Transfer key={j.id} job={j} cast={cast} reload={jobs.reload} isAdmin={isAdmin} />
             ))}
           </section>
           {!!jobs.data?.length && (
@@ -137,7 +141,7 @@ export default function Downloads({
             </section>
           )}
         </div>
-        <ImportFile operation={operation} />
+        {isAdmin && <ImportFile operation={operation} />}
       </div>
     </section>
   );

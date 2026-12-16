@@ -3,6 +3,7 @@ import logging
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from ingress_identity import ingress_client
 from pydantic import SecretStr
 
 from family_cinema.main import create_app
@@ -52,7 +53,7 @@ def test_provider_checks_use_stored_key_and_sanitize_diagnostics(settings, caplo
     transport = httpx.MockTransport(mock_provider)
     app = create_app(settings.model_copy(update={"ingress_only": True}), tmdb_transport=transport,
                      omdb_transport=transport, common_sense_transport=transport)
-    with TestClient(app, client=SUPERVISOR, headers=CHECK_HEADERS) as client:
+    with ingress_client(app, client=SUPERVISOR, headers=CHECK_HEADERS) as client:
         path = f"/api/settings/{provider}/test"
         assert client.post(path).json()["status"] == "not_configured"
         assert not calls
@@ -74,7 +75,7 @@ def test_provider_checks_require_admin_ingress_and_take_no_input(settings):
             assert direct.post(f"/api/settings/{provider}/test", headers=spoofed).status_code == 403
 
     app = create_app(settings.model_copy(update={"ingress_only": True}))
-    with TestClient(app, client=SUPERVISOR) as admin:
+    with ingress_client(app, client=SUPERVISOR) as admin:
         for provider in PROVIDERS:
             path = f"/api/settings/{provider}/test"
             cross_origin = {"Origin": "https://untrusted.invalid"}

@@ -3,10 +3,11 @@ from typing import Annotated
 
 from starlette.concurrency import run_in_threadpool
 
-from fastapi import APIRouter, HTTPException, Path, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
+from ..identity import require_admin
 
 from ..library import LibraryService, LibraryError, PendingImport, InvalidImportDescriptor, ConfirmationMismatch, DeleteConfirmation, REF, CHUNK_BYTES, MAX_IMPORT_BYTES, ImportStage, storage_from_settings
 
@@ -43,7 +44,7 @@ def library_list(request: Request):
         return service(request, session).list_items()
 
 
-@router.post("/library/import", status_code=201)
+@router.post("/library/import", status_code=201, dependencies=[Depends(require_admin)])
 async def upload(request: Request, name: str, ref: str,
                  operation_id: Annotated[str, Query(pattern=r"^[0-9a-f]{32}$")],
                  expected_size: int | None = None,
@@ -113,7 +114,7 @@ def import_status(item_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")], requ
         return JSONResponse({"id": item_id, "status": "uncertain"}, status_code=202)
 
 
-@router.patch("/library/{item_id}")
+@router.patch("/library/{item_id}", dependencies=[Depends(require_admin)])
 def change_item(item_id: str, patch: LibraryPatch, request: Request):
     with request.app.state.session_factory() as session:
         try:
@@ -122,7 +123,7 @@ def change_item(item_id: str, patch: LibraryPatch, request: Request):
             raise HTTPException(404, str(error)) from None
 
 
-@router.post("/library/delete")
+@router.post("/library/delete", dependencies=[Depends(require_admin)])
 def delete_items(payload: DeleteRequest, request: Request):
     with request.app.state.session_factory() as session:
         try:

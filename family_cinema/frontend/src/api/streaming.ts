@@ -26,6 +26,7 @@ export interface StreamingOptions {
   region: string;
   choices: StreamingChoice[];
   can_manage: boolean;
+  can_use_receiver?: boolean;
 }
 
 export interface StreamingReceiver {

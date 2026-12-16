@@ -3,6 +3,7 @@ from datetime import timedelta
 import json
 
 from fastapi.testclient import TestClient
+from ingress_identity import VIEWER_ID, identity_headers, ingress_client
 import httpx
 import pytest
 from sqlalchemy import event
@@ -58,7 +59,7 @@ def household(settings):
     ]
     settings = settings.model_copy(update={"ingress_only": True, "supervisor_token": None})
     app = create_app(settings, tmdb_transport=httpx.MockTransport(feed), availability_clock=clock, ha_adapter=ha)
-    with TestClient(app, client=SUPERVISOR) as client:
+    with ingress_client(app, client=SUPERVISOR) as client:
         assert client.patch("/api/settings", json={"region": "IS"}).is_success
         assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
         yield client, clock, ha, feed
@@ -87,6 +88,18 @@ def test_exact_offers_and_advisory_preferences(household):
     for change in ({"provider_id": 9999}, {"id": 12}, {"region": "GB"}, {"registry_id": "new"}):
         assert client.post(LAUNCH, json={**TARGET, **change}, headers=HEADERS).status_code == 409
     assert len(ha.commands) == 1 and len(feed.paths) == 1
+
+
+def test_regular_user_can_launch_on_a_shared_receiver_but_cannot_change_streaming_settings(household):
+    client, _, ha, _ = household
+    refresh(client)
+    headers = {**HEADERS, **identity_headers(VIEWER_ID, admin=False)}
+    options = client.get(OPTIONS, params=MOVIE_IS, headers=headers).json()
+    assert options["can_use_receiver"] and not options["can_manage"]
+    assert client.put(SETTINGS, json={"enabled_services": ["netflix"]}, headers=headers).status_code == 403
+    assert client.get("/api/streaming/receivers", headers=headers).is_success
+    assert client.post(LAUNCH, json=TARGET, headers=headers).is_success
+    assert len(ha.commands) == 1
 
 
 def test_verified_link_scope_cleanup_and_uncertain_outcome(household):

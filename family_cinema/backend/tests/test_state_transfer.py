@@ -77,6 +77,20 @@ def test_roundtrip_preserves_all_fields_and_preview_is_read_only(pair):
         apply(dst, settings, blob)
 
 
+def test_legacy_import_preserves_an_empty_personal_profile(pair):
+    src, dst, settings = pair
+    profile_id = "a" * 32
+    with src() as session:
+        sample(session)
+    with dst.begin() as session:
+        session.add(HouseholdProfile(id=profile_id, name="Personal profile"))
+    apply(dst, settings, dump(src, settings))
+    with dst() as session:
+        assert session.get(HouseholdProfile, profile_id) is not None
+        assert session.get(WatchProgressRecord, (profile_id, "episode:3:0:4")) is None
+        assert session.get(WatchProgressRecord, ("household", "episode:3:0:4")).status == "partial"
+
+
 def test_credentials_name_only_and_matching_destination_authorization(pair):
     src, dst, settings = pair
     for factory, value in ((src, "fake-source"), (dst, "fake-target")):

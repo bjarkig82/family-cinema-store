@@ -43,10 +43,12 @@ class HAFixture:
         self.body = MP4
         self.read_status = 200
         self.media_reads = []
+        self.core_port = 8123
+        self.http_config = {'active_config_type': 'stable', 'stable': {'server_port': self.core_port}}
 
     def http(self, request):
         if request.url.host == 'homeassistant':
-            assert request.url.port == 8123 and request.url.scheme == 'http'
+            assert request.url.scheme == 'http' and (request.url.port or 80) == self.core_port
             assert request.method == 'GET' and request.url.path == '/media/local/' + self.media.split('/local/',1)[1]
             assert 'Authorization' not in request.headers
             assert request.url.params == httpx.QueryParams({'authSig':'signed-fixture'})
@@ -85,6 +87,12 @@ class HAFixture:
                 elif cmd['type'] == 'media_source/resolve_media':
                     result = {'url':'/media/local/' + fixture.media.split('/local/',1)[1] + '?authSig=secret',
                               'mime_type': fixture.mime}
+                elif cmd['type'] == 'http/config':
+                    if fixture.http_config is None:
+                        self.queue.append({'id': cmd['id'], 'type': 'result', 'success': False,
+                                           'error': {'code': 'unknown_command'}})
+                        return
+                    result = fixture.http_config
                 elif cmd['type'] == 'auth/sign_path':
                     assert cmd['expires']==30 and cmd['path']=='/media/local/'+fixture.media.split('/local/',1)[1]
                     result={'path':cmd['path']+'?authSig=signed-fixture'}
@@ -106,9 +114,12 @@ class HAFixture:
                          reconnect_delay=0)
 
 
-def test_registry_filters_cast_and_only_supported_actions_sent():
+@pytest.mark.parametrize('core_port', [80, 8123])
+def test_registry_filters_cast_and_only_supported_actions_sent(core_port):
     async def run():
         fake = HAFixture()
+        fake.core_port = core_port
+        fake.http_config['stable']['server_port'] = core_port
         ha = fake.adapter()
         receivers = await ha.list_receivers()
         assert [r.entity_id for r in receivers] == [CAST]
@@ -126,6 +137,37 @@ def test_registry_filters_cast_and_only_supported_actions_sent():
             await ha.play_media(CAST, MEDIA, 'video/mp4',content=CONTENT)
         assert len([c for c in fake.calls if c[0]=='POST']) == 1
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(('listener', 'message'), [
+    ({}, 'port unavailable'),
+    ({'server_port': '80'}, 'port unavailable'),
+    ({'server_port': 65536}, 'port unavailable'),
+    ({'server_port': 8123, 'ssl_certificate': '/ssl/fullchain.pem'}, 'internal HTTP connection'),
+])
+def test_unusable_core_listener_blocks_managed_media_read(listener, message):
+    fake = HAFixture()
+    fake.http_config['stable'] = listener
+    with pytest.raises(HAError, match=message):
+        asyncio.run(fake.adapter().play_media(CAST, MEDIA, 'video/mp4', content=CONTENT))
+    assert not fake.media_reads
+    assert not any(method == 'POST' for method, _, _ in fake.calls)
+
+
+@pytest.mark.parametrize(('active', 'port'), [
+    ('pending', 80), ('default', 80), ('default_legacy_port', 8123), (None, 8123),
+])
+def test_media_proof_uses_the_active_core_listener_or_legacy_port(active, port):
+    fake = HAFixture()
+    fake.core_port = port
+    fake.http_config = None if active is None else {
+        'active_config_type': active,
+        'stable': {'server_port': 8123},
+        'pending': {'server_port': 80},
+        'default': {'server_port': 80},
+    }
+    asyncio.run(fake.adapter().play_media(CAST, MEDIA, 'video/mp4', content=CONTENT))
+    assert len(fake.media_reads) == 1
 
 
 def test_media_verification_and_seek_bounds():

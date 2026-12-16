@@ -1,4 +1,4 @@
-"""Exact household movie/episode checkpoints; no elapsed-time inference."""
+"""Exact movie and episode checkpoints scoped to a playback profile."""
 import json
 import math
 from datetime import UTC, datetime
@@ -53,7 +53,7 @@ class ProgressService:
 
     def record(self, profile_id, ref):
         if self.session.get(HouseholdProfile, profile_id) is None:
-            raise ProgressError("Household profile not found")
+            raise ProgressError("Profile not found")
         return self.session.get(WatchProgressRecord, (profile_id, ref_key(ref)), populate_existing=True)
 
     def _public(self, profile_id, ref, row):
@@ -84,7 +84,7 @@ class ProgressService:
             self.session.commit()
             return self._public(profile_id, ref, row)
 
-    def observe(self, cast: CastSession, event: PlayerState, *, profile_id=HOUSEHOLD, commit=True, update_household=True):
+    def observe(self, cast: CastSession, event: PlayerState, *, commit=True, update_checkpoint=True):
         """Consume only a persisted exact verified playback observation.
 
         Playback invokes this inside its observation transaction, after updating
@@ -99,8 +99,7 @@ class ProgressService:
                 actual.item_id != cast.item_id or REF.validate_json(actual.ref_json) != cast.ref or
                 event.entity_id != actual.receiver_id or event.registry_id != actual.registry_id or
                 not matches_media(event.media_id, actual.media_id, json.loads(actual.origins_json))):
-                return self.get(profile_id, cast.ref)
-            row = self.record(profile_id, cast.ref)
+                return
             stamp = position_stamp(actual,event,observed)
             prior = actual.position_observed_at
             position,duration = actual.position,actual.duration
@@ -113,7 +112,7 @@ class ProgressService:
                 # stale/conflicting samples cannot establish watched.
                 if commit:
                     self.session.commit()
-                return self._public(profile_id,cast.ref,row)
+                return
             if stamp is not None:
                 actual.position_observed_at = stamp
             if valid:
@@ -123,9 +122,13 @@ class ProgressService:
                 actual.watch_status = "unknown"
             # Independent item-specific evidence is always persisted above;
             # another receiver's newer position must not hide partial/unknown.
-            if row is None and update_household:
-                row = self._make(profile_id,cast.ref)
-            if update_household and valid and (row.observed_at is None or stamp > row.observed_at):
+            profile_id = actual.profile_id
+            if update_checkpoint and valid and profile_id is not None:
+                row = self.record(profile_id, cast.ref) or self._make(profile_id, cast.ref)
+                if row.observed_at is not None and stamp <= row.observed_at:
+                    if commit:
+                        self.session.commit()
+                    return
                 row.observed_at = stamp
                 row.updated_at = clock()
                 row.manual = False
@@ -137,7 +140,6 @@ class ProgressService:
                         row.watched_at = row.updated_at
                 else:
                     row.watched_at = None
-            # Invalid/undated samples preserve the last valid household checkpoint.
+            # Invalid or undated samples preserve the last valid profile checkpoint.
             if commit:
                 self.session.commit()
-            return self._public(profile_id,cast.ref,row)

@@ -1,5 +1,5 @@
 import pytest
-from fastapi.testclient import TestClient
+from ingress_identity import ingress_client
 from sqlalchemy import event
 
 from family_cinema.main import create_app
@@ -14,7 +14,7 @@ JSON = {**HEADER, "Content-Type": "application/json"}
 
 @pytest.fixture
 def admin(settings):
-    with TestClient(create_app(settings.model_copy(update={"ingress_only": True})), client=PEER) as client:
+    with ingress_client(create_app(settings.model_copy(update={"ingress_only": True})), client=PEER) as client:
         yield client
 
 

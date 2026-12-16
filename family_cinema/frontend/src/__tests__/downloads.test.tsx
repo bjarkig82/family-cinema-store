@@ -76,7 +76,7 @@ it("polls an uncertain import by its original ID across navigation, with no seco
         : { id: item.id, status: state }
       : undefined,
   );
-  fireEvent.click(screen.getByRole("link", { name: "Watchlist" }));
+  fireEvent.click(await screen.findByRole("link", { name: "Watchlist" }));
   await screen.findByRole("heading", { name: "Watchlist" });
   fireEvent.click(screen.getByRole("link", { name: "Downloads" }));
   await screen.findByText("Storage offline");

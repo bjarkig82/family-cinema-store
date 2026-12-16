@@ -84,10 +84,10 @@ def test_health_served_while_playback_storage_read_waits(settings, monkeypatch, 
         service = app.state.playback_service
         original = getattr(service, method)
 
-        def blocked(*args):
+        def blocked(*args, **kwargs):
             entered.set()
             assert release.wait(5)
-            return original(*args)
+            return original(*args, **kwargs)
 
         monkeypatch.setattr(service, method, blocked)
         reading = executor.submit(client.get, path)

@@ -8,8 +8,8 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from .library import DeleteResult, REF
-from .models import CastSessionRecord, DownloadJobRecord, LibraryItem
-from .progress import HOUSEHOLD, ProgressService, clock, utc_naive
+from .models import CastSessionRecord, DownloadJobRecord, LibraryItem, WatchProgressRecord
+from .progress import HOUSEHOLD, clock, ref_key, utc_naive
 from .settings import load_public_settings
 from .storage import STORAGE_LOCK, StorageStatus
 
@@ -39,7 +39,6 @@ class RetentionService:
             return []
         status = storage or actual
         grace = timedelta(seconds=policy.grace_seconds)
-        progress = ProgressService(db)
         eligible = []
         temporary = []
         for item in library.list_items(reconcile=False):
@@ -72,8 +71,13 @@ class RetentionService:
                     return "unknown"
                 return cast.watch_status or "unknown"
 
-            record = progress.record(HOUSEHOLD,item.ref)
-            if record is not None and record.status == "partial":
+            key = ref_key(item.ref)
+            record = db.get(WatchProgressRecord, (HOUSEHOLD, key))
+            unfinished = db.scalar(select(WatchProgressRecord.profile_id).where(
+                WatchProgressRecord.ref_key == key, WatchProgressRecord.status == "partial",
+                or_(WatchProgressRecord.profile_id != HOUSEHOLD,
+                    WatchProgressRecord.legacy_protection_cleared.is_(False))).limit(1))
+            if unfinished is not None:
                 continue
             jobs = db.scalars(select(DownloadJobRecord).where(or_(
                 DownloadJobRecord.library_item_id == item.id,
@@ -82,13 +86,18 @@ class RetentionService:
                    REF.validate_json(j.ref_json) != item.ref for j in jobs):
                 continue
             is_temp = any(j.intent == "watch_now" for j in jobs)
+            # Only item-specific receiver evidence can establish personal playback completion.
+            # A private manual mark is not a shared deletion decision.
+            personal_completion = (bool(latest) and all(evidence(c) == "watched" for c in latest)
+                                   and any(c.profile_id not in (None, HOUSEHOLD) for c in latest))
             if is_temp:
                 # Mixed/ambiguous intent, an unknown historical session, or
                 # a later partial departure cannot expire a temporary item.
                 if (all(j.intent == "watch_now" for j in jobs) and latest and
                     all(evidence(c) != "unknown" for c in history) and
                     all(evidence(c) == "watched" for c in latest) and
-                    last_end + grace <= now and record is not None and record.status == "watched"):
+                    last_end + grace <= now and (personal_completion or
+                        (record is not None and record.status == "watched"))):
                     temporary.append(item)
                 continue
             corrected = (record is not None and record.manual and last_end is not None and
@@ -99,12 +108,13 @@ class RetentionService:
                 continue
             watched = (record is not None and record.status == "watched" and record.watched_at is not None and
                        (not latest or corrected or all(evidence(c) == "watched" for c in latest)))
+            completed_at = last_end if personal_completion else record.watched_at if watched else None
             if policy.kind == "age" and utc_naive(item.created_at) + timedelta(days=policy.days) <= now:
                 # Opt-in age is independent of watched state for ordinary
                 # unplayed files, but never bypasses the exclusions above.
                 eligible.append((utc_naive(item.created_at),item))
-            elif policy.kind in ("watched","low_space") and watched and record.watched_at + grace <= now:
-                eligible.append((record.watched_at,item))
+            elif policy.kind in ("watched","low_space") and completed_at is not None and completed_at + grace <= now:
+                eligible.append((completed_at,item))
         ordered = [item for _, item in sorted(eligible, key=lambda pair: (pair[0], pair[1].created_at, pair[1].id))]
         if policy.kind == "low_space":
             target = max((status.total * settings.storage_warning_pct + 99)//100,

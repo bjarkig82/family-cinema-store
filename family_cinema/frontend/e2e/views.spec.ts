@@ -107,7 +107,9 @@ async function mockApi(page: Page) {
     );
     let body: unknown;
     let status = 200;
-    if (endpoint === "settings")
+    if (endpoint === "profile")
+      body = {id: "fixture-admin", is_admin: true};
+    else if (endpoint === "settings")
       body =
         req.method() === "PATCH"
           ? Object.assign(settings, req.postDataJSON())

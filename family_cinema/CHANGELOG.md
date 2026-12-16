@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.31
+
+- Give each Home Assistant account its own watchlist and viewing progress while keeping the library and TV controls shared.
+- Reserve shared administration for Home Assistant administrators. This change requires Supervisor 2026.11.0 or later.
+- Keep legacy Household activity separately, preserve protection for unfinished viewing, and include personal profiles in Home Assistant backups.
+- Verify local Cast media on Home Assistant Core’s active HTTP port, including ports 80 and 8123.
+
 ## 0.1.30
 
 - Fix **Stop playback and cast** when an external Cast app such as Spotify acknowledges Stop but stays paused. Family Cinema sends the movie Cast request to switch apps on the selected receiver.

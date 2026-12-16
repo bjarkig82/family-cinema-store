@@ -50,7 +50,7 @@ export default function Watchlist() {
     <section>
       <Heading
         title="Watchlist"
-        sub="Movies and series saved by your household"
+        sub="Movies and series you’ve saved"
       />
       <Notice message={list.error} retry={list.reload} />
       {list.loading && <Loading />}

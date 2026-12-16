@@ -8,6 +8,7 @@ from alembic import command
 from alembic.config import Config
 import pytest
 from fastapi.testclient import TestClient
+from ingress_identity import ingress_client
 from sqlalchemy import text
 
 from family_cinema.db import create_database, migrate
@@ -44,7 +45,7 @@ def supervisor(monkeypatch):
 
 def admin_client(settings):
     app = create_app(settings.model_copy(update={"ingress_only": True}))
-    return TestClient(app, client=SUPERVISOR, headers=HEADERS)
+    return ingress_client(app, client=SUPERVISOR, headers=HEADERS)
 
 
 def save(client, **changes):

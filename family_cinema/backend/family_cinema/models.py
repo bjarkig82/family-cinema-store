@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime
 from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -363,6 +363,7 @@ class CastSession(BaseModel):
 class CastSessionRecord(Base):
     __tablename__ = 'cast_sessions'
     id: Mapped[str] = mapped_column(String(32),primary_key=True)
+    profile_id: Mapped[str | None] = mapped_column(ForeignKey("household_profiles.id", name="fk_cast_profile"))
     item_id: Mapped[str | None] = mapped_column(String(32),index=True)
     job_id: Mapped[str | None] = mapped_column(String(32))
     receiver_id: Mapped[str] = mapped_column(String(255),index=True)
@@ -395,6 +396,7 @@ class WatchProgress(BaseModel):
 
 class WatchProgressRecord(Base):
     __tablename__ = "watch_progress"
+    __table_args__ = (Index("ix_watch_progress_ref_status", "ref_key", "status"),)
     profile_id: Mapped[str] = mapped_column(ForeignKey("household_profiles.id", ondelete="CASCADE"), primary_key=True)
     ref_key: Mapped[str] = mapped_column(String(128), primary_key=True)
     position: Mapped[float | None] = mapped_column()
@@ -403,5 +405,6 @@ class WatchProgressRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime)
     watched_at: Mapped[datetime | None] = mapped_column(DateTime)
     manual: Mapped[bool] = mapped_column(default=False)
+    legacy_protection_cleared: Mapped[bool] = mapped_column(server_default=false())
     # The HA event timestamp, distinct from local durable checkpoint time.
     observed_at: Mapped[datetime | None] = mapped_column(DateTime)

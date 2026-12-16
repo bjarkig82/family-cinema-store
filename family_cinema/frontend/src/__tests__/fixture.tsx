@@ -71,6 +71,7 @@ export function mount(route: string, handler: Handler = () => undefined) {
       const path = url.pathname.split("/api/").pop()! + url.search;
       calls.push({ path, init });
       const routes: Record<string, unknown> = {
+        profile: {id: "fixture", is_admin: true},
         settings,
         "settings/flixtor": {can_manage: false},
         "settings/streaming": {services: [], enabled_services: [], saved_links: [], can_manage: false},
@@ -95,7 +96,8 @@ export function mount(route: string, handler: Handler = () => undefined) {
       const result =
         (await handler(path, init)) ??
         routes[path] ??
-        (path.startsWith("catalogue?")
+        (path.startsWith("retention/household-protection?") ? {protected: false} :
+          path.startsWith("catalogue?")
           ? {
               items: [movie],
               page: 1,

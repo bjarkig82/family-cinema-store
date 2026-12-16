@@ -16,11 +16,12 @@ from fastapi import FastAPI
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from e2e_fixture import CatalogueFixture, EventReceiver, LocalFileReceiver
+from ingress_identity import identity_headers, SUPERVISOR_PEER, VIEWER_ID
 from family_cinema.api.connections import can_manage
 from family_cinema.api.flixtor_settings import can_manage_flixtor
 from family_cinema.flixtor_account import FlixtorUpdate, save_flixtor_settings
 from family_cinema.main import create_app
-from family_cinema.settings import Settings
+from family_cinema.settings import Settings, store_provider_key
 from test_catalogue import fixture
 from test_ha import state
 from test_flixtor_lookup import EMAIL, PASSWORD
@@ -29,6 +30,16 @@ from test_ratings import omdb_fixture
 
 def no_screenwise():
     return httpx.MockTransport(lambda _: httpx.Response(503))
+
+
+def simulated_ingress(instance, headers):
+    identity = [(key.lower().encode(), value.encode()) for key, value in headers.items()]
+
+    async def forward(scope, receive, send):
+        incoming = [(key, value) for key, value in scope["headers"] if not key.startswith(b"x-remote-user-")]
+        await instance({**scope, "client": SUPERVISOR_PEER, "headers": incoming + identity}, receive, send)
+
+    return forward
 
 
 class StreamingCatalogue(CatalogueFixture):
@@ -201,6 +212,12 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
 
     source = transfer_fixture("transfer-source")
     destination = transfer_fixture("transfer-destination")
+    profiles = create_app(Settings(
+        data_dir=root / "profiles-data", static_dir=embedded.state.settings.static_dir,
+        media_root=root / "profiles-media" / "family_cinema",
+    ), tmdb_transport=CatalogueFixture().transport(), screenwise_transport=no_screenwise())
+    profiles.state.supervisor_version.supported = True
+    profiles.state.supervisor_version.expires = float("inf")
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -215,6 +232,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
             flixtor.router.lifespan_context(flixtor),
             source.router.lifespan_context(source),
             destination.router.lifespan_context(destination),
+            profiles.router.lifespan_context(profiles),
         ):
             # Only these dedicated temporary directories are fixture mounts.
             with (patch("family_cinema.storage.is_media_mount", lambda path, fd=None: path in (mount, provider_root.parent)),
@@ -223,6 +241,8 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
                 with flixtor.state.session_factory.begin() as session:
                     save_flixtor_settings(session, flixtor.state.settings.data_dir, FlixtorUpdate(
                         enabled=True, email=EMAIL, password=SecretStr(PASSWORD)), '"none"')
+                with profiles.state.session_factory() as session:
+                    store_provider_key(session, "tmdb", SecretStr("fixture-token"))
                 yield
 
     app = FastAPI(lifespan=lifespan)
@@ -253,5 +273,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     app.mount("/api/hassio_ingress/flixtor-fixture", flixtor)
     app.mount("/api/hassio_ingress/transfer-source", source)
     app.mount("/api/hassio_ingress/transfer-destination", destination)
+    app.mount("/api/hassio_ingress/profile-admin", simulated_ingress(profiles, identity_headers()))
+    app.mount("/api/hassio_ingress/profile-viewer", simulated_ingress(profiles, identity_headers(VIEWER_ID, admin=False)))
     uvicorn.run(app, host=os.environ.get("FAMILY_CINEMA_FIXTURE_HOST", "127.0.0.1"),
                 port=8177, proxy_headers=False)

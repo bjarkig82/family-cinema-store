@@ -12,7 +12,7 @@ import { useResource } from "./api/useResource";
 import { resolveTheme, embeddingTheme, type Theme } from "./theme";
 import { syncTitleRoute } from "./titleLinks";
 import type { PublicSettings } from "./types";
-import { Icon, Notice, type IconName } from "./components/ui";
+import { Icon, Loading, Notice, type IconName } from "./components/ui";
 import Discover from "./pages/Discover";
 import TitleDetails from "./pages/TitleDetails";
 import Watchlist from "./pages/Watchlist";
@@ -27,15 +27,15 @@ const nav: [string, string, IconName][] = [
   ["/downloads", "Downloads", "downloads"],
   ["/settings", "Settings", "settings"],
 ];
-function Shell() {
+function Shell({ isAdmin }: { isAdmin: boolean }) {
   const [pollSync, setPollSync] = useState(false);
   const settings = useResource<PublicSettings>("settings", pollSync ? 4000 : 0);
   const location = useLocation();
   const commonSense = settings.data?.common_sense_media;
   useEffect(() => {
     setPollSync(commonSense?.status === "pending" ||
-      (location.pathname === "/settings" && !!settings.data?.provider_keys.common_sense_media));
-  }, [commonSense?.status, location.pathname, settings.data?.provider_keys.common_sense_media]);
+      (isAdmin && location.pathname === "/settings" && !!settings.data?.provider_keys.common_sense_media));
+  }, [commonSense?.status, isAdmin, location.pathname, settings.data?.provider_keys.common_sense_media]);
   const importOperation = useImportOperation();
   const [system, setSystem] = useState<Theme>(() =>
     matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
@@ -111,7 +111,7 @@ function Shell() {
           </span>
         </div>
         <nav aria-label="Main navigation">
-          {nav.map(([path, label, icon]) => (
+          {nav.filter(([path]) => isAdmin || path !== "/settings").map(([path, label, icon]) => (
             <NavLink
               key={path}
               to={path}
@@ -155,6 +155,7 @@ function Shell() {
             path="/downloads"
             element={
               <Downloads
+                isAdmin={isAdmin}
                 operation={importOperation}
                 preferred={settings.data?.preferred_receiver}
               />
@@ -164,17 +165,18 @@ function Shell() {
             path="/library"
             element={
               <Library
+                isAdmin={isAdmin}
                 publishedVersion={importOperation.publishedVersion}
                 preferred={settings.data?.preferred_receiver}
               />
             }
           />
-          <Route
+          {isAdmin && <Route
             path="/settings"
             element={
                 <Settings settings={settings.data} loading={settings.loading} reload={settings.reload} />
             }
-          />
+          />}
           <Route
             path="*"
             element={
@@ -189,10 +191,23 @@ function Shell() {
     </div>
   );
 }
+function SignedInShell() {
+  const profile = useResource<{ id: string; is_admin: boolean }>("profile", 15000);
+  useEffect(() => {
+    window.addEventListener("focus", profile.reload);
+    return () => window.removeEventListener("focus", profile.reload);
+  }, [profile.reload]);
+  if (profile.error || !profile.data) {
+    return <main id="main-content">
+      {profile.error ? <Notice message={profile.error} retry={profile.reload} /> : <Loading />}
+    </main>;
+  }
+  return <Shell key={profile.data.id + ":" + profile.data.is_admin} isAdmin={profile.data.is_admin} />;
+}
 export default function App() {
   return (
     <HashRouter>
-      <Shell />
+      <SignedInShell />
     </HashRouter>
   );
 }

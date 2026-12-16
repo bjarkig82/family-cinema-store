@@ -24,7 +24,9 @@ from .storage import SELECTION_PATH
 from .streaming import LaunchTarget, valid_target
 
 REST = 'http://supervisor/core/api/'
-CORE_MEDIA_ORIGIN = 'http://homeassistant:8123'
+CORE_MEDIA_HOST = 'homeassistant'
+LEGACY_CORE_MEDIA_PORT = 8123
+UNSUPPORTED_COMMAND = object()
 MAX_PROOF_BYTES = 128*1024**3
 PROOF_TIMEOUT = 120
 PROOF_CHUNK = 1024**2
@@ -180,10 +182,15 @@ class HAAdapter:
             raise HAError('Home Assistant WebSocket unavailable') from None
 
     @classmethod
-    async def _command(cls, socket, msg_id, command, **payload):
+    async def _command(cls, socket, msg_id, command, *, allow_unsupported=False, **payload):
         await asyncio.wait_for(socket.send(json.dumps({'id':msg_id, 'type':command, **payload})), WS_SEND_TIMEOUT)
         response = await cls._receive(socket)
-        if response.get('type') != 'result' or response.get('id') != msg_id or response.get('success') is not True:
+        if response.get('type') != 'result' or response.get('id') != msg_id:
+            raise HAError('Home Assistant request unavailable')
+        if response.get('success') is not True:
+            error = response.get('error')
+            if allow_unsupported and isinstance(error, dict) and error.get('code') == 'unknown_command':
+                return UNSUPPORTED_COMMAND
             raise HAError('Home Assistant request unavailable')
         return response.get('result')
 
@@ -347,7 +354,22 @@ class HAAdapter:
                 not re.fullmatch(r'[0-9a-f]{64}',content.sha256)):
             raise HAError('Verified managed file content proof required')
 
-    async def _verify_core_content(self, signed, expected_path, media_type, content):
+    async def _core_media_port(self, socket) -> int:
+        config = await self._command(socket, 3, 'http/config', allow_unsupported=True)
+        if config is UNSUPPORTED_COMMAND:
+            return LEGACY_CORE_MEDIA_PORT
+        active = config.get('active_config_type') if isinstance(config, dict) else None
+        if active == 'default_legacy_port':
+            return LEGACY_CORE_MEDIA_PORT
+        listener = config.get(active) if active in ('stable', 'pending', 'default') else None
+        port = listener.get('server_port') if isinstance(listener, dict) else None
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise HAError('Home Assistant Core HTTP port unavailable')
+        if listener.get('ssl_certificate'):
+            raise HAError('Managed media verification requires an internal HTTP connection to Home Assistant Core')
+        return port
+
+    async def _verify_core_content(self, signed, expected_path, media_type, content, core_port):
         # Signed path comes only from authenticated Core WS, never input or a
         # configured/returned host. Only our exact escaped path and a single
         # short-lived authSig query are accepted. No app bearer credential.
@@ -372,7 +394,7 @@ class HAAdapter:
             async with asyncio.timeout(PROOF_TIMEOUT):
                 async with httpx.AsyncClient(transport=self._transport,trust_env=False,
                                              follow_redirects=False,timeout=10) as client:
-                    async with client.stream('GET',CORE_MEDIA_ORIGIN+value.path,
+                    async with client.stream('GET',f'http://{CORE_MEDIA_HOST}:{core_port}{value.path}',
                                              params={'authSig':params[0][1]},
                                              headers={'Accept-Encoding':'identity'}) as response:
                         length = response.headers.get('content-length')
@@ -424,11 +446,12 @@ class HAAdapter:
             url = urlsplit(resolved.get('url',''))
             if ((url.scheme or url.netloc) and origin(resolved.get('url')) not in origins) or unquote(url.path) != expected_path or url.fragment:
                 raise HAError('Home Assistant media identity mismatch')
+            core_port = await self._core_media_port(socket)
             # Use the documented signed-path API for the exact already-resolved
             # local file. Auth is checked when the GET begins; no long-lived token.
-            signed = await self._command(socket,3,'auth/sign_path',path=quote(expected_path,safe='/'),expires=30)
+            signed = await self._command(socket,4,'auth/sign_path',path=quote(expected_path,safe='/'),expires=30)
         await self._verify_core_content(signed.get('path') if isinstance(signed,dict) else None,
-                                        expected_path,media_type,content)
+                                        expected_path,media_type,content,core_port)
         grant = VerifiedMedia(receiver_id,receiver.registry_id,media_id,media_type,content,origins,time.monotonic())
         self._verified_media[receiver_id] = grant
         return grant

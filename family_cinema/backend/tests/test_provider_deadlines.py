@@ -4,6 +4,7 @@ from threading import Event
 
 import httpx
 from fastapi.testclient import TestClient
+from ingress_identity import ingress_client
 
 from family_cinema import availability
 from family_cinema.main import create_app
@@ -132,7 +133,7 @@ def test_screenwise_cache_access_and_cold_fallback_while_busy(settings, monkeypa
 def test_busy_connection_is_rejected_without_mutation_or_event_loop_blocking(settings, monkeypatch):
     monkeypatch.setattr(availability, "QUEUE_SECONDS", .05)
     app = create_app(settings.model_copy(update={"ingress_only": True}))
-    with TestClient(app, client=("172.30.32.2", 12345)) as client:
+    with ingress_client(app, client=("172.30.32.2", 12345)) as client:
         coordinator = app.state.availability_coordinator
         lock = coordinator.provider_lock
         thread_calls = []

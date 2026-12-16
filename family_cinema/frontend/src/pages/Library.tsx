@@ -36,6 +36,7 @@ function Row({
   remove,
   reload,
   deletable,
+  isAdmin,
 }: {
   item: LibraryItem;
   cast: Cast;
@@ -44,16 +45,24 @@ function Row({
   remove: () => void;
   reload: () => void;
   deletable: boolean;
+  isAdmin: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  async function protect() {
+  const legacyPath = "retention/household-protection?ref=" + encodeURIComponent(JSON.stringify(item.ref));
+  const legacy = useResource<{ protected: boolean }>(isAdmin && expanded ? legacyPath : null);
+  async function protect(archived = false) {
     setBusy(true);
     setError("");
     try {
-      await send("library/" + item.id, "PATCH", { protected: !item.protected });
-      reload();
+      if (archived) {
+        await send(legacyPath, "DELETE");
+        legacy.reload();
+      } else {
+        await send("library/" + item.id, "PATCH", { protected: !item.protected });
+        reload();
+      }
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -63,7 +72,7 @@ function Row({
   const playable = cast.canStart && item.state === "ready" && item.cast_candidate;
   return (
     <tr>
-      <td>
+      {isAdmin && <td>
         <input
           type="checkbox"
           aria-label={"Select " + item.name}
@@ -71,7 +80,7 @@ function Row({
           disabled={!deletable}
           onChange={toggle}
         />
-      </td>
+      </td>}
       <td>
         <div className="file-title">
           <span className="file-icon">
@@ -91,7 +100,7 @@ function Row({
           className="row-details"
           onToggle={(e) => setExpanded(e.currentTarget.open)}
         >
-          <summary>Watch status &amp; protection</summary>
+          <summary>{isAdmin ? "Watch status & protection" : "Watch status"}</summary>
           {expanded && (
             <ProgressStatus media={item.ref}>
               {(resume) =>
@@ -109,9 +118,15 @@ function Row({
               }
             </ProgressStatus>
           )}
-          {!item.read_only && <button disabled={busy} onClick={protect}>
+          {isAdmin && !item.read_only && <button disabled={busy} onClick={() => protect()}>
             {item.protected ? "Unprotect file" : "Protect file"}
           </button>}
+          {expanded && legacy.data?.protected && (
+            <button disabled={busy || legacy.loading} onClick={() => protect(true)}>
+              Clear archived Household protection
+            </button>
+          )}
+          {expanded && <Notice message={legacy.error} retry={legacy.reload} />}
           <Notice message={error} />
         </details>
         {!item.cast_candidate && <small>{item.cast_reason}</small>}
@@ -130,13 +145,13 @@ function Row({
             <Icon name="cast" />
             Cast
           </button>
-          <button
+          {isAdmin && <button
             disabled={!deletable}
             aria-label={"Delete " + item.name}
             onClick={remove}
           >
             <Icon name="trash" />
-          </button>
+          </button>}
         </div>
       </td>
     </tr>
@@ -145,9 +160,11 @@ function Row({
 export default function Library({
   preferred,
   publishedVersion,
+  isAdmin,
 }: {
   preferred?: ReceiverSelection | null;
   publishedVersion: number;
+  isAdmin: boolean;
 }) {
   const library = useResource<LibraryItem[]>("library", 0, publishedVersion);
   const storage = useResource<Storage>("storage", 0, publishedVersion);
@@ -159,7 +176,7 @@ export default function Library({
   const [kind, setKind] = useState("");
   const [sort, setSort] = useState("date");
   const canDelete = (item: LibraryItem) =>
-    item.state === "ready" &&
+    isAdmin && item.state === "ready" &&
     !item.read_only &&
     !item.protected &&
     cast.sessions.data !== undefined &&
@@ -225,13 +242,13 @@ export default function Library({
                 </select>
               </label>
             </div>
-            <button
+            {isAdmin && <button
               disabled={!chosen.length || chosen.length > 100}
               onClick={() => setSnapshot(chosen)}
             >
               <Icon name="trash" />
               Delete selected
-            </button>
+            </button>}
           </div>
           {chosen.length > 100 && <p>Select up to 100 files at once.</p>}
           <Notice message={library.error} retry={library.reload} />
@@ -250,7 +267,7 @@ export default function Library({
                 {library.data.length ? (
                   "Adjust your filters."
                 ) : (
-                  <Link to="/downloads">Import an authorized file</Link>
+                  isAdmin ? <Link to="/downloads">Import an authorized file</Link> : "Files added to Family Cinema appear here."
                 )}
               </Empty>
             ) : (
@@ -262,7 +279,7 @@ export default function Library({
                 <table>
                   <thead>
                     <tr>
-                      <th>
+                      {isAdmin && <th>
                         <input
                           type="checkbox"
                           aria-label="Select all visible files"
@@ -272,7 +289,7 @@ export default function Library({
                             setSelected(all ? [] : available.map((i) => i.id))
                           }
                         />
-                      </th>
+                      </th>}
                       <th>Title</th>
                       <th>Type</th>
                       <th>Size</th>
@@ -286,6 +303,7 @@ export default function Library({
                         key={i.id}
                         item={i}
                         cast={cast}
+                        isAdmin={isAdmin}
                         checked={selected.includes(i.id)}
                         deletable={canDelete(i)}
                         toggle={() =>

@@ -41,7 +41,9 @@ async function openDiscover(page: Page) {
     const url = new URL(route.request().url());
     const endpoint = url.pathname.split("fake-session/api/")[1];
     let body: unknown = [];
-    if (endpoint === "settings") {
+    if (endpoint === "profile") {
+      body = { id: "fixture-admin", is_admin: true };
+    } else if (endpoint === "settings") {
       body = {
         theme: "light", region: "US", availability_cache_hours: 24,
         completion_threshold: 95, retention_kind: "keep", retention_grace_seconds: 86400,

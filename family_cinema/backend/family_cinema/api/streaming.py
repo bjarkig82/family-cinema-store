@@ -14,6 +14,7 @@ from .playback import ReceiverId
 from .state_transfer import read_input
 from ..availability import AvailabilityService
 from ..ha import HACommandUncertain, HAError
+from ..identity import account
 from ..models import TitleKind
 from ..settings import SETTINGS_LOCK, ProviderKey, ServiceSelection, StreamingPreferences, load_public_settings, save_streaming_preferences
 from ..streaming import canonical_netflix_title_url, choices, resolve_target, supported_services
@@ -54,9 +55,13 @@ def _unique(pairs):
     return result
 
 
-async def action_body(request: Request, admin: Admin):
-    if not admin or request.headers.get("x-family-cinema-streaming") != "1":
-        raise HTTPException(403, "Use Family Cinema administrator settings for this action")
+def can_use_receiver(request, admin):
+    return admin or (request.app.state.settings.ingress_only and bool(account(request)))
+
+
+async def read_action_body(request):
+    if request.headers.get("x-family-cinema-streaming") != "1":
+        raise HTTPException(403, "Use Family Cinema for this streaming action")
     if request.query_params or request.headers.get("content-encoding", "identity") != "identity":
         raise HTTPException(400, "Unsupported streaming request")
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
@@ -71,7 +76,20 @@ async def action_body(request: Request, admin: Admin):
     raise HTTPException(422, "Invalid streaming request")
 
 
+async def action_body(request: Request, admin: Admin):
+    if not admin:
+        raise HTTPException(403, "Use Family Cinema administrator settings for this action")
+    return await read_action_body(request)
+
+
+async def launch_body(request: Request, admin: Admin):
+    if not can_use_receiver(request, admin):
+        raise HTTPException(403, "Home Assistant sign-in required")
+    return await read_action_body(request)
+
+
 Body = Annotated[dict, Depends(action_body)]
+LaunchBody = Annotated[dict, Depends(launch_body)]
 
 
 def _parse(model, body):
@@ -156,7 +174,8 @@ def options(request: Request, query: Annotated[AvailabilityRequest, Query()], ad
     with request.app.state.session_factory() as session:
         public = load_public_settings(session)
     items = _offers(request, query, public)
-    return {"region": public.region, "choices": [data for _, _, data in items], "can_manage": admin}
+    return {"region": public.region, "choices": [data for _, _, data in items], "can_manage": admin,
+            "can_use_receiver": can_use_receiver(request, admin)}
 
 
 @router.put("/streaming/netflix-link", status_code=204)
@@ -200,8 +219,8 @@ def remove_link(request: Request, body: Body):
 
 @router.get("/streaming/receivers")
 async def receivers(request: Request, admin: Admin):
-    if not admin:
-        raise HTTPException(403, "Administrator access required")
+    if not can_use_receiver(request, admin):
+        raise HTTPException(403, "Home Assistant sign-in required")
     try:
         return await request.app.state.playback_service.ha.list_streaming_receivers()
     except HAError:
@@ -209,7 +228,7 @@ async def receivers(request: Request, admin: Admin):
 
 
 @router.post("/streaming/launch")
-async def launch(request: Request, body: Body):
+async def launch(request: Request, body: LaunchBody):
     query = _parse(Launch, body)
 
     def current_target():

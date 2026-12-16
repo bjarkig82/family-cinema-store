@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..ha import HAError
+from ..identity import CurrentProfile, account
 from ..playback import PlaybackError
 
 router = APIRouter(prefix='/api')
@@ -47,30 +48,32 @@ async def receivers(request: Request):
 
 
 @router.post('/playback/start',status_code=201)
-async def start(request: Request,payload: StartRequest):
+async def start(request: Request,payload: StartRequest,profile_id: CurrentProfile):
     try:
-        return await request.app.state.playback_service.start(payload.item_id,payload.receiver_id,registry_id=payload.registry_id,resume=payload.resume)
+        return await request.app.state.playback_service.start(payload.item_id,payload.receiver_id,
+            registry_id=payload.registry_id,resume=payload.resume,profile_id=profile_id)
     except PlaybackError as error:
         raise HTTPException(409,str(error)) from None
 
 
 @router.post('/playback/jobs/{job_id}/start',status_code=201)
-async def start_job(job_id: ItemId,request: Request,payload: ReceiverRequest):
+async def start_job(job_id: ItemId,request: Request,payload: ReceiverRequest,profile_id: CurrentProfile):
     try:
-        return await request.app.state.playback_service.start_job(job_id,payload.receiver_id,registry_id=payload.registry_id,resume=payload.resume)
+        return await request.app.state.playback_service.start_job(job_id,payload.receiver_id,
+            registry_id=payload.registry_id,resume=payload.resume,profile_id=profile_id)
     except PlaybackError as error:
         raise HTTPException(409,str(error)) from None
 
 
 @router.get('/playback')
 def sessions(request: Request):
-    return request.app.state.playback_service.list_sessions()
+    return request.app.state.playback_service.list_sessions(viewer=account(request).id)
 
 
 @router.get('/playback/{session_id}')
 def status(session_id: ItemId,request: Request):
     try:
-        return request.app.state.playback_service.get(session_id)
+        return request.app.state.playback_service.get(session_id, viewer=account(request).id)
     except PlaybackError as error:
         raise HTTPException(404,str(error)) from None
 

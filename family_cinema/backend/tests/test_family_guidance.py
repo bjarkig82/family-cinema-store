@@ -2,6 +2,7 @@ import time
 
 import httpx
 from fastapi.testclient import TestClient
+from ingress_identity import ingress_client
 
 from family_cinema.main import create_app
 from test_catalogue import fixture
@@ -86,7 +87,7 @@ def test_common_sense_key_sync_and_removal(settings):
 
     app = create_app(settings.model_copy(update={"ingress_only": True}), tmdb_transport=httpx.MockTransport(tmdb_reply),
                      common_sense_transport=httpx.MockTransport(common_sense_reply))
-    with TestClient(app, client=("172.30.32.2", 12345)) as client:
+    with ingress_client(app, client=("172.30.32.2", 12345)) as client:
         client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-tmdb"})
         assert client.put("/api/settings/provider-keys/common_sense_media", json={"key": "fixture-partner"}).is_success
         for _ in range(150):

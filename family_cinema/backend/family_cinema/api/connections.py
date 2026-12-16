@@ -1,11 +1,12 @@
-"""Manage supported connections behind the manifest's admin-only Supervisor ingress."""
-from typing import Annotated, Literal
+"""Manage supported connections with Home Assistant administrator access."""
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from ..availability import AvailabilityError
+from ..identity import Admin, can_manage
 from ..providers.budget import ProviderBudget
 from ..providers.connection import ConnectedProvider, ConnectionStatus
 
@@ -17,16 +18,6 @@ class ProviderConnection(BaseModel):
     name: str
     status: ConnectionStatus
     can_manage: bool
-
-
-def can_manage(request: Request) -> bool:
-    # The required Supervisor version enforces panel_admin at session creation.
-    # Never trust a forwarding, identity, or role header supplied by the caller.
-    return bool(request.app.state.settings.ingress_only and request.client
-                and request.client.host == "172.30.32.2")
-
-
-Admin = Annotated[bool, Depends(can_manage)]
 
 
 def public_connection(provider: ConnectedProvider, admin: bool) -> ProviderConnection:

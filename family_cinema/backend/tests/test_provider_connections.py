@@ -4,6 +4,7 @@ from datetime import timedelta
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from ingress_identity import ingress_client
 
 from family_cinema.main import create_app
 from family_cinema.models import EpisodeRef, TitleRef
@@ -62,7 +63,7 @@ def test_direct_and_spoofed_clients_cannot_manage_connections(client, admin_app)
 def test_mock_grant_lifecycle_survives_restart_and_rejects_credentials(admin_app, caplog):
     caplog.set_level(logging.DEBUG, logger="family_cinema")
     app, clock = admin_app
-    with TestClient(app, client=SUPERVISOR) as client:
+    with ingress_client(app, client=SUPERVISOR) as client:
         public = {"id": "mock", "name": "Demo provider", "status": "disconnected", "can_manage": True}
         assert client.get(BASE).json() == [public]
         secret = "sample-must-never-be-returned"
@@ -74,7 +75,7 @@ def test_mock_grant_lifecycle_survives_restart_and_rejects_credentials(admin_app
         assert client.post(f"{BASE}/mock/connect").json() == {**public, "status": "connected"}
         # The test HTTP client logs its own outgoing URL. Inspect the server records.
         assert all(secret not in record.getMessage() for record in caplog.records if record.name != "httpx")
-    with TestClient(app, client=SUPERVISOR) as client:
+    with ingress_client(app, client=SUPERVISOR) as client:
         assert client.get(BASE).json()[0]["status"] == "connected"
         clock.now += timedelta(days=1)
         assert client.get(BASE).json()[0]["status"] == "reauthorization_required"
@@ -86,7 +87,7 @@ def test_mock_grant_lifecycle_survives_restart_and_rejects_credentials(admin_app
 
 def test_malformed_grant_requires_reauthorization(admin_app):
     app, _ = admin_app
-    with TestClient(app, client=SUPERVISOR) as client:
+    with ingress_client(app, client=SUPERVISOR) as client:
         with app.state.session_factory() as session:
             session.add(SettingRecord(name=GRANT, value="invalid date"))
             session.commit()
@@ -97,7 +98,7 @@ def test_malformed_grant_requires_reauthorization(admin_app):
 
 def test_missing_year_never_authorizes_a_title_only_match(admin_app):
     app, _ = admin_app
-    with TestClient(app, client=SUPERVISOR) as client:
+    with ingress_client(app, client=SUPERVISOR) as client:
         client.post(f"{BASE}/mock/connect").raise_for_status()
         client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture"}).raise_for_status()
         client.get("/api/titles/movie/43").raise_for_status()
@@ -112,7 +113,7 @@ def test_missing_year_never_authorizes_a_title_only_match(admin_app):
 
 def test_exact_movies_and_episodes_cache_and_revalidate_entitlement(admin_app):
     app, clock = admin_app
-    with TestClient(app, client=SUPERVISOR) as client:
+    with ingress_client(app, client=SUPERVISOR) as client:
         assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture"}).is_success
         ref = TitleRef(kind="movie", tmdb_id=41)
         demo = app.state.connected_providers["mock"]

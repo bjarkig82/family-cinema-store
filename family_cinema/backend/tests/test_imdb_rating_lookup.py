@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from ingress_identity import ingress_client
 from sqlalchemy import select
 
 from family_cinema.main import create_app
@@ -51,7 +51,7 @@ def lookup_client(settings, monkeypatch):
     app = create_app(settings.model_copy(update={"ingress_only": True}),
                      tmdb_transport=httpx.MockTransport(tmdb), omdb_transport=httpx.MockTransport(omdb),
                      imdb_transport=httpx.MockTransport(dataset))
-    with TestClient(app, client=("172.30.32.2", 12345)) as client:
+    with ingress_client(app, client=("172.30.32.2", 12345)) as client:
         client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).raise_for_status()
         yield client, calls, episode
 

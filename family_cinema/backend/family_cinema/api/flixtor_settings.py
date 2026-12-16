@@ -13,6 +13,7 @@ from ..flixtor_account import (
 from .connections import Admin
 
 router = APIRouter(prefix="/api/settings/flixtor")
+# Account access first passes the application's Supervisor version and role check.
 MINIMUM_SUPERVISOR = (2026, 10, 2)
 
 

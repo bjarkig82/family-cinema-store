@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from ingress_identity import ingress_client
 from pydantic import SecretStr
 
 from family_cinema.main import create_app
@@ -306,7 +307,7 @@ def test_omdb_connection_reports_real_result_without_exposing_key(settings, http
         calls.append(request.url.params["i"])
         return httpx.Response(http_status, json=body)
     app = create_app(settings.model_copy(update={"ingress_only": True}), omdb_transport=httpx.MockTransport(handle))
-    with TestClient(app, client=("172.30.32.2", 12345)) as client:
+    with ingress_client(app, client=("172.30.32.2", 12345)) as client:
         check_headers = {"X-Family-Cinema-Check": "1"}
         assert client.post("/api/settings/omdb/test", headers=check_headers).json()["status"] == "not_configured"
         assert client.put("/api/settings/provider-keys/omdb", json={"key": "fixture-secret"}).is_success
@@ -324,7 +325,7 @@ def test_omdb_connection_timeout_is_distinct(settings):
     def handle(request):
         raise httpx.ReadTimeout("fixture-secret", request=request)
     app = create_app(settings.model_copy(update={"ingress_only": True}), omdb_transport=httpx.MockTransport(handle))
-    with TestClient(app, client=("172.30.32.2", 12345)) as client:
+    with ingress_client(app, client=("172.30.32.2", 12345)) as client:
         client.put("/api/settings/provider-keys/omdb", json={"key": "fixture-secret"})
         result = client.post("/api/settings/omdb/test", headers={"X-Family-Cinema-Check": "1"})
         assert result.json()["status"] == "timeout"

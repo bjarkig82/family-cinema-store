@@ -2,7 +2,7 @@
 from pathlib import Path
 
 import httpx
-from fastapi.testclient import TestClient
+from ingress_identity import ingress_client
 
 from family_cinema.db import create_database, make_session_factory, migrate
 from family_cinema.main import create_app
@@ -26,7 +26,7 @@ def test_existing_household_opt_in_and_snapshot_are_separate_from_transfer(setti
 
     app = create_app(settings.model_copy(update={"ingress_only": True}),
                      imdb_transport=httpx.MockTransport(offline))
-    with TestClient(app, client=("172.30.32.2", 4040)) as client:
+    with ingress_client(app, client=("172.30.32.2", 4040)) as client:
         assert client.get("/api/settings/imdb-cache").json()["enabled"] is False
         public = client.get("/api/settings").json()
         assert (public["region"], public["theme"]) == ("IS", "dark")
