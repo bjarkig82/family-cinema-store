@@ -38,7 +38,9 @@ it("posts only the reviewed bytes after explicit confirmation, then refreshes Se
   fireEvent.change(input, { target: { files: [file()] } });
   expect(ui.queryByRole("button", { name: "Confirm import" })).toBeNull();
   fireEvent.click(ui.getByRole("button", { name: "Preview import" }));
-  fireEvent.click(await ui.findByRole("button", { name: "Confirm import" }));
+  const confirm = await ui.findByRole("button", { name: "Confirm import" });
+  const settingsReadsBeforeImport = calls.filter(c => c.path === "settings").length;
+  fireEvent.click(confirm);
   await ui.findByText("State imported.");
   const transfers = calls.filter(c => c.path.startsWith("state-transfer/"));
   expect(transfers.map(c => c.path)).toEqual(["state-transfer/preview", "state-transfer/preview", "state-transfer/import"]);
@@ -50,7 +52,7 @@ it("posts only the reviewed bytes after explicit confirmation, then refreshes Se
     expect(new Headers(init.headers).get("X-Family-Cinema-Transfer")).toBe("1");
     expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
   }
-  expect(calls.filter(c => c.path === "settings").length).toBeGreaterThan(1);
+  await waitFor(() => expect(calls.filter(c => c.path === "settings").length).toBeGreaterThan(settingsReadsBeforeImport));
   expect(ui.queryByRole("button", { name: "Confirm import" })).toBeNull();
 });
 
