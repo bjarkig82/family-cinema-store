@@ -50,10 +50,33 @@ it("uses the preferred receiver without auto-starting", async () => {
   expect(calls.some(call => call.path === "flixtor/cast")).toBe(false);
 });
 
+it("opts in to native playback only for the current receiver selection", async () => {
+  const other = { ...receiver, entity_id: "media_player.other", registry_id: "other-registry" };
+  const { calls, card, select } = await openCast(path => {
+    if (path === "receivers") return [receiver, other];
+    if (path === "flixtor/cast") return { status: "requested" };
+  });
+  const label = "Receiver uses a native player (mpv or VLC)";
+  fireEvent.change(select, { target: { value: receiver.registry_id } });
+  fireEvent.click(card.getByLabelText(label));
+  fireEvent.change(select, { target: { value: other.registry_id } });
+  expect((card.getByLabelText(label) as HTMLInputElement).checked).toBe(false);
+
+  fireEvent.change(select, { target: { value: receiver.registry_id } });
+  fireEvent.click(card.getByLabelText(label));
+  fireEvent.click(card.getByRole("button", { name: "Cast movie (experimental)" }));
+  await card.findByRole("status");
+  const request = calls.find(call => call.path === "flixtor/cast")!;
+  expect(JSON.parse(String(request.init.body))).toMatchObject({
+    receiver_id: receiver.entity_id, registry_id: receiver.registry_id, native_player: true,
+  });
+});
+
 it.each([{ enabled: false, can_manage: true }, { enabled: true, can_manage: false }])(
   "keeps account and administrator gates free of direct receiver discovery", async account => {
     const calls = mount("/title/movie/42", path => path === "settings/flixtor" ? account : undefined);
     const card = within(await screen.findByRole("region", { name: "Flixtor" }));
+    await waitFor(() => expect(calls.some(call => call.path === "receivers")).toBe(true));
     const before = calls.filter(call => call.path === "receivers").length;
     fireEvent.click(card.getByText("Experimental direct Cast", { selector: "summary" }));
     await card.findByText(account.can_manage

@@ -234,7 +234,7 @@ def _hls_url(raw: str, base: str | None = None, *, cast_enabled: bool = False) -
     return media
 
 
-def _read_manifest(client: httpx.Client, url: str, deadline: float | None) -> str:
+def _read_manifest(client: httpx.Client, url: str, deadline: float | None, *, require_cors: bool) -> str:
     with private_http():
         with client.stream("GET", url, headers={
             "Accept": "application/x-mpegURL,application/vnd.apple.mpegurl,text/plain",
@@ -244,7 +244,7 @@ def _read_manifest(client: httpx.Client, url: str, deadline: float | None) -> st
             mime = response.headers.get("content-type", "").partition(";")[0].strip().lower()
             if mime not in MANIFEST_MIMES:
                 raise _FlixtorFailure("manifest_content_type")
-            if response.headers.get("access-control-allow-origin", "").strip() != "*":
+            if require_cors and response.headers.get("access-control-allow-origin", "").strip() != "*":
                 raise _FlixtorFailure("manifest_cors")
             body = _read_bounded(response, MAX_MANIFEST_BYTES, deadline, code="manifest_limit")
     try:
@@ -256,7 +256,8 @@ def _read_manifest(client: httpx.Client, url: str, deadline: float | None) -> st
     return text
 
 
-def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | None = None) -> None:
+def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | None = None, *,
+                  require_cors: bool = True) -> None:
     """Bound playlists, reject encryption and approve every referenced host."""
     pending = [(media.url, 0)]
     seen: set[str] = set()
@@ -273,7 +274,7 @@ def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | No
         if len(seen) >= MAX_MANIFESTS:
             raise _FlixtorFailure("manifest_limit")
         seen.add(url)
-        text = _read_manifest(client, url, deadline)
+        text = _read_manifest(client, url, deadline, require_cors=require_cors)
         variants: list[str] = []
         expect_variant = False
         ended = False
@@ -364,7 +365,7 @@ class FlixtorService:
 
     def playback(self, ref: TitleRef, imdb_id: str | None, credentials: FlixtorCredentials,
                  on_signed_in: Callable[[], None] | None = None, *,
-                 deadline: float | None = None) -> RemoteMedia | None:
+                 deadline: float | None = None, require_cors: bool = True) -> RemoteMedia | None:
         """Resolve one cast-enabled movie HLS URL without caching its signature."""
         if ref.kind != "movie":
             return None
@@ -390,7 +391,7 @@ class FlixtorService:
                 if not isinstance(payload, dict) or not isinstance(payload.get("file"), str):
                     raise _FlixtorFailure("player_response")
                 media = _hls_url(payload["file"], cast_enabled=True)
-                _validate_hls(client, media, deadline)
+                _validate_hls(client, media, deadline, require_cors=require_cors)
                 return media
             except (_FlixtorUnavailable, _SessionExpired, httpx.HTTPError, TimeoutError, OSError):
                 raise FlixtorUnavailable() from None

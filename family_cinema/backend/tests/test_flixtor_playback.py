@@ -57,10 +57,10 @@ class PlaybackFeed(Feed):
                 text = self.media
             else:
                 raise AssertionError(str(request.url))
-            return httpx.Response(self.manifest_status, text=text, headers={
-                "Content-Type": self.manifest_mime,
-                "Access-Control-Allow-Origin": self.cors,
-            })
+            headers = {"Content-Type": self.manifest_mime}
+            if self.cors is not None:
+                headers["Access-Control-Allow-Origin"] = self.cors
+            return httpx.Response(self.manifest_status, text=text, headers=headers)
         return super().__call__(request)
 
 

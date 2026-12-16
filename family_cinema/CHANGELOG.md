@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.24
+
+- Let administrators opt in to native-player mode for an experimental Flixtor Cast request to an mpv or VLC receiver. Native players can read playlists without browser CORS headers.
+
 ## 0.1.23
 
 - Record the failed check in the app log when experimental Flixtor Cast rejects a movie. The entry contains the TMDB identifier and a fixed reason code.

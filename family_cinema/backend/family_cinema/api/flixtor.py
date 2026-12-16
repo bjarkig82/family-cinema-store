@@ -30,6 +30,7 @@ class FlixtorCast(BaseModel):
     id: int = Field(gt=0, le=2**31 - 1)
     receiver_id: ReceiverId
     registry_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
+    native_player: bool = False
 
     def ref(self) -> TitleRef:
         return TitleRef(kind=self.kind, tmdb_id=self.id)
@@ -98,7 +99,7 @@ async def cast(request: Request, body: Body):
                 raise HTTPException(409, "Save and enable a Flixtor account before casting")
             media = request.app.state.flixtor.playback(
                 ref, _imdb_id(request, session, ref, deadline=deadline, required=True), credentials,
-                _sign_in_recorder(session), deadline=deadline)
+                _sign_in_recorder(session), deadline=deadline, require_cors=not query.native_player)
             if media is None:
                 raise HTTPException(
                     409, "Flixtor did not provide a compatible Cast-enabled stream. Use its own player.")

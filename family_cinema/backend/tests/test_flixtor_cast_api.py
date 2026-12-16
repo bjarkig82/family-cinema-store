@@ -79,6 +79,27 @@ def test_api_rejects_client_supplied_url_and_unsupported_episode(settings):
         assert not ha.sent and feed.calls == []
 
 
+def test_native_player_skips_only_playlist_cors(settings):
+    ha = RemoteHA()
+    app, feed = fixture_app(settings, ha)
+    feed.cors = None
+    with TestClient(app) as client:
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        assert client.post("/api/flixtor/cast", json=BODY, headers=HEADERS).status_code == 409
+        assert not ha.sent
+
+        native_request = {**BODY, "native_player": True}
+        approved_media = feed.media
+        feed.media = approved_media.replace("segment-0.ts", "https://example.com/segment.ts")
+        assert client.post("/api/flixtor/cast", json=native_request, headers=HEADERS).status_code == 409
+        assert not ha.sent
+
+        feed.media = approved_media
+        response = client.post("/api/flixtor/cast", json=native_request, headers=HEADERS)
+        assert response.json() == {"status": "requested"}
+        assert ha.sent and ha.media.url == MEDIA_URL
+
+
 def test_api_requires_admin_and_enabled_account(settings):
     ha = RemoteHA()
     app, feed = fixture_app(settings, ha)

@@ -20,6 +20,9 @@ export default function FlixtorDirectCast({ title, preferred }: {
   const identity = choice === undefined ? preferred : choice;
   const selected = receivers.data?.find(receiver => receiver.entity_id === identity?.entity_id
     && receiver.registry_id === identity.registry_id);
+  const [nativeReceiver, setNativeReceiver] = useState<ReceiverSelection | null>(null);
+  const nativePlayer = !!selected && selected.entity_id === nativeReceiver?.entity_id
+    && selected.registry_id === nativeReceiver.registry_id;
   const [busy, setBusy] = useState(false);
   const [requested, setRequested] = useState(false);
   const [error, setError] = useState("");
@@ -34,6 +37,7 @@ export default function FlixtorDirectCast({ title, preferred }: {
       const result = await streamingAction<{ status: string }>("flixtor/cast", "POST", {
         kind: "movie", id: title.tmdb_id,
         receiver_id: selected.entity_id, registry_id: selected.registry_id,
+        ...(nativePlayer ? { native_player: true } : {}),
       });
       if (result.status !== "requested") throw new Error("Unexpected Cast response.");
       setRequested(true);
@@ -71,9 +75,19 @@ export default function FlixtorDirectCast({ title, preferred }: {
             value={selected?.registry_id ?? ""}
             preferredId={receivers.data?.find(receiver => receiver.entity_id === preferred?.entity_id
               && receiver.registry_id === preferred.registry_id)?.registry_id}
-            onChange={id => setChoice(receivers.data?.find(receiver => receiver.registry_id === id) ?? null)}
+            onChange={id => {
+              setNativeReceiver(null);
+              setChoice(receivers.data?.find(receiver => receiver.registry_id === id) ?? null);
+            }}
             loading={receivers.loading} error={receivers.error} reload={receivers.reload}
             emptyMessage="No eligible Cast devices found." />
+          {selected && (
+            <label className="inline">
+              <input type="checkbox" checked={nativePlayer} disabled={busy || requested}
+                onChange={event => setNativeReceiver(event.target.checked ? selected : null)} />
+              Receiver uses a native player (mpv or VLC)
+            </label>
+          )}
           {selected && !["idle", "off", "on"].includes(selected.state) && (
             <p className="hint">The selected receiver is already in use.</p>
           )}

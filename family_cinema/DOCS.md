@@ -33,6 +33,8 @@ Flixtor passwords are write-only and encrypted in the app database with AES-256-
 
 On a movie page, open **Experimental direct Cast**, choose a registered receiver and explicitly choose **Cast movie (experimental)**. The backend uses the saved account and exact TMDB/IMDb identity to request Flixtor's own Cast-enabled HLS source. It accepts only an unambiguous movie player, a provider-returned `vp=1` URL on the approved HTTPS CDN, and bounded unencrypted playlists whose resource URLs stay on that CDN. The browser never supplies a stream URL, headers, cookies or credentials.
 
+For an OpenChromecast receiver running mpv or VLC, select **Receiver uses a native player (mpv or VLC)**. Native players fetch playlists directly and can read responses without browser CORS headers. Standard Chromecast playback uses the playlist CORS check.
+
 The result is **Cast requested**, not proof of playback. Check the TV. There is no automatic retry, local movie copy, managed remote session, playback progress, resume, subtitle handling or Family Cinema transport control for this stream. TV series/episodes, multiple different movie player IDs, DRM/encrypted key methods, live playlists and unsupported resource hosts are refused. Temporary provider failures are reported separately from unsupported media. **Open in Flixtor** remains the fallback.
 
 The signed HLS URL is resolved fresh and is not returned to React, cached, stored in Family Cinema's database or included in its application logs/state exports. It must be sent to Home Assistant Core and the selected receiver, however, and can appear in HA receiver state or diagnostics. Keep those systems and logs private and redact them from reports.

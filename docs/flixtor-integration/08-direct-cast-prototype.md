@@ -24,7 +24,7 @@ The backend then:
 2. Resolves the same validated watch page used by the title-link integration.
 3. Reads one unambiguous movie `data-pid` and the `/ajax/v4` player response.
 4. Requires an HTTPS HLS URL on `xcdn.to` or a subdomain, with the provider-supplied `vp=1` parameter.
-5. Reads at most eight playlists, three levels deep and 1 MiB per playlist. Every referenced media or playlist URL must remain HTTPS on the approved CDN host. Redirects, encrypted key methods, unexpected resource-bearing tags, live playlists without an end marker and missing playlist CORS approval are refused.
+5. Reads at most eight playlists, three levels deep and 1 MiB per playlist. Every referenced media or playlist URL must remain HTTPS on the approved CDN host. Redirects, encrypted key methods, unexpected resource-bearing tags and live playlists without an end marker are refused. Standard Cast also requires playlist CORS approval. An administrator can opt in to native-player mode for an mpv or VLC receiver that reads playlists directly.
 6. Revalidates the credential revision, local-session exclusion, receiver state and registry identity immediately before one `media_player.play_media` request with `application/x-mpegURL`.
 
 TMDB, sign-in, player and playlist work share one 45-second monotonic deadline. Streamed response bodies have byte limits and deadline checks between chunks. A temporary provider/TMDB/CDN failure returns a retryable availability error; positively unsupported media returns the compatibility fallback instead.
