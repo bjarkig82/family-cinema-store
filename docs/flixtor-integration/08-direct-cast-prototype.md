@@ -16,7 +16,7 @@ Family Cinema does not invent a player ID from the watch URL, add `vp=1`, or tre
 
 ## Request path
 
-On a movie details page, an administrator opens **Experimental direct Cast**, selects a registered Cast receiver and explicitly chooses **Cast movie (experimental)**. The browser sends only the TMDB movie ID, entity ID and registry ID. It cannot supply a media URL, headers, cookies or credentials.
+With the household Flixtor account enabled, a signed-in Family Cinema user opens **Watch on TV → Flixtor** on a matched movie, selects a registered Cast receiver and explicitly chooses **Cast movie (experimental)**. The browser sends the TMDB movie ID, entity ID, registry ID and any selected playback options. The backend resolves the media URL and uses the saved credentials.
 
 The backend then:
 
@@ -24,7 +24,7 @@ The backend then:
 2. Resolves the same validated watch page used by the title-link integration.
 3. Reads one unambiguous movie `data-pid` and the `/ajax/v4` player response.
 4. Requires an HTTPS HLS URL on `xcdn.to` or a subdomain, with the provider-supplied `vp=1` parameter.
-5. Reads at most eight playlists, three levels deep and 1 MiB per playlist. Every referenced media or playlist URL must remain HTTPS on the approved CDN host. Redirects, encrypted key methods, unexpected resource-bearing tags and live playlists without an end marker are refused. Standard Cast also requires playlist CORS approval. An administrator can opt in to native-player mode for an mpv or VLC receiver that reads playlists directly.
+5. Reads at most eight playlists, three levels deep and 1 MiB per playlist. Every referenced media or playlist URL must remain HTTPS on the approved CDN host. Redirects, encrypted key methods, unexpected resource-bearing tags and live playlists without an end marker are refused. Standard Cast also requires playlist CORS approval. Users can opt in to native-player mode for an mpv or VLC receiver that reads playlists directly.
 6. Revalidates the credential revision, local-session exclusion, receiver state and registry identity immediately before one `media_player.play_media` request with `application/x-mpegURL`.
 
 TMDB, sign-in, player and playlist work share one 45-second monotonic deadline. Streamed response bodies have byte limits and deadline checks between chunks. A temporary provider/TMDB/CDN failure returns a retryable availability error; positively unsupported media returns the compatibility fallback instead.
@@ -43,9 +43,9 @@ The prototype does not download or publish a local movie, weaken managed-file co
 
 - Raw and obfuscated player JSON, non-ASCII decoding, session renewal, inline `playVid` and row-based player-ID selection.
 - CDN/origin/container validation, `vp=1`, recursive playlist hosts, exact encryption attributes, CORS, live/malformed playlist refusal and bounded trickling responses.
-- Administrator/action-header enforcement, arbitrary URL/header rejection, movie-only requests, credential revision fencing, transient-error distinction and no local session/progress writes.
+- Ingress identity and action-header enforcement, arbitrary URL/header rejection, movie-only requests, credential revision fencing, transient-error distinction and no local session/progress writes.
 - Cast receiver platform, feature, state and registry checks, including a receiver becoming busy during authorization and uncertain acknowledgement without retry.
-- React account/admin gates, preferred/explicit receiver selection, no request before the explicit click, safe errors and requested-not-playing presentation.
+- Casting as a regular Home Assistant user, preferred or explicit receiver selection, requests sent only on click, safe errors and Cast request acknowledgement.
 - Playwright through nested Home Assistant Ingress with a saved synthetic account and the real HA adapter: one service request, no external navigation and no replay after reload.
 
 All provider pages, media URLs, playlists and receiver events in these tests are synthetic. No provider media or real account was used.
@@ -54,7 +54,7 @@ All provider pages, media URLs, playlists and receiver events in these tests are
 
 Use an isolated HA OS installation, your own authorized account and a movie you are authorized to watch. Do not record credentials or unredacted media URLs.
 
-1. Configure TMDB, the saved Flixtor account and the Google Cast integration. Open a movie with one unambiguous source and open **Experimental direct Cast**.
+1. Configure TMDB, the saved Flixtor account and the Google Cast integration. Sign in as a regular Home Assistant user, open a movie with one unambiguous source and choose **Watch on TV → Flixtor**.
 2. Select the intended receiver once and request Cast once. Confirm that Home Assistant records only one request and inspect the TV for actual picture and sound. A `requested` response alone is not acceptance.
 3. Establish whether backend playlist prefetch consumes a single-use URL, whether `vp=1` permits the receiver's different source IP, and whether every playlist, rendition, key-free initialization resource, segment and subtitle request has suitable CORS behavior. The prototype checks playlist CORS, not segment CORS.
 4. Verify the actual HLS variant graph stays within the depth/count limits and that its codecs, audio renditions and containers work on the receiver model/firmware. Test seek/pause/stop with the TV or provider's own controls, not Family Cinema progress.

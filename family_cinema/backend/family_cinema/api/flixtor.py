@@ -20,7 +20,7 @@ from ..providers.tmdb import TMDBProvider
 from ..remote_cast import RemoteAction, RemoteCastView
 from ..settings import get_provider_key
 from .playback import ItemId, ReceiverId
-from .streaming import Body, LaunchBody, _parse
+from .streaming import LaunchBody, _parse
 
 router = APIRouter(prefix="/api/flixtor")
 TMDBID = Annotated[int, Path(gt=0, le=2**31 - 1)]
@@ -102,7 +102,7 @@ def title_link(kind: TitleKind, tmdb_id: TMDBID, request: Request):
 
 
 @router.post("/cast")
-async def cast(request: Request, body: Body):
+async def cast(request: Request, body: LaunchBody):
     query = _parse(FlixtorCast, body)
     ref = query.ref()
 

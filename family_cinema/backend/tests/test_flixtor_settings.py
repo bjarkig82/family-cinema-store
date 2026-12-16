@@ -8,7 +8,7 @@ from alembic import command
 from alembic.config import Config
 import pytest
 from fastapi.testclient import TestClient
-from ingress_identity import ingress_client
+from ingress_identity import VIEWER_ID, identity_headers, ingress_client
 from sqlalchemy import text
 
 from family_cinema.db import create_database, migrate
@@ -218,7 +218,15 @@ def test_credentials_require_verified_supervisor(settings, supervisor, unverifie
 
 def test_restricts_writes_and_does_not_offer_an_authentication_request(settings, supervisor):
     with admin_client(settings) as client:
-        assert save(client).is_success
+        saved = save(client)
+        assert saved.is_success
+        viewer = {**identity_headers(VIEWER_ID, admin=False), **revision_header(saved.json())}
+        view = client.get(PATH, headers=viewer).json()
+        assert not view["can_manage"] and view["email"] is None and not view["password_saved"]
+        assert view["credential_revision"] is None
+        assert client.put(PATH, json={"enabled": False}, headers=viewer).status_code == 403
+        assert client.delete(PATH, headers=viewer).status_code == 403
+        assert client.get(PATH).json() == saved.json()
         assert client.put(PATH, json={"enabled": False}, headers={HEADERS_KEY: "0"}).status_code == 403
         assert client.delete(PATH, headers={HEADERS_KEY: "0"}).status_code == 403
         assert client.post(PATH + "/test").status_code == 404

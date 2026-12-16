@@ -17,19 +17,20 @@ async function openCast(custom: Handler = () => undefined) {
     const result = custom(path, init);
     if (result !== undefined) return result;
     if (path === "flixtor/title/movie/42") return movieLink;
-    if (path === "settings/flixtor") return { enabled: true, can_manage: true };
   });
   const card = await openWatchPanel();
-  expect(calls.some(call => call.path === "settings/flixtor")).toBe(false);
   fireEvent.change(card.getByLabelText("Streaming service"), { target: { value: "flixtor" } });
   const select = await card.findByLabelText("Playback target");
   return { calls, card, select };
 }
 
-it("requests a server-resolved movie cast only after an explicit click", async () => {
-  const { calls, card, select } = await openCast(path => path === "flixtor/cast"
-    ? { status: "requested" } : undefined);
+it("lets a regular user request a movie cast without opening administrator settings", async () => {
+  const { calls, card, select } = await openCast(path => {
+    if (path === "profile") return { id: "viewer", is_admin: false };
+    if (path === "flixtor/cast") return { status: "requested" };
+  });
   const button = card.getByRole("button", { name: "Cast movie (experimental)" }) as HTMLButtonElement;
+  expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
   expect(button.disabled).toBe(true);
   fireEvent.change(select, { target: { value: receiver.registry_id } });
   await waitFor(() => expect(button.disabled).toBe(false));
@@ -43,6 +44,7 @@ it("requests a server-resolved movie cast only after an explicit click", async (
     kind: "movie", id: 42, receiver_id: receiver.entity_id, registry_id: receiver.registry_id,
   });
   expect(new Headers(request.init.headers).get("X-Family-Cinema-Streaming")).toBe("1");
+  expect(calls.some(call => call.path === "settings/flixtor")).toBe(false);
   expect(button.disabled).toBe(true);
   expect(window.location.hash).toBe("#/title/movie/42");
 });
@@ -80,21 +82,6 @@ it("opts in to native playback only for the current receiver selection", async (
     receiver_id: receiver.entity_id, registry_id: receiver.registry_id, native_player: true,
   });
 });
-
-it.each([{ enabled: false, can_manage: true }, { enabled: true, can_manage: false }])(
-  "keeps account and administrator gates free of direct receiver discovery", async account => {
-    const calls = mount("/title/movie/42", path => {
-      if (path === "flixtor/title/movie/42") return movieLink;
-      if (path === "settings/flixtor") return account;
-    });
-    const card = await openWatchPanel();
-    fireEvent.change(card.getByLabelText("Streaming service"), { target: { value: "flixtor" } });
-    await card.findByText(account.can_manage
-      ? "Save and enable a Flixtor account in Settings before casting."
-      : "A Home Assistant administrator can request direct Cast.");
-    expect(calls.some(call => call.path === "receivers")).toBe(false);
-    expect(card.queryByRole("button", { name: "Cast movie (experimental)" })).toBeNull();
-  });
 
 it.each(["playing", "paused", "buffering"])("explicitly replaces %s playback", async state => {
   const { calls, card } = await openCast(path => {

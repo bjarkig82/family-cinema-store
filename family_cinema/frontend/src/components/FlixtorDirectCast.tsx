@@ -5,9 +5,8 @@ import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
 import type { Receiver, ReceiverSelection } from "../types";
 import { CastSelector } from "./CastSelector";
-import { Loading, Notice } from "./ui";
+import { Notice } from "./ui";
 
-type Account = { enabled: boolean; can_manage: boolean };
 const stopFeature = 4096;
 
 export default function FlixtorDirectCast({ active, movieId, preferred }: {
@@ -15,9 +14,7 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
   movieId: number;
   preferred?: ReceiverSelection | null;
 }) {
-  const account = useResource<Account>(active ? "settings/flixtor" : null);
-  const eligible = active && !account.error && account.data?.can_manage === true && account.data.enabled;
-  const receivers = useResource<Receiver[]>(eligible ? "receivers" : null, 30000);
+  const receivers = useResource<Receiver[]>(active ? "receivers" : null, 30000);
   const [choice, setChoice] = useState<ReceiverSelection | null>();
   const identity = choice === undefined ? preferred : choice;
   const selected = receivers.data?.find(receiver => receiver.entity_id === identity?.entity_id
@@ -31,7 +28,7 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
   const ready = !!selected && ["idle", "off", "on"].includes(selected.state);
   const playing = !!selected && ["playing", "paused", "buffering"].includes(selected.state);
   const canReplace = playing && !!(selected.supported_features & stopFeature);
-  const canCast = eligible && (ready || canReplace) && !receivers.error && !busy && !requested;
+  const canCast = active && (ready || canReplace) && !receivers.error && !busy && !requested;
 
   async function cast() {
     if (!canCast || !selected) return;
@@ -58,43 +55,31 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
 
   return (
     <div className="flixtor-direct-cast">
-      {account.loading && <Loading label="Checking Flixtor account…" />}
-      <Notice message={account.error} retry={account.reload} />
-      {account.data?.can_manage === false && (
-        <p className="hint">A Home Assistant administrator can request direct Cast.</p>
+      <CastSelector label="Playback target" devices={receivers.data ?? []}
+        value={selected?.registry_id ?? ""}
+        preferredId={receivers.data?.find(receiver => receiver.entity_id === preferred?.entity_id
+          && receiver.registry_id === preferred.registry_id)?.registry_id}
+        onChange={id => {
+          setNativeReceiver(null);
+          setChoice(receivers.data?.find(receiver => receiver.registry_id === id) ?? null);
+        }}
+        loading={receivers.loading} error={receivers.error} reload={receivers.reload}
+        emptyMessage="No eligible Cast devices found." />
+      {selected && (
+        <label className="inline">
+          <input type="checkbox" checked={nativePlayer} disabled={busy || requested}
+            onChange={event => setNativeReceiver(event.target.checked ? selected : null)} />
+          Receiver uses a native player (mpv or VLC)
+        </label>
       )}
-      {account.data?.can_manage === true && !account.data.enabled && (
-        <p className="hint">Save and enable a Flixtor account in Settings before casting.</p>
+      {selected && !ready && !canReplace && (
+        <p className="hint">Stop playback on the receiver before casting.</p>
       )}
-      {eligible && (
-        <>
-          <CastSelector label="Playback target" devices={receivers.data ?? []}
-            value={selected?.registry_id ?? ""}
-            preferredId={receivers.data?.find(receiver => receiver.entity_id === preferred?.entity_id
-              && receiver.registry_id === preferred.registry_id)?.registry_id}
-            onChange={id => {
-              setNativeReceiver(null);
-              setChoice(receivers.data?.find(receiver => receiver.registry_id === id) ?? null);
-            }}
-            loading={receivers.loading} error={receivers.error} reload={receivers.reload}
-            emptyMessage="No eligible Cast devices found." />
-          {selected && (
-            <label className="inline">
-              <input type="checkbox" checked={nativePlayer} disabled={busy || requested}
-                onChange={event => setNativeReceiver(event.target.checked ? selected : null)} />
-              Receiver uses a native player (mpv or VLC)
-            </label>
-          )}
-          {selected && !ready && !canReplace && (
-            <p className="hint">Stop playback on the receiver before casting.</p>
-          )}
-          <div className="button-row">
-            <button type="button" className="primary" disabled={!canCast} onClick={() => void cast()}>
-              {busy ? "Preparing Cast…" : canReplace ? "Stop playback and cast" : "Cast movie (experimental)"}
-            </button>
-          </div>
-        </>
-      )}
+      <div className="button-row">
+        <button type="button" className="primary" disabled={!canCast} onClick={() => void cast()}>
+          {busy ? "Preparing Cast…" : canReplace ? "Stop playback and cast" : "Cast movie (experimental)"}
+        </button>
+      </div>
       {requested && <>
         <p role="status">Cast requested. Check the TV for playback.</p>
         <Link to="/now-playing">Open Now Playing</Link>

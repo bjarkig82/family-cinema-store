@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.34
+
+- Let regular Home Assistant users cast matched Flixtor movies from **Watch on TV** when the household Flixtor account is enabled.
+- Keep Flixtor account management and credentials restricted to Home Assistant administrators.
+
 ## 0.1.33
 
 - Fix local Cast when Home Assistant Core serves HTTPS. Family Cinema verifies the certificate and the managed video using the internal Core connection.
