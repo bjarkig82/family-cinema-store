@@ -8,7 +8,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .ha import ACTIVE_STATES, FEATURES, HAAdapter, HAError
-from .models import EpisodeRef, TitleRef
+from .models import EpisodeRef, TitleRef, WatchProgress
 from .remote_media import RemoteCastIdentity
 
 
@@ -51,12 +51,19 @@ class RemoteCast:
     """An in-memory claim. Receiver state and controls carry no temporary media URL."""
 
     def __init__(self, owner: str, ref: TitleRef | EpisodeRef, receiver_id: str, identity: RemoteCastIdentity,
-                 provider: RemoteProvider = "flixtor", revoke: Callable[[], None] | None = None):
+                 provider: RemoteProvider = "flixtor", revoke: Callable[[], None] | None = None,
+                 checkpoint: WatchProgress | None = None):
         self.owner = owner
         self.receiver_id = receiver_id
         self.identity = identity
         self.provider = provider
         self.revoke = revoke
+        self.checkpoint = checkpoint
+        self.resume_attempted = False
+        self.seek_sent_at: datetime | None = None
+        self.resume_message: str | None = None
+        self.progress_observed_at: datetime | None = None
+        self.progress_ended = False
         self.view = RemoteCastView(id=uuid4().hex, ref=ref, receiver_name=receiver_id, status="requested",
                                    message="Waiting for the TV to confirm playback.")
         self._started = monotonic()
@@ -130,7 +137,8 @@ class RemoteCast:
                     controls.append("mute")
                 self.view = RemoteCastView(id=self.view.id, ref=self.view.ref, receiver_name=self.view.receiver_name,
                                            status=state.state, position=position, duration=duration,
-                                           volume=state.volume, muted=state.muted, controls=tuple(controls))
+                                           volume=state.volume, muted=state.muted, controls=tuple(controls),
+                                           message=self.resume_message)
             elif self.observed_at is not None:
                 if stamp is None or stamp < self.observed_at:
                     self._status("unavailable", "Playback on the TV could not be verified.")

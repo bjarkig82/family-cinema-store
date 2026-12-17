@@ -83,6 +83,11 @@ function ResumeDialog({ entry, preferred, close }: {
       )}
       <div className="button-row">
         <button type="button" onClick={close} disabled={!!cast.command}>Close</button>
+        {library.data && !library.error && candidates.length === 0 && !("series" in entry.ref) && (
+          <BrowseTitleLink to={"/title/" + titlePath(entry.ref)} item={"history:" + key}>
+            View streaming options
+          </BrowseTitleLink>
+        )}
         {session?.active && <Link to="/now-playing">Open Now Playing</Link>}
         {candidates.length > 0 && !session?.active && (
           <button type="button" className="primary"

@@ -325,7 +325,7 @@ class PlaybackService:
 
     async def request_remote(self, receiver_id: str, registry_id: str, media: RemoteMedia | PlexRelayMedia, *,
                              owner: str, ref: TitleRef | EpisodeRef, provider: RemoteProvider = "flixtor",
-                             replace_playback: bool = False,
+                             replace_playback: bool = False, resume: bool = False,
                              before_send: Callable[[], None] | None = None,
                              revoke: Callable[[], None] | None = None) -> None:
         """Serialize a provider start with managed starts and keep the claim in memory."""
@@ -346,6 +346,11 @@ class PlaybackService:
                         if not allow_active:
                             await self._ordered_write(self._finish_replaced_session, current)
                 self._validate_remote_session(receiver_id)
+                checkpoint = None
+                if provider == "flixtor" and resume:
+                    saved = await self._ordered_write(self._remote_checkpoint, owner, ref)
+                    if saved.status == "partial" and valid_sample(saved.position, saved.duration):
+                        checkpoint = saved
 
                 def revalidate():
                     self._validate_remote_session(receiver_id)
@@ -358,7 +363,68 @@ class PlaybackService:
                 previous = self._remote_casts.get(receiver_id)
                 if previous is not None:
                     previous.release_media()
-                self._remote_casts[receiver_id] = RemoteCast(owner, ref, receiver_id, identity, provider, revoke)
+                self._remote_casts[receiver_id] = RemoteCast(owner, ref, receiver_id, identity,
+                                                            provider, revoke, checkpoint)
+
+    def _remote_checkpoint(self, owner, ref):
+        with self.session_factory() as session:
+            return ProgressService(session).get(owner, ref)
+
+    def _save_remote_checkpoint(self, owner, ref, event):
+        with self.session_factory() as session:
+            ProgressService(session).observe_remote(owner, ref, event)
+
+    async def _observe_flixtor(self, event: PlayerState) -> None:
+        cast = self._remote_casts.get(event.entity_id)
+        stamp = event.updated_at
+        if (cast is None or cast.provider != "flixtor" or cast.progress_ended or stamp is None or
+                stamp <= cast.identity.requested_at or
+                (cast.progress_observed_at is not None and stamp <= cast.progress_observed_at)):
+            return
+        if not cast.identity.matches(event.registry_id, event.media_id, stamp):
+            if cast.progress_observed_at is not None and (
+                    event.registry_id != cast.identity.registry_id or event.media_id is not None or
+                    event.state in ("idle", "off")):
+                cast.progress_ended = True
+            return
+        cast.progress_observed_at = stamp
+        if event.state not in ("playing", "paused"):
+            return
+        saved = cast.checkpoint
+        if saved is not None and not cast.resume_attempted:
+            if event.duration is None or event.duration <= 0:
+                return
+            current = await self._ordered_write(self._remote_checkpoint, cast.owner, cast.view.ref)
+            if current != saved:
+                cast.checkpoint = None
+                cast.resume_message = "The saved position changed. Playback continued on the TV."
+                return
+            cast.resume_attempted = True
+            if event.duration != saved.duration or not event.supported_features & FEATURES["seek"]:
+                cast.resume_message = "The TV could not resume this stream. Your saved position is still available."
+                return
+            try:
+                cast.seek_sent_at = await self.ha.control_remote(
+                    cast.receiver_id, cast.identity, "seek", saved.position,
+                    observed_at=stamp, expected_duration=saved.duration)
+                cast.resume_message = "Resume requested. Waiting for the TV to report the saved position."
+            except HAError:
+                cast.resume_message = "The TV could not confirm the resume seek. Your saved position is still available."
+            return
+
+        sample = event.position_updated_at
+        if (sample is None or not cast.identity.requested_at <= sample <= stamp or
+                (cast.seek_sent_at is not None and sample < cast.seek_sent_at) or
+                not valid_sample(event.position, event.duration)):
+            return
+        if saved is not None:
+            # Keep the checkpoint through startup or a failed seek. A manual
+            # seek can override it, and naturally reaching it can advance it.
+            if event.duration != saved.duration or event.position < saved.position - 1:
+                return
+            cast.checkpoint = None
+            cast.resume_message = None
+        await self._ordered_write(self._save_remote_checkpoint, cast.owner, cast.view.ref, event)
 
     async def remote_casts(self, owner: str, provider: RemoteProvider = "flixtor") -> list[RemoteCastView]:
         casts = []
@@ -407,6 +473,10 @@ class PlaybackService:
             except HAError as error:
                 await cast.command_result(str(error))
                 raise PlaybackError(str(error)) from None
+            if action in ("seek", "skip_back", "skip_forward") and cast.checkpoint is not None:
+                cast.checkpoint = None
+                cast.seek_sent_at = sent_at
+                cast.resume_message = None
             await cast.command_result("Waiting for the TV to report the updated state.", sent_at=sent_at)
 
     async def _start(self,item_id,receiver_id,registry_id,*,profile_id,job_id=None,job_ref=None,job_root=None,
@@ -729,6 +799,7 @@ class PlaybackService:
         no position or duration can be attributed after continuity is lost.
         """
         async with self._commands:
+            await self._observe_flixtor(event)
             recorded = await self._ordered_write(self._record_event, event)
             if recorded is None:
                 return None

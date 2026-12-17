@@ -74,12 +74,13 @@ class FlixtorReceiver(EventReceiver):
         old = self.states[0]
         attrs = old["attributes"]
         if command == "play_media":
-            self.states[0] = state(status="playing", content=payload["media_content_id"],
-                                   app_name="Default Media Receiver", media_position=2100, media_duration=9300,
-                                   volume_level=0.4, is_volume_muted=False,
-                                   supported_features=512 | 1 | 2 | 4 | 8 | 4096 | 16384)
+            position = 2100 if attrs["media_content_id"] == "previous-media" else 0
+            self.publish(state(status="playing", content=payload["media_content_id"],
+                               app_name="Default Media Receiver", media_position=position, media_duration=9300,
+                               volume_level=0.4, is_volume_muted=False,
+                               supported_features=512 | 1 | 2 | 4 | 8 | 4096 | 16384))
         elif command == "media_stop" and attrs["media_content_id"] != "previous-media":
-            self.states[0] = state()
+            self.publish(state())
         elif command in ("media_pause", "media_play", "media_seek", "volume_set", "volume_mute"):
             next_attrs = {**attrs}
             content = next_attrs.pop("media_content_id")
@@ -91,7 +92,7 @@ class FlixtorReceiver(EventReceiver):
                 next_attrs["volume_level"] = payload["volume_level"]
             elif command == "volume_mute":
                 next_attrs["is_volume_muted"] = payload["is_volume_muted"]
-            self.states[0] = state(status=status, content=content, **next_attrs)
+            self.publish(state(status=status, content=content, **next_attrs))
         return response
 
 
@@ -223,7 +224,8 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
         data_dir=root / "flixtor-data", media_root=root / "flixtor-media",
         ingress_only=False, static_dir=embedded.state.settings.static_dir,
     ), tmdb_transport=StreamingCatalogue().transport(), ha_adapter=flixtor_receiver.adapter(),
-       flixtor_transport=httpx.MockTransport(flixtor_feed), screenwise_transport=no_screenwise())
+       flixtor_transport=httpx.MockTransport(flixtor_feed), screenwise_transport=no_screenwise(),
+       monitor_playback=True)
     flixtor.dependency_overrides[can_manage] = lambda: True
     flixtor.dependency_overrides[can_manage_flixtor] = lambda: True
 

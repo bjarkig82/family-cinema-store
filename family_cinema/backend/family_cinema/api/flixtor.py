@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from ..catalogue import CatalogueService, ProviderError
 from ..flixtor_account import FlixtorAccount, FlixtorCredentialError
 from ..ha import HACommandUncertain, HAError
-from ..identity import account
+from ..identity import CurrentProfile, account
 from ..models import TitleKind, TitleRef
 from ..playback import PlaybackError
 from ..providers.budget import ProviderBudget
@@ -35,6 +35,7 @@ class FlixtorCast(BaseModel):
     registry_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
     native_player: bool = False
     replace_playback: bool = False
+    resume: bool = True
 
     def ref(self) -> TitleRef:
         return TitleRef(kind=self.kind, tmdb_id=self.id)
@@ -92,7 +93,7 @@ def title_link(kind: TitleKind, tmdb_id: TMDBID, request: Request, age: AgePolic
 
 
 @router.post("/cast")
-async def cast(request: Request, body: LaunchBody, age: AgePolicy):
+async def cast(request: Request, body: LaunchBody, age: AgePolicy, profile_id: CurrentProfile):
     query = _parse(FlixtorCast, body)
     ref = query.ref()
     await asyncio.to_thread(age.require, ref)
@@ -129,7 +130,7 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy):
     try:
         await request.app.state.playback_service.request_remote(
             query.receiver_id, query.registry_id, media, replace_playback=query.replace_playback,
-            owner=account(request).id, ref=ref, before_send=revalidate_account)
+            owner=profile_id, ref=ref, before_send=revalidate_account, resume=query.resume)
     except HACommandUncertain:
         raise HTTPException(
             502, "Home Assistant could not confirm the request. Check the TV before retrying.") from None

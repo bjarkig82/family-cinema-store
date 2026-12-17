@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+- Save the position reported by the TV during Flixtor movie casts to your personal Watch history and Continue watching.
+- Resume from the saved position on the next Flixtor cast when the receiver supports seeking and reports a matching duration. Clear **Resume from** to start over.
+
 ## 0.1.41
 
 - The title page’s Back link and browser Back now return you to the view you came from, with your page, search, filters, sort order, and scroll position restored.

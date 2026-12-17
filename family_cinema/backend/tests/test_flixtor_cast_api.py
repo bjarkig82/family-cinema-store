@@ -9,6 +9,7 @@ from pydantic import SecretStr
 
 from family_cinema.api.connections import can_manage
 from family_cinema.flixtor_account import FlixtorUpdate, save_flixtor_settings
+from family_cinema.ha import PlayerState
 from family_cinema.main import create_app
 from family_cinema.models import CastSessionRecord
 from ingress_identity import VIEWER_ID, identity_headers, ingress_client
@@ -125,6 +126,56 @@ def test_regular_ingress_user_can_cast_and_control_their_own_movie(settings, mon
         ended = client.get("/api/flixtor/now-playing", headers=viewer).json()[0]
         assert ended["status"] == "ended"
         assert ended["controls"] == []
+
+
+@pytest.mark.parametrize("resume_duration", [120, 140])
+def test_flixtor_checkpoint_survives_restart_and_resumes_only_matching_duration(settings, resume_duration):
+    settings = settings.model_copy(update={"ingress_only": True})
+    viewer = identity_headers(VIEWER_ID, admin=False)
+    ref = {"kind": "movie", "tmdb_id": 42}
+    history = "/api/progress/history"
+
+    def observe(client, fixture, app, current):
+        fixture.states[0] = current
+        client.portal.call(app.state.playback_service.observe, PlayerState.from_ha(current, BODY["registry_id"]))
+
+    fixture = ReplacingFixture(status="idle")
+    app, _ = fixture_app(settings, fixture.adapter())
+    app.dependency_overrides.clear()
+    with ingress_client(app) as client:
+        with app.state.session_factory.begin() as session:
+            save_flixtor_settings(session, app.state.settings.data_dir, FlixtorUpdate(
+                enabled=True, email=EMAIL, password=SecretStr(PASSWORD)), '"none"')
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        assert client.post("/api/flixtor/cast", json=BODY, headers={**viewer, **HEADERS}).is_success
+        observe(client, fixture, app, state(status="playing", content="unrelated", media_position=115,
+                                            media_duration=120))
+        observe(client, fixture, app, state(status="playing", content=MEDIA_URL, media_position=115,
+                                            media_duration=120, media_position_updated_at=None))
+        assert client.get(history, headers=viewer).json()["items"] == []
+        observe(client, fixture, app, state(status="playing", content=MEDIA_URL, media_position=60,
+                                            media_duration=120))
+        observe(client, fixture, app, state())
+        saved, = client.get(history, headers=viewer).json()["items"]
+        assert (saved["ref"], saved["status"], saved["position"], saved["duration"]) == (ref, "partial", 60, 120)
+        assert client.get(history).json()["items"] == []
+
+    receiver = ReplacingFixture(status="idle")
+    restarted, _ = fixture_app(settings, receiver.adapter())
+    restarted.dependency_overrides.clear()
+    with ingress_client(restarted) as client:
+        assert client.post("/api/flixtor/cast", json=BODY, headers={**viewer, **HEADERS}).is_success
+        observe(client, receiver, restarted, state(status="playing", content=MEDIA_URL,
+                                                   media_position=0, media_duration=resume_duration))
+        assert client.get(history, headers=viewer).json()["items"] == [saved]
+        seek_calls = [body for _, path, body in receiver.posts() if path.endswith("/media_seek")]
+        if resume_duration == 120:
+            assert seek_calls == [{"entity_id": BODY["receiver_id"], "seek_position": 60}]
+            observe(client, receiver, restarted, state(status="playing", content=MEDIA_URL,
+                                                       media_position=61, media_duration=120))
+            assert client.get(history, headers=viewer).json()["items"][0]["position"] == 61
+        else:
+            assert seek_calls == []
 
 
 @pytest.mark.parametrize("stop_clears_playback", [True, False])

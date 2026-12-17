@@ -3,9 +3,9 @@ import { Link } from "react-router-dom";
 import { errorText } from "../api/client";
 import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
-import type { Receiver, ReceiverSelection } from "../types";
+import type { Progress, Receiver, ReceiverSelection } from "../types";
 import { CastSelector } from "./CastSelector";
-import { Notice } from "./ui";
+import { Notice, time } from "./ui";
 
 const stopFeature = 4096;
 
@@ -14,16 +14,20 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
   movieId: number;
   preferred?: ReceiverSelection | null;
 }) {
+  const ref = JSON.stringify({ kind: "movie", tmdb_id: movieId });
+  const { data: progress } = useResource<Progress>(active ? "progress?" + new URLSearchParams({ ref }) : null);
   return <ProviderCastControls active={active} provider="flixtor"
-    selection={{kind: "movie", id: movieId}} label="Cast movie (experimental)" preferred={preferred} />;
+    selection={{kind: "movie", id: movieId}} label="Cast movie (experimental)" preferred={preferred}
+    savedPosition={progress?.status === "partial" ? progress.position : null} />;
 }
 
-export function ProviderCastControls({ active, provider, selection, label, preferred }: {
+export function ProviderCastControls({ active, provider, selection, label, preferred, savedPosition }: {
   active: boolean;
   provider: "flixtor" | "plex";
   selection: Record<string, unknown>;
   label: string;
   preferred?: ReceiverSelection | null;
+  savedPosition?: number | null;
 }) {
   const receivers = useResource<Receiver[]>(active ? "receivers" : null, 30000);
   const [choice, setChoice] = useState<ReceiverSelection | null>();
@@ -33,6 +37,7 @@ export function ProviderCastControls({ active, provider, selection, label, prefe
   const [busy, setBusy] = useState(false);
   const [requested, setRequested] = useState(false);
   const [error, setError] = useState("");
+  const [resume, setResume] = useState(true);
   const ready = !!selected && ["idle", "off", "on"].includes(selected.state);
   const playing = !!selected && ["playing", "paused", "buffering"].includes(selected.state);
   const canReplace = playing && !!(selected.supported_features & stopFeature);
@@ -48,6 +53,7 @@ export function ProviderCastControls({ active, provider, selection, label, prefe
         receiver_id: selected.entity_id, registry_id: selected.registry_id,
         native_player: true,
         ...(canReplace ? { replace_playback: true } : {}),
+        ...(savedPosition != null && !resume ? { resume: false } : {}),
       });
       if (result.status !== "requested") throw new Error("Unexpected Cast response.");
       setRequested(true);
@@ -72,6 +78,10 @@ export function ProviderCastControls({ active, provider, selection, label, prefe
         emptyMessage="No eligible Cast devices found." />
       {selected && !ready && !canReplace && (
         <p className="hint">Stop playback on the receiver before casting.</p>
+      )}
+      {savedPosition != null && !requested && (
+        <label><input type="checkbox" checked={resume} disabled={busy}
+          onChange={event => setResume(event.target.checked)} /> Resume from {time(savedPosition)}</label>
       )}
       <div className="button-row">
         <button type="button" className="primary" disabled={!canCast} onClick={() => void cast()}>

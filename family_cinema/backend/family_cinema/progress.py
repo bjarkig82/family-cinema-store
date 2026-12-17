@@ -134,6 +134,31 @@ class ProgressService:
         self.session.add(row)
         return row
 
+    def _checkpoint(self, profile_id, ref, stamp, position, duration, status):
+        row = self.record(profile_id, ref) or self._make(profile_id, ref)
+        if row.observed_at is not None and stamp <= row.observed_at:
+            return
+        row.observed_at = stamp
+        row.updated_at = clock()
+        row.manual = False
+        row.position, row.duration = position, duration
+        if status != "watched":
+            row.watched_at = None
+        elif row.status != "watched" or row.watched_at is None:
+            row.watched_at = row.updated_at
+        row.status = status
+
+    def _watch_status(self, position, duration):
+        threshold = load_public_settings(self.session).completion_threshold / 100
+        return "watched" if position / duration >= threshold else "partial" if position > 0 else "unwatched"
+
+    def observe_remote(self, profile_id: str, ref: TitleRef, event: PlayerState):
+        """Save a position sample already matched to a tracked provider cast."""
+        with STORAGE_LOCK:
+            self._checkpoint(profile_id, ref, utc_naive(event.position_updated_at), event.position, event.duration,
+                             self._watch_status(event.position, event.duration))
+            self.session.commit()
+
     def manual_mark(self, profile_id, ref, watched):
         if type(watched) is not bool:
             raise ProgressError("Explicit watched flag required")
@@ -181,30 +206,14 @@ class ProgressService:
             if stamp is not None:
                 actual.position_observed_at = stamp
             if valid:
-                threshold = load_public_settings(self.session).completion_threshold / 100
-                actual.watch_status = ("watched" if position / duration >= threshold else "partial" if position > 0 else "unwatched")
+                actual.watch_status = self._watch_status(position, duration)
             else:
                 actual.watch_status = "unknown"
             # Independent item-specific evidence is always persisted above;
             # another receiver's newer position must not hide partial/unknown.
             profile_id = actual.profile_id
             if update_checkpoint and valid and profile_id is not None:
-                row = self.record(profile_id, cast.ref) or self._make(profile_id, cast.ref)
-                if row.observed_at is not None and stamp <= row.observed_at:
-                    if commit:
-                        self.session.commit()
-                    return
-                row.observed_at = stamp
-                row.updated_at = clock()
-                row.manual = False
-                row.position,row.duration = position,duration
-                previous = row.status
-                row.status = actual.watch_status
-                if row.status == "watched":
-                    if previous != "watched" or row.watched_at is None:
-                        row.watched_at = row.updated_at
-                else:
-                    row.watched_at = None
+                self._checkpoint(profile_id, cast.ref, stamp, position, duration, actual.watch_status)
             # Invalid or undated samples preserve the last valid profile checkpoint.
             if commit:
                 self.session.commit()

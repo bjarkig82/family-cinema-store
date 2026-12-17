@@ -561,7 +561,8 @@ class HAAdapter:
         await self._send_control(current, action, position)
 
     async def control_remote(self, receiver_id: str, identity: RemoteCastIdentity,
-                             action: str, position: float | None, *, observed_at: datetime | None) -> datetime:
+                             action: str, position: float | None, *, observed_at: datetime | None,
+                             expected_duration: float | None = None) -> datetime:
         feature_action = {
             'skip_back': 'seek', 'skip_forward': 'seek', 'volume_down': 'volume', 'volume_up': 'volume',
         }.get(action, action)
@@ -570,6 +571,8 @@ class HAAdapter:
             raise HAError('The TV is no longer confirmed to be playing this movie')
         if observed_at is not None and (current.updated_at is None or current.updated_at < observed_at):
             raise HAError('The TV sent an older playback update')
+        if expected_duration is not None and current.duration != expected_duration:
+            raise HAError('The TV reported a different media duration')
         await self._confirm_registry(receiver_id, identity.registry_id)
         value: float | bool | None = position
         if action in ('skip_back', 'skip_forward'):

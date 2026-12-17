@@ -71,6 +71,21 @@ it("uses the preferred receiver without auto-starting", async () => {
   });
 });
 
+it("lets the viewer start a partially watched cast from the beginning", async () => {
+  const { calls, card, select } = await openCast(path => {
+    if (path.startsWith("progress?")) return { status: "partial", position: 60, duration: 120 };
+    if (path === "flixtor/cast") return { status: "requested" };
+  });
+  const resume = await card.findByRole("checkbox", { name: "Resume from 1:00" }) as HTMLInputElement;
+  expect(resume.checked).toBe(true);
+  fireEvent.click(resume);
+  fireEvent.change(select, { target: { value: receiver.registry_id } });
+  fireEvent.click(card.getByRole("button", { name: "Cast movie (experimental)" }));
+  await card.findByRole("status");
+  const request = calls.find(call => call.path === "flixtor/cast")!;
+  expect(JSON.parse(String(request.init.body))).toMatchObject({ resume: false });
+});
+
 it.each(["playing", "paused", "buffering"])("explicitly replaces %s playback", async state => {
   const { calls, card } = await openCast(path => {
     if (path === "receivers") return [{ ...receiver, state, supported_features: receiver.supported_features | 4096 }];
