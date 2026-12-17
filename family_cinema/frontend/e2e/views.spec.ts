@@ -124,6 +124,8 @@ async function mockApi(page: Page) {
         body = { enabled: false, status: "disabled", rows: 0, can_manage: true };
       else if (endpoint === "settings/providers")
         body = [];
+      else if (endpoint === "settings/age-limits")
+        body = { roster_available: true, accounts: [] };
       else if (endpoint === "catalogue/certifications")
         body = { region: "US", options: [] };
       else if (endpoint === "catalogue/languages")

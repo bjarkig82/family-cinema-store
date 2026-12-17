@@ -243,13 +243,14 @@ class PlaybackService:
                 os.close(fd)
 
     async def start(self,item_id: str,receiver_id: str | None = None, *, registry_id: str | None = None,
-                    resume: bool = False, profile_id: str = HOUSEHOLD) -> CastSession:
+                    resume: bool = False, profile_id: str = HOUSEHOLD, authorize=None) -> CastSession:
         receiver_id, registry_id = self._selected(receiver_id, registry_id)
         with self._reserve_start(receiver_id):
-            return await self._start(item_id,receiver_id,registry_id,resume=resume,profile_id=profile_id)
+            return await self._start(item_id,receiver_id,registry_id,resume=resume,profile_id=profile_id,
+                                     authorize=authorize)
 
     async def start_job(self,job_id: str,receiver_id: str | None = None, *, registry_id: str | None = None,
-                        resume: bool = False, profile_id: str = HOUSEHOLD) -> CastSession:
+                        resume: bool = False, profile_id: str = HOUSEHOLD, authorize=None) -> CastSession:
         receiver_id, registry_id = self._selected(receiver_id, registry_id)
         with self._reserve_start(receiver_id):
             with STORAGE_LOCK,self.session_factory() as session:
@@ -264,7 +265,7 @@ class PlaybackService:
                     item_id = None
             if item_id:
                 return await self._start(item_id,receiver_id,registry_id,job_id=job_id,job_ref=ref_json,
-                                         job_root=root_id,resume=resume,profile_id=profile_id)
+                                         job_root=root_id,resume=resume,profile_id=profile_id,authorize=authorize)
             try:
                 receiver = await self.ha.receiver_state(receiver_id)
                 if receiver.registry_id != registry_id:
@@ -275,6 +276,8 @@ class PlaybackService:
                 job = session.get(DownloadJobRecord,job_id)
                 if job is None or job.status not in (*WAITING,'completed'):
                     raise PlaybackError('Acquisition job unavailable or aborted')
+                if authorize is not None:
+                    authorize(REF.validate_json(job.ref_json))
                 existing = session.scalar(select(CastSessionRecord).where(CastSessionRecord.job_id==job_id,
                     CastSessionRecord.receiver_id==receiver_id,CastSessionRecord.status=='waiting',
                     CastSessionRecord.profile_id==profile_id).limit(1))
@@ -376,14 +379,21 @@ class PlaybackService:
             else:
                 await cast.refresh(self.ha)
 
+    def _remote_session(self, owner: str, session_id: str, provider: RemoteProvider) -> RemoteCast:
+        cast = next((cast for cast in self._remote_casts.values()
+                     if cast.owner == owner and cast.provider == provider and cast.view.id == session_id
+                     and not cast.expired()), None)
+        if cast is None:
+            raise PlaybackError("Cast session not found")
+        return cast
+
+    def remote_ref(self, owner: str, session_id: str, *, provider: RemoteProvider = "flixtor"):
+        return self._remote_session(owner, session_id, provider).view.ref
+
     async def control_remote(self, owner: str, session_id: str, action: RemoteAction,
                              position: float | None, *, provider: RemoteProvider = "flixtor") -> None:
         async with self._commands:
-            cast = next((cast for cast in self._remote_casts.values()
-                         if cast.owner == owner and cast.provider == provider and cast.view.id == session_id
-                         and not cast.expired()), None)
-            if cast is None:
-                raise PlaybackError("Cast session not found")
+            cast = self._remote_session(owner, session_id, provider)
             view = await cast.refresh(self.ha)
             if action not in view.controls:
                 raise PlaybackError("This control is unavailable for the current Cast session")
@@ -399,7 +409,8 @@ class PlaybackService:
                 raise PlaybackError(str(error)) from None
             await cast.command_result("Waiting for the TV to report the updated state.", sent_at=sent_at)
 
-    async def _start(self,item_id,receiver_id,registry_id,*,profile_id,job_id=None,job_ref=None,job_root=None,resume=False):
+    async def _start(self,item_id,receiver_id,registry_id,*,profile_id,job_id=None,job_ref=None,job_root=None,
+                     resume=False,authorize=None):
         # Check the local identity first, before any HA traffic, then prove Core
         # sees this precise media source. Recheck and pin immediately before the
         # only side-effecting command. If deletion won the lock, never cast.
@@ -470,6 +481,8 @@ class PlaybackService:
                 actual,actual_media,actual_mime,actual_fingerprint = self._ready(self.library_factory(session),item_id)
                 if actual != item or actual_media != media_id or actual_mime != mime or actual_fingerprint != fingerprint:
                     raise PlaybackError('Managed file identity changed')
+                if authorize is not None:
+                    authorize(actual.ref)
                 if job_id:
                     job = session.get(DownloadJobRecord,job_id)
                     if (job is None or job.status != 'completed' or job.library_item_id != item_id or
@@ -544,13 +557,15 @@ class PlaybackService:
                 session.commit()
                 return self._public(row)
 
-    async def control(self,session_id: str,action: str,position=None):
+    async def control(self,session_id: str,action: str,position=None,*,authorize=None):
         async with self._commands:
             with STORAGE_LOCK,self.session_factory() as session:
                 row = session.get(CastSessionRecord,session_id)
                 if row is None or not row.active or (row.status not in ACTIVE_STATES and
                         not (row.status == 'unknown' and action == 'stop')):
                     raise PlaybackError('Playback session is not verified active')
+                if authorize is not None:
+                    authorize(REF.validate_json(row.ref_json))
                 receiver,registry_id,media_id,origins = row.receiver_id,row.registry_id,row.media_id,json.loads(row.origins_json)
             try:
                 await self.ha.control(receiver,action,position,expected_registry=registry_id,

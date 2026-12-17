@@ -16,8 +16,8 @@ export default function WatchHistory({ preferred }: { preferred?: ReceiverSelect
       <Notice message={error} retry={reload} />
       {loading && <Loading label="Loading watch history…" />}
       {data && (data.items.length > 0 ? <WatchHistoryEntries entries={data.items} preferred={preferred} />
-        : <Empty icon="history" title={cursor ? "No more entries" : "Your watch history is empty"}>
-          {cursor ? "Go back to see your recent activity." : "Movies and episodes appear here after you watch them with local Cast or mark them watched."}
+        : <Empty icon="history" title={next ? "No entries on this page" : cursor ? "No more entries" : "Your watch history is empty"}>
+          {next ? "Check the next page for more activity." : cursor ? "Go back to see your recent activity." : "Movies and episodes appear here after you watch them with local Cast or mark them watched."}
         </Empty>)}
       {(cursor || next) && (
         <div className="pagination" aria-label="Watch history pages">

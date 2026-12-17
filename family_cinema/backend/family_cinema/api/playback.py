@@ -4,8 +4,12 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from starlette.concurrency import run_in_threadpool
+from .catalogue import AgePolicy, recheck_age_limit
+from ..age_policy import unavailable_title
 from ..ha import HAError
 from ..identity import CurrentProfile, account
+from ..models import CastSessionRecord, DownloadJobRecord, LibraryRecord
 from ..playback import PlaybackError
 
 router = APIRouter(prefix='/api')
@@ -48,30 +52,43 @@ async def receivers(request: Request):
 
 
 @router.post('/playback/start',status_code=201)
-async def start(request: Request,payload: StartRequest,profile_id: CurrentProfile):
+async def start(request: Request,payload: StartRequest,profile_id: CurrentProfile, age: AgePolicy):
+    expected = await run_in_threadpool(age.require_record, LibraryRecord, payload.item_id)
     try:
         return await request.app.state.playback_service.start(payload.item_id,payload.receiver_id,
-            registry_id=payload.registry_id,resume=payload.resume,profile_id=profile_id)
+            registry_id=payload.registry_id,resume=payload.resume,profile_id=profile_id,
+            authorize=_authorize(request, age, expected))
     except PlaybackError as error:
         raise HTTPException(409,str(error)) from None
 
 
 @router.post('/playback/jobs/{job_id}/start',status_code=201)
-async def start_job(job_id: ItemId,request: Request,payload: ReceiverRequest,profile_id: CurrentProfile):
+async def start_job(job_id: ItemId,request: Request,payload: ReceiverRequest,profile_id: CurrentProfile, age: AgePolicy):
+    expected = await run_in_threadpool(age.require_record, DownloadJobRecord, job_id)
     try:
         return await request.app.state.playback_service.start_job(job_id,payload.receiver_id,
-            registry_id=payload.registry_id,resume=payload.resume,profile_id=profile_id)
+            registry_id=payload.registry_id,resume=payload.resume,profile_id=profile_id,
+            authorize=_authorize(request, age, expected))
     except PlaybackError as error:
         raise HTTPException(409,str(error)) from None
 
 
+def _authorize(request, age, expected):
+    def authorize(ref):
+        if expected is not None and ref != expected:
+            raise unavailable_title()
+        recheck_age_limit(request, age)
+    return authorize
+
+
 @router.get('/playback')
-def sessions(request: Request):
-    return request.app.state.playback_service.list_sessions(viewer=account(request).id)
+def sessions(request: Request, age: AgePolicy):
+    return age.filter(request.app.state.playback_service.list_sessions(viewer=account(request).id))
 
 
 @router.get('/playback/{session_id}')
-def status(session_id: ItemId,request: Request):
+def status(session_id: ItemId,request: Request, age: AgePolicy):
+    age.require_record(CastSessionRecord, session_id)
     try:
         return request.app.state.playback_service.get(session_id, viewer=account(request).id)
     except PlaybackError as error:
@@ -79,7 +96,8 @@ def status(session_id: ItemId,request: Request):
 
 
 @router.post('/playback/{session_id}/release-idle')
-async def release_idle(session_id: ItemId, request: Request):
+async def release_idle(session_id: ItemId, request: Request, age: AgePolicy):
+    await run_in_threadpool(age.require_record, CastSessionRecord, session_id)
     try:
         return await request.app.state.playback_service.release_idle(session_id)
     except PlaybackError as error:
@@ -87,9 +105,11 @@ async def release_idle(session_id: ItemId, request: Request):
 
 
 @router.post('/playback/{session_id}/control')
-async def control(session_id: ItemId,request: Request,payload: ControlRequest):
+async def control(session_id: ItemId,request: Request,payload: ControlRequest, age: AgePolicy):
+    expected = await run_in_threadpool(age.require_record, CastSessionRecord, session_id)
     try:
         return await request.app.state.playback_service.control(session_id,payload.action,
-            payload.volume_level if payload.action == 'volume' else payload.position)
+            payload.volume_level if payload.action == 'volume' else payload.position,
+            authorize=_authorize(request, age, expected))
     except PlaybackError as error:
         raise HTTPException(409,str(error)) from None

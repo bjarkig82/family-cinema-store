@@ -163,6 +163,14 @@ An unfinished movie or episode in any personal profile protects the matching fil
 
 Saving a cleanup policy enables background deletion. **Preview** reads candidates under the saved policy and can change as usage and playback change. Manual deletion in **Local library** shows exact names, sizes and total bytes, then requires confirmation. Deletion rechecks protection, playback and file identity. Keep a separate copy of any media you need to recover.
 
+## Age limits
+
+Home Assistant administrators can open **Settings → Age limits**, choose an account and save one maximum age for movies and TV. Set the limit before the user first visits Family Cinema. If the account list is unavailable, copy the user ID from **Home Assistant Settings → People → Users** and choose **Enter a user ID**. Use separate Home Assistant sign-ins for people with different limits.
+
+Restricted accounts can see titles with usable Content guidance at or below the limit. Family Cinema uses the Common Sense Says editorial age and the youngest age in the Screenwise range. When both supply an age, the higher one applies. When only one supplies an age, that age applies. Titles without usable ages stay hidden, including from saved lists and watch history. Direct links, viewing options and playback started from Family Cinema apply the same limit. TV episodes use the series guidance. Streaming apps manage access in their own catalogues.
+
+A Home Assistant backup of the app includes these limits. The portable app state export excludes personal profiles and their limits. Reapply the limits before those users open the destination after a portable transfer.
+
 ## Backup, restore and update
 
 Use a private, encrypted HA backup that includes Family Cinema. The app requests a cold backup so the database is captured while stopped. Private `/data` includes `family_cinema.sqlite3`, watchlist, progress, library index, provider caches, write-only keys. Keep the backup accessible only to authorized users. Back up authorized media separately from the app and exclude credentials, caches and files from distribution packages. [HA OS backups](https://www.home-assistant.io/common-tasks/os/#backup)

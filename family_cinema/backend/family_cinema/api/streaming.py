@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from .availability import AvailabilityRequest
+from .catalogue import AgePolicy, recheck_age_limit
 from .connections import Admin
 from .playback import ReceiverId
 from .state_transfer import read_input
@@ -170,7 +171,8 @@ def _selected(request, query, public):
 
 
 @router.get("/streaming/options")
-def options(request: Request, query: Annotated[AvailabilityRequest, Query()], admin: Admin):
+def options(request: Request, query: Annotated[AvailabilityRequest, Query()], admin: Admin, age: AgePolicy):
+    age.require(query.ref())
     with request.app.state.session_factory() as session:
         public = load_public_settings(session)
     items = _offers(request, query, public)
@@ -228,8 +230,9 @@ async def receivers(request: Request, admin: Admin):
 
 
 @router.post("/streaming/launch")
-async def launch(request: Request, body: LaunchBody):
+async def launch(request: Request, body: LaunchBody, age: AgePolicy):
     query = _parse(Launch, body)
+    await asyncio.to_thread(age.require, query.ref())
 
     def current_target():
         with request.app.state.session_factory() as session:
@@ -242,6 +245,7 @@ async def launch(request: Request, body: LaunchBody):
     target = await asyncio.to_thread(current_target)
 
     def revalidate():
+        recheck_age_limit(request, age)
         if current_target() != target:
             raise HTTPException(409, "The title or app selection changed. Choose again.")
 

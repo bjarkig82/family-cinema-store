@@ -3,9 +3,11 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 
+from ..age_policy import TitleAgePolicy
 from ..catalogue import CatalogueService, ProviderError
+from ..identity import account
 from ..models import (
-    CatalogueQuery, CertificationOptions, EpisodeSummary, LanguageOption, Page, TitleDetail,
+    CatalogueQuery, CertificationOptions, EpisodeSummary, HouseholdProfile, LanguageOption, Page, TitleDetail,
     TitleKind, TitleRef, TitleSummary,
 )
 from ..providers.budget import ProviderBudget
@@ -33,16 +35,40 @@ def provider_http_error(error: ProviderError) -> HTTPException:
 
 
 Service = Annotated[CatalogueService, Depends(get_catalogue)]
+
+
+def get_age_policy(request: Request, service: Service) -> TitleAgePolicy:
+    profile = service.session.get(HouseholdProfile, account(request).id)
+    return TitleAgePolicy(profile.age_limit if profile else None, service,
+                          request.app.state.screenwise, request.state.provider_budget)
+
+
+AgePolicy = Annotated[TitleAgePolicy, Depends(get_age_policy)]
+
+
+def recheck_age_limit(request: Request, age: TitleAgePolicy) -> None:
+    with request.app.state.session_factory() as session:
+        profile = session.get(HouseholdProfile, account(request).id)
+        if (profile.age_limit if profile else None) != age.limit:
+            raise HTTPException(409, "This account’s age limit changed. Open the title again.")
+
+
 TMDBID = Annotated[int, Path(gt=0, le=2**31 - 1)]
 Season = Annotated[int, Path(ge=0, le=2**31 - 1)]
 
 
 @router.get("/catalogue", response_model=Page[TitleSummary])
-def search_catalogue(query: Annotated[CatalogueQuery, Query()], service: Service, request: Request):
+def search_catalogue(query: Annotated[CatalogueQuery, Query()], service: Service, request: Request, age: AgePolicy):
     try:
         from .ratings import ratings_service
         region = load_public_settings(service.session).region if query.max_certification is not None else None
-        return ratings_service(request, service).filter_page(service.search(query, region=region), query)
+        page = service.search(query, region=region)
+        if age.limit is not None:
+            page = page.model_copy(update={
+                "items": age.filter(page.items),
+                "limitations": [*page.limitations, "This account only shows titles within its age limit."],
+            })
+        return ratings_service(request, service).filter_page(page, query)
     except ProviderError as error:
         raise provider_http_error(error) from None
 
@@ -64,16 +90,20 @@ def catalogue_languages(service: Service):
 
 
 @router.get("/titles/{kind}/{tmdb_id}", response_model=TitleDetail)
-def title_detail(kind: TitleKind, tmdb_id: TMDBID, service: Service):
+def title_detail(kind: TitleKind, tmdb_id: TMDBID, service: Service, age: AgePolicy):
+    ref = TitleRef(kind=kind, tmdb_id=tmdb_id)
+    age.require(ref)
     try:
-        return service.detail(TitleRef(kind=kind, tmdb_id=tmdb_id))
+        return service.detail(ref)
     except ProviderError as error:
         raise provider_http_error(error) from None
 
 
 @router.get("/titles/tv/{tmdb_id}/seasons/{season}", response_model=list[EpisodeSummary])
-def season_episodes(tmdb_id: TMDBID, season: Season, service: Service):
+def season_episodes(tmdb_id: TMDBID, season: Season, service: Service, age: AgePolicy):
+    ref = TitleRef(kind="tv", tmdb_id=tmdb_id)
+    age.require(ref)
     try:
-        return service.episodes(TitleRef(kind="tv", tmdb_id=tmdb_id), season)
+        return service.episodes(ref, season)
     except ProviderError as error:
         raise provider_http_error(error) from None

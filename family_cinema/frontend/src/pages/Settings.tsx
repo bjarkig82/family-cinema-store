@@ -8,6 +8,7 @@ import PlexSettings from "../components/PlexSettings";
 import StreamingServiceSettings from "../components/StreamingServiceSettings";
 import StateTransfer from "../components/StateTransfer";
 import ImdbRatingsCache from "../components/ImdbRatingsCache";
+import AgeLimitSettings from "../components/AgeLimitSettings";
 import {
   type LibraryItem,
   type PublicSettings,
@@ -203,9 +204,11 @@ type Numeric =
 function Editor({
   settings,
   reload,
+  canManageAgeLimits,
 }: {
   settings: PublicSettings;
   reload: () => void;
+  canManageAgeLimits: boolean;
 }) {
   const storage = useResource<Storage>("storage");
   const providers = useResource<ProviderConnection[]>("settings/providers");
@@ -446,6 +449,7 @@ function Editor({
         </fieldset>
       </form>
       <div className="settings-grid secondary-settings">
+        {canManageAgeLimits && <AgeLimitSettings />}
         <Credentials settings={settings} reload={reload}
           canTest={!providers.error && providers.data?.some(p => p.can_manage) === true} />
         <ProviderConnections providers={providers} />
@@ -497,10 +501,12 @@ export default function Settings({
   settings,
   loading,
   reload,
+  canManageAgeLimits,
 }: {
   settings?: PublicSettings;
   loading: boolean;
   reload: () => void;
+  canManageAgeLimits: boolean;
 }) {
   return (
     <section>
@@ -510,7 +516,7 @@ export default function Settings({
         sub="Manage your household’s cinema preferences"
       />
       {settings ? (
-        <Editor settings={settings} reload={reload} />
+        <Editor settings={settings} reload={reload} canManageAgeLimits={canManageAgeLimits} />
       ) : loading && (
         <Loading label="Loading settings…" />
       )}

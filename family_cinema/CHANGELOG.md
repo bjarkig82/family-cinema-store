@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.38
+
+- Add **Settings → Age limits** so Home Assistant administrators can set one limit for movies and TV per account before the account’s first visit.
+- Use the higher age when Common Sense Says and Screenwise disagree. Restricted accounts only see titles with usable age guidance within their limit.
+- Apply the limit throughout Family Cinema, including saved lists, direct title links, and playback.
+
 ## 0.1.37
 
 - Cast Plex movies and selected TV episodes to a Home Assistant Cast receiver from **Watch on TV → Plex**. Now Playing shows the controls supported by the receiver.

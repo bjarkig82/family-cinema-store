@@ -210,6 +210,13 @@ class HAAdapter:
             raise HAError('Home Assistant request unavailable')
         return response.get('result')
 
+    async def list_users(self) -> list[dict]:
+        async with self._socket() as socket:
+            result = await self._command(socket, 1, 'config/auth/list')
+        if not isinstance(result, list):
+            raise HAError('Home Assistant user list unavailable')
+        return result
+
     @classmethod
     async def _registry_entries(cls, socket, platforms):
         result = await cls._command(socket, 1, 'config/entity_registry/list')

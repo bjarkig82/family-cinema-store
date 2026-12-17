@@ -9,11 +9,13 @@ from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 
 import httpx
+from cryptography.fernet import Fernet
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .api.age_limits import router as age_limits_router
 from .api.availability import router as availability_router
 from .api.connections import router as connections_router
 from .api.flixtor import router as flixtor_router
@@ -39,6 +41,7 @@ from .api.jobs import router as jobs_router
 from .api.playback import router as playback_router
 from .ha import HAAdapter, HAError
 from .identity import Account, SUPERVISOR_PEER, SupervisorVersion, account, ingress_account, require_admin
+from .models import HouseholdProfile
 from .playback import PlaybackService
 from .plex_relay import CAST_PORT, PlexRelay
 from .progress import HOUSEHOLD
@@ -172,6 +175,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     app.state.availability_clock = availability_clock
     app.state.availability_coordinator = AvailabilityCoordinator()
     app.state.supervisor_version = SupervisorVersion(settings.supervisor_token)
+    app.state.history_cursors = Fernet(Fernet.generate_key())
 
     @app.middleware("http")
     async def supervisor_only(request: Request, call_next):
@@ -227,7 +231,14 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     @app.get("/api/profile")
     def current_profile(request: Request):
         user = account(request)
-        return {"id": user.id, "is_admin": user.is_admin}
+        public = {"id": user.id, "is_admin": user.is_admin}
+        if not settings.ingress_only:
+            public["can_manage_age_limits"] = False
+        with app.state.session_factory() as session:
+            profile = session.get(HouseholdProfile, user.id)
+            if profile and profile.age_limit is not None:
+                public["age_limit"] = profile.age_limit
+        return public
 
     def public_settings(session):
         public = get_public_settings(session, settings)
@@ -283,6 +294,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
         return {"configured": configured}
 
     app.include_router(provider_checks_router)
+    app.include_router(age_limits_router)
     app.include_router(catalogue_router)
     app.include_router(availability_router)
     app.include_router(connections_router)

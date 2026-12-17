@@ -86,7 +86,7 @@ def _locked(session: Session):
                 session.execute(text("BEGIN IMMEDIATE"))
                 if set(inspect(session.connection()).get_table_names()) != SUPPORTED_TABLES or list(
                     session.scalars(text("SELECT version_num FROM alembic_version LIMIT 2"))
-                ) != ["0016_plex_cast_profile"]:
+                ) != ["0017_profile_age_limit"]:
                     raise TransferError("The database schema is unsupported by this transfer version.", 409)
                 yield
         except OperationalError:

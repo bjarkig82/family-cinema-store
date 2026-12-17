@@ -15,7 +15,7 @@ from ..plex_account import PlexAccount, PlexCredentialError, expire_plex_token, 
 from ..plex_relay import PlexRelayError
 from ..providers.plex import PlexCastUnsupported, PlexUnauthorized, PlexUnavailable
 from ..remote_cast import RemoteCastView, RemoteControl
-from .catalogue import get_catalogue
+from .catalogue import AgePolicy, get_catalogue, recheck_age_limit
 from .playback import ItemId, ReceiverId
 from .streaming import LaunchBody, _parse
 
@@ -93,8 +93,9 @@ def _resolve(request: Request, owner: str, selection: PlexCast):
 
 
 @router.post("/cast")
-async def cast(request: Request, body: LaunchBody):
+async def cast(request: Request, body: LaunchBody, age: AgePolicy):
     selection = _parse(PlexCast, body)
+    await run_in_threadpool(age.require, selection.ref)
     state, owner = request.app.state, account(request).id
     try:
         source, valid = await run_in_threadpool(_resolve, request, owner, selection)
@@ -110,6 +111,7 @@ async def cast(request: Request, body: LaunchBody):
         raise HTTPException(503, "Could not prepare this Plex item. Use Open in Plex or try again.") from None
 
     def before_send():
+        recheck_age_limit(request, age)
         if not valid():
             raise HTTPException(409, "The Plex connection changed. Choose the receiver again.")
 
@@ -133,20 +135,23 @@ async def cast(request: Request, body: LaunchBody):
 
 
 @router.get("/now-playing", response_model=list[RemoteCastView])
-async def now_playing(request: Request):
+async def now_playing(request: Request, age: AgePolicy):
     state, owner = request.app.state, account(request).id
     if not await run_in_threadpool(_can_cast, state, owner):
         return []
-    return await state.playback_service.remote_casts(owner, provider="plex")
+    casts = await state.playback_service.remote_casts(owner, provider="plex")
+    return await run_in_threadpool(age.filter, casts)
 
 
 @router.post("/now-playing/{session_id}/control", status_code=204)
-async def control_cast(session_id: ItemId, request: Request, body: LaunchBody):
+async def control_cast(session_id: ItemId, request: Request, body: LaunchBody, age: AgePolicy):
     command = _parse(RemoteControl, body)
     state, owner = request.app.state, account(request).id
     if not await run_in_threadpool(_can_cast, state, owner):
         raise HTTPException(403, "Plex casting is unavailable for this profile.")
     try:
+        if age.limit is not None:
+            await run_in_threadpool(age.require, state.playback_service.remote_ref(owner, session_id, provider="plex"))
         await state.playback_service.control_remote(owner, session_id, command.action, command.position, provider="plex")
     except PlaybackError as error:
         raise HTTPException(409, str(error)) from None

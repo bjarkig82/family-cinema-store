@@ -19,6 +19,7 @@ from ..providers.flixtor import FlixtorLookup, FlixtorUnavailable, RESOLUTION_SE
 from ..providers.tmdb import TMDBProvider
 from ..remote_cast import RemoteCastView, RemoteControl
 from ..settings import get_provider_key
+from .catalogue import AgePolicy, recheck_age_limit
 from .playback import ItemId, ReceiverId
 from .streaming import LaunchBody, _parse
 
@@ -74,8 +75,9 @@ def _sign_in_recorder(session):
 
 
 @router.get("/title/{kind}/{tmdb_id}", response_model=FlixtorLookup)
-def title_link(kind: TitleKind, tmdb_id: TMDBID, request: Request):
+def title_link(kind: TitleKind, tmdb_id: TMDBID, request: Request, age: AgePolicy):
     ref = TitleRef(kind=kind, tmdb_id=tmdb_id)
+    age.require(ref)
     try:
         with request.app.state.session_factory() as session:
             credentials = load_credentials(session, request.app.state.settings)
@@ -90,9 +92,10 @@ def title_link(kind: TitleKind, tmdb_id: TMDBID, request: Request):
 
 
 @router.post("/cast")
-async def cast(request: Request, body: LaunchBody):
+async def cast(request: Request, body: LaunchBody, age: AgePolicy):
     query = _parse(FlixtorCast, body)
     ref = query.ref()
+    await asyncio.to_thread(age.require, ref)
 
     def resolve():
         deadline = monotonic() + RESOLUTION_SECONDS
@@ -117,6 +120,7 @@ async def cast(request: Request, body: LaunchBody):
         raise HTTPException(503, "Flixtor account storage is unavailable") from None
 
     def revalidate_account():
+        recheck_age_limit(request, age)
         with request.app.state.session_factory() as session:
             current = load_credentials(session, request.app.state.settings)
             if current is None or current.revision != revision:
@@ -140,16 +144,19 @@ async def cast(request: Request, body: LaunchBody):
 
 
 @router.get("/now-playing", response_model=list[RemoteCastView])
-async def now_playing(request: Request):
-    return await request.app.state.playback_service.remote_casts(account(request).id)
+async def now_playing(request: Request, age: AgePolicy):
+    casts = await request.app.state.playback_service.remote_casts(account(request).id)
+    return await asyncio.to_thread(age.filter, casts)
 
 
 @router.post("/now-playing/{session_id}/control", status_code=204)
-async def control_cast(session_id: ItemId, request: Request, body: LaunchBody):
+async def control_cast(session_id: ItemId, request: Request, body: LaunchBody, age: AgePolicy):
     command = _parse(RemoteControl, body)
+    playback, owner = request.app.state.playback_service, account(request).id
     try:
-        await request.app.state.playback_service.control_remote(account(request).id, session_id,
-                                                                command.action, command.position)
+        if age.limit is not None:
+            await asyncio.to_thread(age.require, playback.remote_ref(owner, session_id))
+        await playback.control_remote(owner, session_id, command.action, command.position)
     except PlaybackError as error:
         raise HTTPException(409, str(error)) from None
     return Response(status_code=204)

@@ -245,6 +245,7 @@ class HouseholdProfile(Base):
     __tablename__ = "household_profiles"
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(100))
+    age_limit: Mapped[int | None] = mapped_column(Integer)
 
 
 class CatalogueDetailRecord(Base):

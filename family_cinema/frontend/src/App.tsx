@@ -31,7 +31,7 @@ const nav: [string, string, IconName][] = [
   ["/now-playing", "Now Playing", "cast"],
   ["/settings", "Settings", "settings"],
 ];
-function Shell({ isAdmin }: { isAdmin: boolean }) {
+function Shell({ isAdmin, canManageAgeLimits }: { isAdmin: boolean; canManageAgeLimits: boolean }) {
   const [pollSync, setPollSync] = useState(false);
   const settings = useResource<PublicSettings>("settings", pollSync ? 4000 : 0);
   const location = useLocation();
@@ -181,7 +181,7 @@ function Shell({ isAdmin }: { isAdmin: boolean }) {
           {isAdmin && <Route
             path="/settings"
             element={
-                <Settings settings={settings.data} loading={settings.loading} reload={settings.reload} />
+                <Settings settings={settings.data} loading={settings.loading} reload={settings.reload} canManageAgeLimits={canManageAgeLimits} />
             }
           />}
           <Route
@@ -199,7 +199,12 @@ function Shell({ isAdmin }: { isAdmin: boolean }) {
   );
 }
 function SignedInShell() {
-  const profile = useResource<{ id: string; is_admin: boolean }>("profile", 15000);
+  const profile = useResource<{
+    id: string;
+    is_admin: boolean;
+    age_limit?: number;
+    can_manage_age_limits?: boolean;
+  }>("profile", 15000);
   useEffect(() => {
     window.addEventListener("focus", profile.reload);
     return () => window.removeEventListener("focus", profile.reload);
@@ -209,7 +214,9 @@ function SignedInShell() {
       {profile.error ? <Notice message={profile.error} retry={profile.reload} /> : <Loading />}
     </main>;
   }
-  return <Shell key={profile.data.id + ":" + profile.data.is_admin} isAdmin={profile.data.is_admin} />;
+  return <Shell key={`${profile.data.id}:${profile.data.is_admin}:${profile.data.age_limit ?? ""}`}
+    isAdmin={profile.data.is_admin}
+    canManageAgeLimits={profile.data.is_admin && profile.data.can_manage_age_limits !== false} />;
 }
 export default function App() {
   return (

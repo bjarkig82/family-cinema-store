@@ -18,7 +18,7 @@ from ..plex_account import (
 )
 from ..providers.budget import QUEUE_SECONDS
 from ..providers.plex import PlexAuthorizationExpired, PlexMatch, PlexPin, PlexUnauthorized, PlexUnavailable
-from .catalogue import Service, TMDBID
+from .catalogue import AgePolicy, Service, TMDBID
 
 router = APIRouter(prefix="/api")
 SETTINGS = "/settings/plex"
@@ -215,11 +215,14 @@ def _lookup(request: Request, service: Service, ref: TitleRef, episode: EpisodeR
 
 
 @router.get("/plex/title/{kind}/{tmdb_id}", response_model=PlexLookup)
-def title(request: Request, kind: TitleKind, tmdb_id: TMDBID, service: Service):
-    return _lookup(request, service, TitleRef(kind=kind, tmdb_id=tmdb_id))
+def title(request: Request, kind: TitleKind, tmdb_id: TMDBID, service: Service, age: AgePolicy):
+    ref = TitleRef(kind=kind, tmdb_id=tmdb_id)
+    age.require(ref)
+    return _lookup(request, service, ref)
 
 
 @router.get("/plex/title/tv/{tmdb_id}/{season}/{episode}", response_model=PlexLookup)
-def episode_title(request: Request, tmdb_id: TMDBID, season: Season, episode: Episode, service: Service):
+def episode_title(request: Request, tmdb_id: TMDBID, season: Season, episode: Episode, service: Service, age: AgePolicy):
     ref = TitleRef(kind="tv", tmdb_id=tmdb_id)
+    age.require(ref)
     return _lookup(request, service, ref, EpisodeRef(series=ref, season=season, episode=episode))

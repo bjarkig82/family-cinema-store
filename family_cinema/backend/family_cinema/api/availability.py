@@ -2,6 +2,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
+from .catalogue import AgePolicy
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..availability import AvailabilityRecord, AvailabilityService
@@ -56,10 +57,12 @@ def availability(request: Request, query: AvailabilityRequest, refresh: bool):
 
 
 @router.get("/availability", response_model=list[AvailabilityRecord])
-def get_availability(request: Request, query: Annotated[AvailabilityRequest, Query()]):
+def get_availability(request: Request, query: Annotated[AvailabilityRequest, Query()], age: AgePolicy):
+    age.require(query.ref())
     return availability(request, query, False)
 
 
 @router.post("/availability/refresh", response_model=list[AvailabilityRecord])
-def refresh_availability(request: Request, query: AvailabilityRefreshRequest):
+def refresh_availability(request: Request, query: AvailabilityRefreshRequest, age: AgePolicy):
+    age.require(query.ref())
     return availability(request, query, True)

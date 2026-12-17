@@ -1,7 +1,7 @@
 """Rating sources are independent from TMDB metadata and separately configured."""
 from fastapi import APIRouter, HTTPException, Request
 
-from .catalogue import Season, Service, TMDBID
+from .catalogue import AgePolicy, Season, Service, TMDBID
 from ..catalogue import ProviderError
 from ..models import EpisodeRef, Rating, TitleKind, TitleRef
 from ..providers.commonsense import CommonSenseAdapter
@@ -31,13 +31,16 @@ def ratings_service(request: Request, catalogue: Service) -> RatingsService:
 
 
 @router.get("/titles/{kind}/{tmdb_id}/ratings", response_model=list[Rating])
-def title_ratings(kind: TitleKind, tmdb_id: TMDBID, request: Request, catalogue: Service):
-    return ratings_service(request, catalogue).get(TitleRef(kind=kind, tmdb_id=tmdb_id))
+def title_ratings(kind: TitleKind, tmdb_id: TMDBID, request: Request, catalogue: Service, age: AgePolicy):
+    ref = TitleRef(kind=kind, tmdb_id=tmdb_id)
+    age.require(ref)
+    return ratings_service(request, catalogue).get(ref)
 
 
 @router.get("/titles/{kind}/{tmdb_id}/screenwise", response_model=ScreenwiseGuidance | None)
-def title_screenwise(kind: TitleKind, tmdb_id: TMDBID, request: Request, catalogue: Service):
+def title_screenwise(kind: TitleKind, tmdb_id: TMDBID, request: Request, catalogue: Service, age: AgePolicy):
     ref = TitleRef(kind=kind, tmdb_id=tmdb_id)
+    age.require(ref)
     try:
         detail = catalogue.get_cached_detail(ref) or catalogue.detail(ref)
     except ProviderError:
@@ -46,8 +49,10 @@ def title_screenwise(kind: TitleKind, tmdb_id: TMDBID, request: Request, catalog
 
 
 @router.post("/titles/{kind}/{tmdb_id}/ratings/refresh", response_model=list[Rating])
-def refresh_title_ratings(kind: TitleKind, tmdb_id: TMDBID, request: Request, catalogue: Service):
-    return refresh(ratings_service(request, catalogue), TitleRef(kind=kind, tmdb_id=tmdb_id))
+def refresh_title_ratings(kind: TitleKind, tmdb_id: TMDBID, request: Request, catalogue: Service, age: AgePolicy):
+    ref = TitleRef(kind=kind, tmdb_id=tmdb_id)
+    age.require(ref)
+    return refresh(ratings_service(request, catalogue), ref)
 
 
 def refresh(service: RatingsService, ref: RatingRef) -> list[Rating]:
@@ -62,12 +67,15 @@ episode_path = "/titles/tv/{tmdb_id}/seasons/{season}/episodes/{episode}/ratings
 
 
 @router.get(episode_path, response_model=list[Rating])
-def episode_ratings(tmdb_id: TMDBID, season: Season, episode: TMDBID, request: Request, catalogue: Service):
+def episode_ratings(tmdb_id: TMDBID, season: Season, episode: TMDBID, request: Request, catalogue: Service, age: AgePolicy):
     ref = EpisodeRef(series=TitleRef(kind="tv", tmdb_id=tmdb_id), season=season, episode=episode)
+    age.require(ref)
     return ratings_service(request, catalogue).get(ref)
 
 
 @router.post(episode_path + "/refresh", response_model=list[Rating])
-def refresh_episode_ratings(tmdb_id: TMDBID, season: Season, episode: TMDBID, request: Request, catalogue: Service):
+def refresh_episode_ratings(tmdb_id: TMDBID, season: Season, episode: TMDBID, request: Request, catalogue: Service,
+                            age: AgePolicy):
     ref = EpisodeRef(series=TitleRef(kind="tv", tmdb_id=tmdb_id), season=season, episode=episode)
+    age.require(ref)
     return refresh(ratings_service(request, catalogue), ref)

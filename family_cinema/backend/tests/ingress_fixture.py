@@ -243,11 +243,18 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     profiles_media = root / "profiles-media"
     profiles_media.mkdir()
     profiles_receiver = EventReceiver()
+    child_id = "e" * 32
+    profiles_adapter = profiles_receiver.adapter()
+
+    async def profile_users():
+        return [{"id": child_id, "name": "Fixture child", "is_active": True, "system_generated": False}]
+
+    profiles_adapter.list_users = profile_users
     profiles = create_app(Settings(
         data_dir=root / "profiles-data", static_dir=embedded.state.settings.static_dir,
         media_root=profiles_media / "family_cinema",
     ), tmdb_transport=CatalogueFixture().transport(), screenwise_transport=no_screenwise(),
-       ha_adapter=profiles_receiver.adapter(), monitor_playback=True)
+       ha_adapter=profiles_adapter, monitor_playback=True)
     profiles.state.supervisor_version.supported = True
     profiles.state.supervisor_version.expires = float("inf")
     plex_feed = PlexMediaFixture()
@@ -335,6 +342,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     app.mount("/api/hassio_ingress/transfer-destination", destination)
     app.mount("/api/hassio_ingress/profile-admin", simulated_ingress(profiles, identity_headers()))
     app.mount("/api/hassio_ingress/profile-viewer", simulated_ingress(profiles, identity_headers(VIEWER_ID, admin=False)))
+    app.mount("/api/hassio_ingress/profile-child", simulated_ingress(profiles, identity_headers(child_id, admin=False)))
     app.mount("/api/hassio_ingress/plex-admin", simulated_ingress(plex, identity_headers()))
     app.mount("/api/hassio_ingress/plex-viewer", simulated_ingress(plex, identity_headers(VIEWER_ID, admin=False)))
     uvicorn.run(app, host=os.environ.get("FAMILY_CINEMA_FIXTURE_HOST", "127.0.0.1"),

@@ -1,4 +1,5 @@
 """Ingress-only local library and bounded streamed binary upload."""
+from contextlib import contextmanager
 from typing import Annotated
 
 from starlette.concurrency import run_in_threadpool
@@ -7,7 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
+from .catalogue import AgePolicy, get_age_policy, get_catalogue
 from ..identity import require_admin
+from ..models import LibraryRecord
 
 from ..library import LibraryService, LibraryError, PendingImport, InvalidImportDescriptor, ConfirmationMismatch, DeleteConfirmation, REF, CHUNK_BYTES, MAX_IMPORT_BYTES, ImportStage, storage_from_settings
 
@@ -39,9 +42,10 @@ def storage_status(request: Request):
 
 
 @router.get("/library")
-def library_list(request: Request):
+def library_list(request: Request, age: AgePolicy):
     with request.app.state.session_factory() as session:
-        return service(request, session).list_items()
+        items = service(request, session).list_items()
+    return age.filter(items)
 
 
 @router.post("/library/import", status_code=201, dependencies=[Depends(require_admin)])
@@ -101,6 +105,9 @@ async def upload(request: Request, name: str, ref: str,
 @router.get("/library/{item_id}")
 def import_status(item_id: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")], request: Request, manual: bool = False):
     try:
+        if request.app.state.settings.ingress_only:
+            with contextmanager(get_catalogue)(request) as catalogue:
+                get_age_policy(request, catalogue).require_record(LibraryRecord, item_id)
         with request.app.state.session_factory() as session:
             library = service(request, session)
             result = library.import_status(item_id, manual=manual)
