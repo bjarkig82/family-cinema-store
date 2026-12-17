@@ -41,10 +41,10 @@ it("shows provider connection status without controls for a household viewer", a
 });
 
 it.each([
-  ["auth_required", "Authorization required"],
+  ["auth_required", "Needs sign-in"],
   ["ambiguous", "Multiple provider listings match this selection."],
-  ["stale", "stale"],
-  ["unknown", "unknown"],
+  ["stale", "Out of date"],
+  ["unknown", "Not confirmed"],
 ])("shows %s without queuing an acquisition", async (status, label) => {
   const calls = mount("/title/movie/42", path => path === "availability/refresh" ? [{ ...source, status }] : undefined);
   await openSourceDetails();
@@ -81,13 +81,13 @@ it("sends the selected episode and keeps a rejected acquisition on Title Details
   await openSourceDetails();
   fireEvent.click(await screen.findByRole("button", { name: "Check availability" }));
   await screen.findByRole("region", { name: "Demo provider" });
-  expect(screen.queryByRole("button", { name: "Watch and save" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Download and keep" })).toBeNull();
   fireEvent.change(screen.getByLabelText("Season"), { target: { value: "0" } });
   await screen.findByRole("option", { name: /Winter special/ });
   fireEvent.change(screen.getByLabelText("Episode"), { target: { value: "2" } });
   await openSourceDetails();
   fireEvent.click(screen.getByRole("button", { name: "Check availability" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Watch and save" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Download and keep" }));
   await screen.findByText("Copy authorization not confirmed");
   expect(screen.getByRole("link", { name: "Check Downloads" })).toBeTruthy();
   await waitFor(() => expect(JSON.parse(String(calls.find(c => c.path === "jobs" && c.init.method === "POST")?.init.body)))

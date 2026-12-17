@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, within } from "@testing-library/react";
+import { fireEvent, waitFor, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { item, mount, receiver, screen, settings } from "./fixture";
 
@@ -54,7 +54,10 @@ it("asks which compatible copy to play and uses the eligible preferred receiver"
   const chooseFile = await dialog.findByLabelText("Local file");
   expect((dialog.getByRole("button", { name: "Resume on TV" }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(chooseFile, { target: { value: copy.id } });
-  fireEvent.click(dialog.getByRole("button", { name: "Resume on TV" }));
+  const resume = dialog.getByRole("button", { name: "Resume on TV" }) as HTMLButtonElement;
+  await waitFor(() => expect(resume.disabled).toBe(false));
+  fireEvent.click(resume);
+  await waitFor(() => expect(calls.some(call => call.path === "playback/start")).toBe(true));
   expect(JSON.parse(String(calls.find(call => call.path === "playback/start")?.init.body))).toEqual({
     item_id: copy.id, receiver_id: receiver.entity_id, registry_id: receiver.registry_id, resume: true,
   });
@@ -145,4 +148,34 @@ it("resumes the exact Plex episode from Continue watching", async () => {
   expect(JSON.parse(String(calls.find(call => call.path === "plex/cast")?.init.body))).toMatchObject({
     ref, server_id: "demo", rating_key: "83", resume: true,
   });
+});
+
+it("shows saved progress on the title page and resumes from there", async () => {
+  mount("/title/movie/42");
+  expect(await screen.findByText("Watched 1:00 of 10:00")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Resume on TV" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByRole("heading", { name: "Resume Test movie" })).toBeTruthy();
+  expect(dialog.getByText("Saved position · 1:00")).toBeTruthy();
+});
+
+it("plays from the start on a TV that can't seek, and offers the title's own choices", async () => {
+  const calls = mount("/title/movie/42", path => {
+    if (path === "receivers") return [{ ...receiver, supported_features: 512 }];
+    if (path === "playback/start") return { id: "c".repeat(32), ref: item.ref, receiver_id: receiver.entity_id,
+      status: "starting", active: false, position: null, duration: null, item_id: item.id };
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Resume on TV" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  fireEvent.change(await dialog.findByLabelText("Cast receiver"), { target: { value: receiver.registry_id } });
+  expect(await dialog.findByText(/cannot seek to a saved position/)).toBeTruthy();
+  const start = dialog.getByRole("button", { name: "Play from start" }) as HTMLButtonElement;
+  await waitFor(() => expect(start.disabled).toBe(false));
+  fireEvent.click(start);
+  await waitFor(() => expect(calls.some(call => call.path === "playback/start")).toBe(true));
+  expect(JSON.parse(String(calls.find(call => call.path === "playback/start")?.init.body)))
+    .toMatchObject({ item_id: item.id, resume: false });
+  fireEvent.click(dialog.getByRole("button", { name: "Choose another way to watch" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.getByRole("region", { name: "Watch on TV" })).toBeTruthy();
 });

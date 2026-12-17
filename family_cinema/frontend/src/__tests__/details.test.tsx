@@ -39,9 +39,10 @@ it("requests an exact episode and reports stale availability", async () => {
       ),
     ).toEqual({ kind: "tv", id: 9, season: 0, episode: 2 }),
   );
-  expect(await screen.findByText(/quality unknown/i)).toBeTruthy();
+  expect(await screen.findByText("Out of date")).toBeTruthy();
+  expect(screen.queryByText(/quality unknown/i)).toBeNull();
   expect(screen.getByText(/provider error/i)).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Watch and save" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Download and keep" })).toBeNull();
 });
 it("saves a title and sends the selected local item and receiver from Library", async () => {
   const calls = mount("/title/movie/42", (p) =>
@@ -135,8 +136,8 @@ it("expires the manually refreshed snapshot without a second provider refresh", 
   );
   await openSourceDetails();
   fireEvent.click(await screen.findByRole("button", { name: "Check availability" }));
-  await screen.findByText("available", { exact: true });
-  await screen.findByText("stale", { exact: true });
+  await screen.findByText("Listed in US", { exact: true });
+  await screen.findByText("Out of date", { exact: true });
   expect(calls.filter((c) => c.init.method === "POST")).toHaveLength(1);
 });
 

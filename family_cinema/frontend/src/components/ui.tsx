@@ -1,5 +1,5 @@
 import { Component, createContext, useContext, type ReactNode } from "react";
-import type { Attribution } from "../types";
+import type { Attribution, ReceiverSelection } from "../types";
 
 const shapes = {
   cinema:
@@ -199,6 +199,28 @@ export function time(value: number | null) {
 
 export const ProfileContext = createContext({ isAdmin: false });
 
+/** The Cast TV this profile last used in this browser, and how to record the next one. */
+export const TvMemoryContext = createContext<{
+  lastTv: ReceiverSelection | null;
+  remember: (tv: ReceiverSelection) => void;
+}>({ lastTv: null, remember: () => {} });
+
+export function useTvMemory() {
+  return useContext(TvMemoryContext);
+}
+
+/** The first candidate that is listed and free to take a cast; never a busy or offline TV. */
+export function startingTv<T extends ReceiverSelection & { state: string }>(
+  devices: readonly T[] | undefined,
+  candidates: readonly (ReceiverSelection | null | undefined)[],
+) {
+  for (const candidate of candidates) {
+    const device = candidate && devices?.find(d =>
+      d.entity_id === candidate.entity_id && d.registry_id === candidate.registry_id);
+    if (device && ["idle", "off", "on"].includes(device.state)) return device;
+  }
+}
+
 export function useIsAdmin() {
   return useContext(ProfileContext).isAdmin;
 }
@@ -211,11 +233,18 @@ export function AdminHint({ children, viewer = "Ask a household admin to set thi
   return <>{useIsAdmin() ? children : viewer}</>;
 }
 
-export class ErrorBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+export class ErrorBoundary extends Component<
+  { fallback: ReactNode; children: ReactNode; resetKey?: string }, { failed: boolean }
+> {
   state = { failed: false };
 
   static getDerivedStateFromError() {
     return { failed: true };
+  }
+
+  componentDidUpdate(previous: { resetKey?: string }) {
+    // Any navigation, even back to the same route, gets a fresh attempt.
+    if (this.state.failed && previous.resetKey !== this.props.resetKey) this.setState({ failed: false });
   }
 
   componentDidCatch(error: unknown) {

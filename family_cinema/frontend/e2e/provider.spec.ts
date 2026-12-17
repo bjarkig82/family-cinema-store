@@ -11,7 +11,7 @@ test("an administrator saves the demo clip, disconnects, and casts the local cop
   await page.getByText("Viewing options & download sources", { exact: true }).click();
   await page.getByRole("button", { name: "Check availability" }).click();
   const source = page.getByRole("region", { name: "Demo provider" });
-  await expect(source.getByText("Authorization required")).toBeVisible();
+  await expect(source.getByText("Needs sign-in")).toBeVisible();
   const nav = page.getByRole("navigation");
   await nav.getByRole("link", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: "App state transfer" })).toBeVisible();

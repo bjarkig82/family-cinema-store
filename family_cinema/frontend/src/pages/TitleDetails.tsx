@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useResource } from "../api/useResource";
 import { TitleBackLink } from "../browseHistory";
@@ -7,6 +7,7 @@ import {
   type Detail,
   type Episode,
   type Kind,
+  type Progress,
   type Title,
   type ReceiverSelection,
   type Rating,
@@ -25,8 +26,10 @@ import {
   Icon,
   Loading,
   Notice,
+  time,
 } from "../components/ui";
 import AvailabilityPanel from "../components/AvailabilityPanel";
+import { ResumeDialog } from "../components/WatchHistoryEntries";
 import type { PlexCache } from "../components/PlexDirectCast";
 import { isTitlePath, titleLink } from "../titleLinks";
 
@@ -98,7 +101,7 @@ function DetailsRatings({ heading, path, ratings, onUpdated }: {
       <h2 className="small-heading">
         {heading}
       </h2>
-      <RatingBadges ratings={ratingsData} />
+      <RatingBadges ratings={ratingsData} emptyText={ratingsData && !ratings.loading ? "No ratings yet." : undefined} />
       <div className="button-row">
         <button onClick={() => void refreshRatings()} disabled={refreshingRatings || ratings.loading}>
           {refreshingRatings ? "Refreshing ratings…" : "Refresh ratings"}
@@ -146,7 +149,16 @@ export default function TitleDetails({
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Watch on TV keeps its panel and choices while the viewer moves between episodes.
+  const [watchOpen, setWatchOpen] = useState(false);
+  const [source, setSource] = useState("");
+  const [target, setTarget] = useState("");
+  const [resuming, setResuming] = useState(false);
   const title = detail.data;
+  const onlySeason = kind === "tv" && title?.seasons.length === 1 ? String(title.seasons[0].season) : "";
+  useEffect(() => {
+    if (onlySeason && season === "") setSeason(onlySeason);
+  }, [onlySeason, season]);
   const selected = episodes.data?.find(
     (e) => String(e.ref.episode) === episode,
   );
@@ -155,6 +167,9 @@ export default function TitleDetails({
     : path + "/ratings";
   const episodeRatings = useResource<Rating[]>(selected ? ratingsPath : null);
   const media = selected?.ref ?? { kind: kind as Kind, tmdb_id: Number(id) };
+  const progress = useResource<Progress>(title && (kind === "movie" || selected)
+    ? "progress?" + new URLSearchParams({ ref: JSON.stringify(media) }) : null);
+  const savedPosition = progress.data?.status === "partial" ? progress.data.position : null;
   const saved = watchlist.data?.some(
     (t) => t.ref.kind === kind && t.ref.tmdb_id === Number(id),
   );
@@ -256,7 +271,28 @@ export default function TitleDetails({
                   <p>{selected.overview}</p>
                 </div>
               )}
-              <AvailabilityPanel key={refKey(media)} media={media} plexCache={plexCache} preferred={preferred}>
+              {savedPosition != null && progress.data && (
+                <div className="title-progress">
+                  {progress.data.duration ? <progress max={progress.data.duration} value={savedPosition}
+                    aria-label="Watched so far" /> : null}
+                  <span className="hint">
+                    Watched {time(savedPosition)}{progress.data.duration ? " of " + time(progress.data.duration) : ""}
+                  </span>
+                  <button type="button" onClick={() => setResuming(true)}>
+                    <Icon name="history" /> Resume on TV
+                  </button>
+                </div>
+              )}
+              {resuming && progress.data && (
+                <ResumeDialog preferred={preferred} close={() => setResuming(false)}
+                  chooseAnother={() => { setResuming(false); setWatchOpen(true); }} entry={{
+                  ...progress.data, ref: media, status: "partial", updated_at: "", manual: false,
+                  title: title.title,
+                }} />
+              )}
+              <AvailabilityPanel key={refKey(media)} media={media} plexCache={plexCache} preferred={preferred}
+                open={watchOpen} onOpenChange={setWatchOpen}
+                sources={{ selected: source, select: setSource, target, selectTarget: setTarget }}>
                 <button onClick={toggle} disabled={busy || !watchlist.data}>
                   <Icon name="watchlist" />
                   {saved ? "Remove from Watchlist" : "Add to Watchlist"}

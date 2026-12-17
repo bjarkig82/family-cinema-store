@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import LibraryCopies from "./LibraryCopies";
 import QueueSource from "./QueueSource";
-import StreamingChoices from "./StreamingChoices";
+import StreamingChoices, { type SourceSelection } from "./StreamingChoices";
 import { usePlexAvailability, type PlexCache } from "./PlexDirectCast";
 import { useAvailabilityExpiry } from "../api/useAvailabilityExpiry";
 import { useResource } from "../api/useResource";
@@ -17,7 +18,28 @@ import {
   dateTime,
   human,
   safeLink,
+  useIsAdmin,
 } from "./ui";
+
+// Rows a household member can't act on; administrators still see them to finish setup.
+const hiddenFromViewers = new Set(["unsupported", "not_configured"]);
+/** Provider statuses in household words; the region says where a listing applies. */
+function sourceStatus(status: string, region: string) {
+  const labels: Record<string, string> = {
+    available: "Listed in " + region,
+    unavailable: "Not listed in " + region,
+    unknown: "Not confirmed",
+    ambiguous: "Several matches",
+    stale: "Out of date",
+    not_checked: "Not checked yet",
+    unsupported: "Not supported",
+    not_configured: "Not set up",
+    auth_required: "Needs sign-in",
+  };
+  const text = labels[status] ?? human(status);
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 export function availabilityArgs(ref: MediaRef) {
   const title = titleOf(ref);
   return {
@@ -37,15 +59,23 @@ export default function AvailabilityPanel({
   plexCache,
   children,
   preferred,
+  open: watchOpen,
+  onOpenChange,
+  sources,
 }: {
   media: MediaRef;
   plexCache: PlexCache;
   children?: ReactNode;
   preferred?: ReceiverSelection | null;
+  /** Owned by the title page so choosing another episode keeps the panel and its choices. */
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  sources?: SourceSelection;
 }) {
   const watchPanelId = useId();
-  const checkOnOpen = useRef(false);
-  const [watchOpen, setWatchOpen] = useState(false);
+  const admin = useIsAdmin();
+  // Opened for a new episode: check its availability as an opening click would.
+  const checkOnOpen = useRef(watchOpen);
   const result = useResource<Availability[]>(availabilityPath(media));
   const plex = usePlexAvailability(media, plexCache);
   const [updated, setUpdated] = useState<Availability[]>();
@@ -77,7 +107,7 @@ export default function AvailabilityPanel({
   }
   function toggleWatch() {
     checkOnOpen.current = !watchOpen;
-    setWatchOpen(!watchOpen);
+    onOpenChange(!watchOpen);
   }
   // An opening click can precede the cached response. Wait for that result
   // and consume the click once, including when effects are replayed.
@@ -98,8 +128,10 @@ export default function AvailabilityPanel({
       </div>
       {watchOpen && (
         <section className="watch-tv-panel" id={watchPanelId} aria-label="Watch on TV">
+          {("series" in media || media.kind === "movie") && <LibraryCopies media={media} preferred={preferred} />}
           <StreamingChoices
             media={media}
+            sources={sources}
             plexAvailability={plex}
             preferred={preferred}
             lookup={canChoose && !busy && !result.loading && !error
@@ -109,7 +141,7 @@ export default function AvailabilityPanel({
               : regional?.status === "not_configured" ? <p><AdminHint viewer="Streaming services aren't set up yet. Ask a household admin to add a TMDB credential.">
                   Set up TMDB in <Link to="/settings">Settings</Link> to find streaming services.</AdminHint></p>
               : <div className="watch-tv-empty" role="status">
-                <strong>Nothing to play on your TVs yet</strong>
+                <strong>No streaming options yet</strong>
                 <p>{regional?.status === "unavailable" ? "No streaming offers reported" : "No current streaming listing"}{regional?.region ? " in " + regional.region : ""} for this selection.</p>
                 {cooldown ? <p>Check again after {dateTime(regional.retry_after!)}.</p>
                   : <button type="button" onClick={check}>Refresh streaming availability</button>}</div>}
@@ -129,7 +161,7 @@ export default function AvailabilityPanel({
           retry={result.error ? result.reload : undefined}
         />
         {result.loading && !updated && <Loading />}
-        {records?.map((r) => (
+        {records?.filter(r => admin || !hiddenFromViewers.has(r.status)).map((r) => (
           <section className="provider-row" key={r.provider} aria-labelledby={"source-" + r.provider}>
             <div className="inline">
               <strong id={"source-" + r.provider}>
@@ -137,7 +169,7 @@ export default function AvailabilityPanel({
                   ? "Flixtor"
                   : r.provider === "mock" ? "Demo provider" : r.provider.toUpperCase()}
               </strong>
-              <span className="state">{r.status === "auth_required" ? "Authorization required" : human(r.status)}</span>
+              <span className="state sentence">{sourceStatus(r.status, r.region || "your region")}</span>
               <small>{r.region}</small>
             </div>
             {r.scope && (
@@ -157,13 +189,7 @@ export default function AvailabilityPanel({
                 {r.offers.map((o) => o.name + " (" + o.type + ")").join(" · ")}
               </p>
             )}
-            {r.provider !== "flixtor" && (
-              <p>
-                {r.qualities?.length
-                  ? r.qualities.join(", ")
-                  : "Quality unknown"}
-              </p>
-            )}
+            {r.provider !== "flixtor" && !!r.qualities?.length && <p>{r.qualities.join(", ")}</p>}
             {r.checked_at && <small>Checked {dateTime(r.checked_at)}</small>}
             {r.last_error && <p>{human(r.last_error)}</p>}
             {r.retry_after && (

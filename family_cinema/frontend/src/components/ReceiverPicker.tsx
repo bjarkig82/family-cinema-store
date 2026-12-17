@@ -3,15 +3,17 @@ import { useResource } from "../api/useResource";
 import { errorText, send } from "../api/client";
 import { type Receiver, type ReceiverSelection, type CastSession } from "../types";
 import { useOpenRemote } from "../useOpenRemote";
-import { Icon, Loading, Notice, human, time } from "./ui";
+import { Icon, Loading, Notice, human, startingTv, time, useTvMemory } from "./ui";
 import { CastSelector, deviceState, isSelectableCastDevice } from "./CastSelector";
 
 export function useCast(preferred?: ReceiverSelection | null, enabled = true, trackedSessionId?: string) {
   const openRemote = useOpenRemote();
+  const { lastTv, remember: rememberTv } = useTvMemory();
   const receivers = useResource<Receiver[]>(enabled ? "receivers" : null, 30000);
   const sessions = useResource<CastSession[]>(enabled ? "playback" : null, 5000);
   const [choice, setChoice] = useState<ReceiverSelection | null>();
-  const identity = choice === undefined ? preferred : choice;
+  // Start from the TV last used here, else the household one, but only while it is free.
+  const identity = choice === undefined ? startingTv(receivers.data, [lastTv, preferred]) : choice;
   const selected = receivers.data?.find(
     (r) => !!identity && r.entity_id === identity.entity_id && r.registry_id === identity.registry_id,
   );
@@ -65,6 +67,7 @@ export function useCast(preferred?: ReceiverSelection | null, enabled = true, tr
         },
       );
       setLast(session);
+      rememberTv(selected);
       if (session.active && ["starting", "playing", "paused", "buffering"].includes(session.status)) {
         openRemote("local:" + session.id);
       }

@@ -10,6 +10,8 @@ import { refKey, titleOf, titlePath, type FlixtorLookup, type MediaRef, type Rec
 
 type Lookup = { kind: "movie" | "tv"; id: number; season?: number; episode?: number; region: string };
 const categories = { flatrate: "Subscription", free: "Free", ads: "Ad-supported", rent: "Rent", buy: "Buy" };
+// Offers a household can watch without paying per title.
+const included = (choice: StreamingChoice) => choice.offer_types.some(type => type !== "rent" && type !== "buy");
 
 function flixtorWatchUrl(value: string, kind: TitleRef["kind"]) {
   // The lookup has already checked the host against the configured Flixtor origin.
@@ -45,8 +47,8 @@ function ReceiverAction({ receiver, choice, lookup }: {
   const titleLaunch = choice.launch_kind === "title";
   if (titleLaunch && !choice.title_version)
     return <p>Check availability again to confirm the saved title link.</p>;
-  async function launch() {
-    if (busy || message) return;
+  async function launch(again = false) {
+    if (busy || (message && !again)) return;
     setBusy(true);
     setError("");
     try {
@@ -71,6 +73,7 @@ function ReceiverAction({ receiver, choice, lookup }: {
         {titleLaunch ? "Open title on TV" : "Open app on TV"}
       </button>
       {message && <p role="status">{message} Check the TV for playback.</p>}
+      {message && <button type="button" disabled={busy} onClick={() => void launch(true)}>Send again</button>}
       <Notice message={error} />
     </>
   );
@@ -161,7 +164,12 @@ function Listings({ lookup, fallback, flixtor, plex, plexLoading, media, title, 
     : optionsError || <p>No current service choices for this selection in {lookup.region}.</p>;
   if (empty && !plexLoading) return emptyMessage;
   const choice = choices.find(c => String(c.provider_id) === selected);
-  const receiver = !receivers.error ? receivers.data?.find(r => r.registry_id === target && !["unknown", "unavailable", "disconnected", "standby"].includes(r.state)) : undefined;
+  // Start from the household TV when it is free; any choice the viewer makes wins.
+  const preferredTarget = receivers.data?.find(r => r.entity_id === preferred?.entity_id &&
+    r.registry_id === preferred.registry_id && ["idle", "on", "off"].includes(r.state))?.registry_id;
+  // "none" records that the viewer cleared the choice, so the household TV doesn't come back.
+  const effectiveTarget = target === "none" ? "" : target || preferredTarget || "";
+  const receiver = !receivers.error ? receivers.data?.find(r => r.registry_id === effectiveTarget && !["unknown", "unavailable", "disconnected", "standby"].includes(r.state)) : undefined;
   const sorted = [...choices].sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name));
   return (
     <>
@@ -169,21 +177,34 @@ function Listings({ lookup, fallback, flixtor, plex, plexLoading, media, title, 
         <span className="streaming-service-select" data-plex-loading={plexLoading || undefined}>
           <select value={choice || flixtorSelected || plexSelected ? selected : ""} onChange={event => select(event.target.value)}>
             <option value="">Choose a service</option>
-            {flixtor && <option value="flixtor">Flixtor</option>}
-            {(plex.length > 0 || plexLoading) && <option value="plex" disabled={plexLoading}>
-              {plexLoading ? "Plex · Checking…" : "Plex"}
-            </option>}
-            {sorted.map(c => <option key={c.provider_id} value={c.provider_id}>
-              {c.name} · {c.offer_types.map(type => categories[type]).join(" / ")}{c.configured && " · Household service"}
-            </option>)}
+            {(flixtor || plex.length > 0 || plexLoading) && <optgroup label="Play on a TV from here">
+              {flixtor && <option value="flixtor">Flixtor</option>}
+              {(plex.length > 0 || plexLoading) && <option value="plex" disabled={plexLoading}>
+                {plexLoading ? "Plex · Checking…" : "Plex"}
+              </option>}
+            </optgroup>}
+            {([["Streaming apps", sorted.filter(included)], ["Rent or buy", sorted.filter(c => !included(c))]] as const)
+              .filter(([, group]) => group.length > 0).map(([label, group]) => (
+              <optgroup key={label} label={label}>
+                {group.map(c => <option key={c.provider_id} value={c.provider_id}>
+                  {c.name} · {c.offer_types.map(type => categories[type]).join(" / ")}{c.configured && " · Household service"}
+                </option>)}
+              </optgroup>
+            ))}
           </select>
         </span>
       </label>
-      {eligible && <PlaybackTargets receivers={receivers} value={receiver?.registry_id ?? ""} onChange={selectTarget} preferred={preferred} />}
+      {eligible && <PlaybackTargets receivers={receivers} value={receiver?.registry_id ?? ""}
+        onChange={id => selectTarget(id || "none")} preferred={preferred} />}
       {flixtor && (title.kind === "movie" || "series" in media) && (
         <FlixtorDirectCast key={refKey(media)} active={flixtorSelected} media={media} preferred={preferred} />
       )}
       </div>
+      {lookup && options.loading && !empty && <p className="hint" role="status">Checking streaming services…</p>}
+      {flixtorSelected && <p className="hint"><span className="state sentence">Beta</span>{" "}
+        Family Cinema finds the stream and sends it to a Cast device. It works best on receivers running mpv or VLC.
+        If nothing plays within a minute, open it on Flixtor instead.</p>}
+      {plexSelected && <p className="hint">Plays from a Plex library on a Cast device on your network.</p>}
       {flixtorSelected && <p><a href={flixtor} target="_blank" rel="noopener noreferrer">
         {title.kind === "tv" ? "Open series on Flixtor" : "Open on Flixtor"}
       </a></p>}
@@ -203,16 +224,24 @@ function Listings({ lookup, fallback, flixtor, plex, plexLoading, media, title, 
   );
 }
 
-export default function StreamingChoices({ media, lookup, fallback, preferred, plexAvailability }: {
+export type SourceSelection = {
+  selected: string; select: (value: string) => void; target: string; selectTarget: (id: string) => void;
+};
+
+export default function StreamingChoices({ media, lookup, fallback, preferred, plexAvailability, sources }: {
   media: MediaRef; lookup: Lookup | null; fallback: ReactNode; preferred?: ReceiverSelection | null;
   plexAvailability: ReturnType<typeof usePlexAvailability>;
+  /** Lifted by the title page so a source survives an episode change. */
+  sources?: SourceSelection;
 }) {
   const title = titleOf(media);
   const result = useResource<FlixtorLookup>("flixtor/title/" + titlePath(title));
   const url = result.data?.status === "found" ? result.data.url : undefined;
   const flixtor = url ? flixtorWatchUrl(url, title.kind) : undefined;
-  const [selected, select] = useState("");
-  const [target, selectTarget] = useState("");
+  const [ownSelected, ownSelect] = useState("");
+  const [ownTarget, ownSelectTarget] = useState("");
+  const { selected, select, target, selectTarget } = sources ??
+    { selected: ownSelected, select: ownSelect, target: ownTarget, selectTarget: ownSelectTarget };
   const [revision, setRevision] = useState(0);
   return (
     <div className="streaming-choices">

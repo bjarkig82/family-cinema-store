@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
-import { fireEvent, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { mount, movie, screen, settings, type Handler } from "./fixture";
 
 const netflix = {
@@ -99,7 +99,10 @@ it("uses the series link everywhere and offers Cast only for an exact episode", 
   choose(screen.getByLabelText("Season"), "1");
   await screen.findByRole("option", {name: /Episode two/});
   choose(screen.getByLabelText("Episode"), "2");
-  const panel = await chooseFlixtor();
+  // The panel stays open on the same source for the chosen episode.
+  const panel = within(screen.getByRole("region", {name: "Watch on TV"}));
+  await panel.findByRole("option", {name: "Flixtor"});
+  expect((panel.getByLabelText("Streaming service") as HTMLSelectElement).value).toBe("flixtor");
   expect(panel.queryByText("Choose a season and episode to cast it from Flixtor.")).toBeNull();
   const target = await panel.findByLabelText("Playback target");
   const button = panel.getByRole("button", {name: "Cast episode (experimental)"}) as HTMLButtonElement;
@@ -150,11 +153,15 @@ it("uses the selected Plex episode and never falls back to the series for a miss
   choose(screen.getByLabelText("Season"), "1");
   await screen.findByRole("option", {name: /Episode three/});
   choose(screen.getByLabelText("Episode"), "3");
-  fireEvent.click(screen.getByRole("button", {name: "Watch on TV"}));
+  // The panel stays open; an episode Plex doesn't have drops Plex from the list.
+  expect(screen.getByRole("region", {name: "Watch on TV"})).toBeTruthy();
   await waitFor(() => expect(screen.queryByRole("option", {name: /Plex/})).toBeNull());
   expect(screen.queryByRole("link", {name: "Open in Plex"})).toBeNull();
   choose(screen.getByLabelText("Episode"), "2");
-  expect(await openPlex()).toBe(episodeUrl);
+  await screen.findByRole("option", {name: "Plex"});
+  // The earlier Plex choice comes back with the episode Plex has.
+  expect((screen.getByLabelText("Streaming service") as HTMLSelectElement).value).toBe("plex");
+  expect(screen.getByRole("link", {name: "Open in Plex"}).getAttribute("href")).toBe(episodeUrl);
   choose(await screen.findByLabelText("Playback target"), "cast");
   fireEvent.click(screen.getByRole("button", {name: "Cast episode"}));
   await screen.findByRole("heading", {name: "Now Playing"});
@@ -168,6 +175,7 @@ it("uses the selected Plex episode and never falls back to the series for a miss
 it("allows retrying a failed Plex access check to restore the device picker", async () => {
   let accessChecks = 0;
   const {calls, select, panel} = await openStreaming(true, path => {
+    if (path === "library") return [];
     if (path === "plex/title/movie/42") return {status: "found", matches: [{
       server: "Shared Plex",
       url: "https://app.plex.tv/desktop/#!/server/shared/details?key=%2Flibrary%2Fmetadata%2F502",
@@ -384,4 +392,79 @@ it("does not preselect the household TV while it is offline", async () => {
   expect(await screen.findByText("Cast receiver is offline. Turn it on or choose another device.")).toBeTruthy();
   expect((screen.getByLabelText("Playback target") as HTMLSelectElement).value).toBe("");
   expect((screen.getByRole("button", {name: "Cast movie"}) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("offers the household's own copy first and casts it from Watch on TV", async () => {
+  const calls = mount("/title/movie/42", path => {
+    if (path.startsWith("availability?")) return [{provider: "tmdb", status: "not_configured"}];
+    if (path === "playback/start") return {id: "b".repeat(32), ref: movie.ref, receiver_id: "media_player.lounge",
+      status: "starting", active: true, position: null, duration: null, item_id: "a".repeat(32)};
+  });
+  fireEvent.click(await screen.findByRole("button", {name: "Watch on TV"}));
+  const copy = within(await screen.findByRole("region", {name: "In your library"}));
+  choose(await copy.findByLabelText("Cast receiver"), "lounge-registry");
+  const button = copy.getByRole("button", {name: "Cast from library"}) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+  await waitFor(() => expect(calls.some(call => call.path === "playback/start")).toBe(true));
+  expect(JSON.parse(String(calls.find(call => call.path === "playback/start")?.init.body))).toMatchObject({
+    item_id: "a".repeat(32), registry_id: "lounge-registry", resume: false,
+  });
+  expect(JSON.parse(localStorage.getItem("family-cinema:last-tv:fixture:true:") ?? "null"))
+    .toEqual({entity_id: "media_player.lounge", registry_id: "lounge-registry"});
+});
+
+it("starts from the TV this profile last cast to on this browser", async () => {
+  localStorage.setItem("family-cinema:last-tv:fixture:true:",
+    JSON.stringify({entity_id: "media_player.lounge", registry_id: "lounge-registry"}));
+  mount("/title/movie/42", path => path.startsWith("availability?") ? [{provider: "tmdb", status: "not_configured"}] : undefined);
+  fireEvent.click(await screen.findByRole("button", {name: "Watch on TV"}));
+  const copy = within(await screen.findByRole("region", {name: "In your library"}));
+  await waitFor(() => expect((copy.getByLabelText("Cast receiver") as HTMLSelectElement).value).toBe("lounge-registry"));
+});
+
+it("never starts from a busy TV and falls back to the free household TV", async () => {
+  localStorage.setItem("family-cinema:last-tv:fixture:true:",
+    JSON.stringify({entity_id: "media_player.den", registry_id: "den"}));
+  const url = "https://app.plex.tv/desktop/#!/server/shared/details?key=%2Flibrary%2Fmetadata%2F502";
+  const busy = {...cast, entity_id: "media_player.den", registry_id: "den", name: "Den TV", state: "playing", supported_features: 4096};
+  mount("/title/movie/42", path => {
+    if (path === "settings")
+      return {...settings, preferred_receiver: {entity_id: cast.entity_id, registry_id: cast.registry_id}};
+    if (path === "library") return [];
+    if (path.startsWith("availability?")) return [{provider: "tmdb", status: "not_configured"}];
+    if (path === "plex/title/movie/42") return {status: "found", matches: [{server: "Shared Plex", url}]};
+    if (path === "plex/cast-access") return {can_cast: true};
+    if (path === "receivers") return [busy, {...cast, state: "idle", supported_features: 0}];
+  });
+  fireEvent.click(await screen.findByRole("button", {name: "Watch on TV"}));
+  await screen.findByRole("option", {name: "Plex"});
+  choose(screen.getByLabelText("Streaming service"), "plex");
+  const target = await screen.findByLabelText("Playback target") as HTMLSelectElement;
+  await waitFor(() => expect(target.value).toBe("cast"));
+  choose(target, "den");
+  expect(await screen.findByText("Den TV is playing now. Casting stops what's on that TV now.")).toBeTruthy();
+});
+
+it("opens a title linked from Watch history with its episode selected", async () => {
+  const series = {kind: "tv", tmdb_id: 9};
+  mount("/title/tv/9?season=2&episode=3", path => {
+    if (path === "titles/tv/9") return {...movie, ref: series,
+      seasons: [{season: 1, name: "Season 1"}, {season: 2, name: "Season 2"}]};
+    if (path === "titles/tv/9/seasons/2") return [
+      {ref: {series, season: 2, episode: 3}, title: "Episode three"},
+    ];
+  });
+  expect(await screen.findByRole("heading", {name: "Episode three"})).toBeTruthy();
+  expect((screen.getByLabelText("Season") as HTMLSelectElement).value).toBe("2");
+});
+
+it("selects the only season of a series but leaves a choice of several to the viewer", async () => {
+  const series = {kind: "tv", tmdb_id: 9};
+  mount("/title/tv/9", path => path === "titles/tv/9" ? {...movie, ref: series, seasons: [{season: 1, name: "Season 1"}]} : undefined);
+  await waitFor(() => expect((screen.getByLabelText("Season") as HTMLSelectElement).value).toBe("1"));
+  cleanup();
+  mount("/title/tv/9", path => path === "titles/tv/9"
+    ? {...movie, ref: series, seasons: [{season: 1, name: "Season 1"}, {season: 2, name: "Season 2"}]} : undefined);
+  expect(((await screen.findByLabelText("Season")) as HTMLSelectElement).value).toBe("");
 });

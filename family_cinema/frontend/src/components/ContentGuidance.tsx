@@ -60,6 +60,7 @@ export default function ContentGuidance({
             )}
           </>
         )}
+        {!review && <p className="hint">No Common Sense review yet.</p>}
         <External href={review ?? search}>
           {review ? "Read Common Sense Media review" : "Search Common Sense Media"} <Icon name="external" />
         </External>

@@ -736,6 +736,9 @@ dialog {
   padding: 3px 7px;
   text-transform: capitalize;
 }
+.state.sentence {
+  text-transform: none;
+}
 .split {
   justify-content: space-between;
 }
@@ -926,6 +929,18 @@ td button {
 .streaming-choices select, .streaming-choices input[type="url"] {
   width: 100%;
   max-width: 100%;
+}
+.title-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-block: 10px;
+}
+.title-progress progress {
+  flex: 1 1 160px;
+  max-width: 280px;
+  accent-color: var(--accent);
 }
 .disclosure-mark {
   margin-inline-start: 2px;

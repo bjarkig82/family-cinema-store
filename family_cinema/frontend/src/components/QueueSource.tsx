@@ -5,8 +5,8 @@ import type { MediaRef } from "../types";
 import { Notice } from "./ui";
 
 const intents = {
-  watch_now: "Watch now",
-  watch_and_save: "Watch and save",
+  watch_now: "Download to watch once",
+  watch_and_save: "Download and keep",
   save_for_later: "Save for later",
 };
 

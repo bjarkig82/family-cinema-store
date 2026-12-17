@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   HashRouter,
   Link,
@@ -12,8 +12,8 @@ import { useResource } from "./api/useResource";
 import { BrowseHistory, useResetScroll } from "./browseHistory";
 import { resolveTheme, embeddingTheme, type Theme } from "./theme";
 import { syncTitleRoute } from "./titleLinks";
-import type { PublicSettings } from "./types";
-import { Empty, ErrorBoundary, Heading, Icon, Loading, Notice, ProfileContext, type IconName } from "./components/ui";
+import type { PublicSettings, ReceiverSelection } from "./types";
+import { Empty, ErrorBoundary, Heading, Icon, Loading, Notice, ProfileContext, TvMemoryContext, type IconName } from "./components/ui";
 import { createPlexCache } from "./components/PlexDirectCast";
 import Discover from "./pages/Discover";
 import TitleDetails from "./pages/TitleDetails";
@@ -33,6 +33,28 @@ const nav: [string, string, IconName][] = [
   ["/now-playing", "Now Playing", "cast"],
   ["/settings", "Settings", "settings"],
 ];
+function useLastTv(profileScope: string) {
+  const key = "family-cinema:last-tv:" + profileScope;
+  const [lastTv, setTv] = useState<ReceiverSelection | null>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) ?? "null");
+      return typeof saved?.entity_id === "string" && typeof saved?.registry_id === "string"
+        ? { entity_id: saved.entity_id, registry_id: saved.registry_id } : null;
+    } catch {
+      return null;
+    }
+  });
+  const remember = useCallback((selection: ReceiverSelection) => {
+    const next = { entity_id: selection.entity_id, registry_id: selection.registry_id };
+    setTv(next);
+    try {
+      localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+      /* Private browsing: remember for this visit only. */
+    }
+  }, [key]);
+  return useMemo(() => ({ lastTv, remember }), [lastTv, remember]);
+}
 function PageError() {
   return (
     <section>
@@ -60,6 +82,7 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, rec
   connectionError?: string; reconnect: () => void;
 }) {
   const [plexCache] = useState(() => createPlexCache(profileScope));
+  const tvMemory = useLastTv(profileScope);
   const [pollSync, setPollSync] = useState(false);
   const settings = useResource<PublicSettings>("settings", pollSync ? 4000 : 0);
   const location = useLocation();
@@ -107,7 +130,9 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, rec
   useEffect(() => {
     syncTitleRoute(location.pathname);
   }, [location.pathname]);
+  const preferred = settings.data?.preferred_receiver;
   return (
+    <TvMemoryContext.Provider value={tvMemory}>
     <div className="shell">
       {importOperation.entries.filter(entry => entry.id !== importOperation.transferring).map((entry) => (
         <ImportMonitor
@@ -164,7 +189,7 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, rec
       <main id="main-content" tabIndex={-1}>
         <Notice message={connectionError && "Lost connection to Home Assistant. Retrying…"} retry={reconnect} />
         <Notice message={connectionError ? undefined : settings.error} retry={settings.reload} />
-        <ErrorBoundary key={location.pathname} fallback={<PageError />}>
+        <ErrorBoundary key={location.pathname} resetKey={location.key} fallback={<PageError />}>
         <Routes>
           <Route
             path="/"
@@ -173,7 +198,7 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, rec
                 key={location.key}
                 configured={settings.data?.provider_keys.tmdb}
                 ageFilterAvailable={commonSense?.has_editorial_ages}
-                preferred={settings.data?.preferred_receiver}
+                preferred={preferred}
               />
             }
           />
@@ -184,12 +209,12 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, rec
                 key={location.pathname}
                 configured={settings.data?.provider_keys.tmdb}
                 plexCache={plexCache}
-                preferred={settings.data?.preferred_receiver}
+                preferred={preferred}
               />
             }
           />
           <Route path="/watchlist" element={<Watchlist key={location.key} />} />
-          <Route path="/history" element={<WatchHistory key={location.key} preferred={settings.data?.preferred_receiver} />} />
+          <Route path="/history" element={<WatchHistory key={location.key} preferred={preferred} />} />
           <Route path="/now-playing" element={<NowPlaying key={location.key} />} />
           <Route
             path="/downloads"
@@ -197,7 +222,7 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, rec
               <Downloads
                 isAdmin={isAdmin}
                 operation={importOperation}
-                preferred={settings.data?.preferred_receiver}
+                preferred={preferred}
               />
             }
           />
@@ -208,7 +233,7 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, rec
                 key={location.key}
                 isAdmin={isAdmin}
                 publishedVersion={importOperation.publishedVersion}
-                preferred={settings.data?.preferred_receiver}
+                preferred={preferred}
               />
             }
           />
@@ -234,6 +259,7 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, rec
         </ErrorBoundary>
       </main>
     </div>
+    </TvMemoryContext.Provider>
   );
 }
 function SignedInShell() {

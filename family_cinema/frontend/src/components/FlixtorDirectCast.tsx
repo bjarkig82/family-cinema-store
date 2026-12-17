@@ -5,9 +5,10 @@ import { useResource } from "../api/useResource";
 import { useOpenRemote } from "../useOpenRemote";
 import type { MediaRef, Progress, Receiver, ReceiverSelection } from "../types";
 import { CastSelector, deviceState, isSelectableCastDevice } from "./CastSelector";
-import { Notice, time } from "./ui";
+import { Notice, startingTv, time, useTvMemory } from "./ui";
 
 const stopFeature = 4096;
+const readyStates = ["idle", "off", "on"];
 
 /** The cast request for a movie or one exact episode; the backend resolves the stream. */
 export function flixtorSelection(media: MediaRef) {
@@ -42,18 +43,20 @@ export function ProviderCastControls({
   onBusyChange?: (busy: boolean) => void;
 }) {
   const openRemote = useOpenRemote();
+  const { lastTv, remember: rememberTv } = useTvMemory();
   const receivers = useResource<Receiver[]>(active ? "receivers" : null, 30000);
   const [choice, setChoice] = useState<ReceiverSelection | null>();
   const preferredReceiver = receivers.data?.find(receiver => receiver.entity_id === preferred?.entity_id
     && receiver.registry_id === preferred.registry_id);
-  // The household TV is only a starting point when it can take a cast right now.
-  const fallback = preferredReceiver && isSelectableCastDevice(preferredReceiver.state) ? preferredReceiver : undefined;
+  // Start from the TV last used here, else the household one, only while it can take a cast:
+  // never offline, and never busy with something someone else may be watching.
+  const fallback = startingTv(receivers.data, [lastTv, preferred]);
   const selected = choice === undefined ? fallback : receivers.data?.find(receiver =>
     receiver.entity_id === choice?.entity_id && receiver.registry_id === choice.registry_id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [resume, setResume] = useState(true);
-  const ready = !!selected && ["idle", "off", "on"].includes(selected.state);
+  const ready = !!selected && readyStates.includes(selected.state);
   const playing = !!selected && ["playing", "paused", "buffering"].includes(selected.state);
   const canReplace = playing && !!(selected.supported_features & stopFeature);
   const canCast = active && (ready || canReplace) && !receivers.error && !busy;
@@ -74,6 +77,7 @@ export function ProviderCastControls({
           : provider === "plex" ? (resume ? { resume: true } : {}) : (!resume ? { resume: false } : {})),
       });
       if (result.status !== "requested" || !result.session_id) throw new Error("Unexpected Cast response.");
+      rememberTv(selected);
       openRemote(result.session_id);
     } catch (cause) {
       setError(errorText(cause));
@@ -99,7 +103,16 @@ export function ProviderCastControls({
           : selected.name + " isn't ready. Check that it's turned on, or choose another device."}</p>
       )}
       {choice === undefined && preferredReceiver && !fallback && (
-        <p className="hint">{preferredReceiver.name} is {deviceState(preferredReceiver.state).toLowerCase()}. Turn it on or choose another device.</p>
+        <p className="hint">{isSelectableCastDevice(preferredReceiver.state)
+          ? preferredReceiver.name + " is " + deviceState(preferredReceiver.state).toLowerCase() + (preferredReceiver.supported_features & stopFeature
+            ? ". Choose it to replace what's playing, or choose another device."
+            : ". Stop it on the TV, or choose another device.")
+          : preferredReceiver.name + " is " + deviceState(preferredReceiver.state).toLowerCase() + ". Turn it on or choose another device."}</p>
+      )}
+      {canReplace && (
+        <p className="hint warning-text" role="status">
+          {selected.name} is {deviceState(selected.state).toLowerCase()}. Casting stops what's on that TV now.
+        </p>
       )}
       {savedPosition != null && (
         <label><input type="checkbox" checked={resume} disabled={busy}

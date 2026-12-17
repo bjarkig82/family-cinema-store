@@ -28,7 +28,7 @@ function LocalResumeControls({ candidates, cast, libraryError }: {
   const session = cast.snapshot;
   const unavailable = cast.selected && !cast.command && !session && !cast.receivers.error && !cast.sessions.error
     ? !seekSupported
-      ? "This receiver cannot seek to a saved position. Choose another receiver."
+      ? "This receiver cannot seek to a saved position. Choose another receiver, or play from the start."
       : !cast.sessions.loading && !cast.canStart
         ? "This receiver is busy or unavailable. Choose another receiver or wait for it to become available."
         : null
@@ -67,6 +67,13 @@ function LocalResumeControls({ candidates, cast, libraryError }: {
             Resume on TV
           </button>
         )}
+        {!session?.active && cast.selected && !seekSupported && (
+          // A TV that can't seek can still play the file from the beginning.
+          <button type="button" disabled={!item || !cast.canStart || Boolean(libraryError)}
+            onClick={() => item && void cast.start(item.id, false)}>
+            Play from start
+          </button>
+        )}
       </div>
     </>
   );
@@ -86,10 +93,12 @@ function PlexResume({ entry, preferred, onBusyChange }: {
     requireResume onBusyChange={onBusyChange} />;
 }
 
-function ResumeDialog({ entry, preferred, close }: {
+export function ResumeDialog({ entry, preferred, close, chooseAnother }: {
   entry: WatchHistoryEntry;
   preferred?: ReceiverSelection | null;
   close: () => void;
+  /** On the title page itself, show its own choices instead of linking to it. */
+  chooseAnother?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
@@ -148,7 +157,10 @@ function ResumeDialog({ entry, preferred, close }: {
         retry={() => { library.reload(); flixtor.reload(); }} />}
       <div className="button-row">
         <button type="button" onClick={close} disabled={busy}>Close</button>
-        {!busy && (
+        {!busy && chooseAnother && (
+          <button type="button" onClick={chooseAnother}>Choose another way to watch</button>
+        )}
+        {!busy && !chooseAnother && (
           // Always leave a way out: the title page lists every source, with the episode preselected.
           <BrowseTitleLink to={"/title/" + titlePath(title) + ("series" in entry.ref
             ? "?" + new URLSearchParams({ season: String(entry.ref.season), episode: String(entry.ref.episode) }) : "")}

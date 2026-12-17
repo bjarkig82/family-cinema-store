@@ -14,6 +14,16 @@
 - Always offer **Choose another way to watch** when resuming from Watch history. For an episode, the title page opens with that episode selected.
 - Show the open state of **Watch on TV** and a clearer message when nothing is available to play.
 - Correct the Supervisor version shown in Flixtor settings to 2026.11.0, and list the Plex Cast media relay setup steps in Settings.
+- Offer the household’s own copy first in **Watch on TV**, under **In your library**, with **Cast from library**.
+- Keep **Watch on TV** open, with the same source chosen, when you pick another episode. A series with one season selects it for you.
+- Show unfinished progress on a title page, such as **Watched 42:10 of 1:52:00**, with **Resume on TV**.
+- Remember the TV each profile last cast to in this browser, and start from it next time when it’s free.
+- Warn that casting stops what’s playing when you choose a busy TV, and never preselect a busy household TV.
+- Group the **Streaming service** list into **Play on a TV from here**, **Streaming apps** and **Rent or buy**. Flixtor shows a **Beta** note, and the list shows when regional services are still being checked.
+- Describe viewing options in plain words, such as **Listed in US**, **Not listed in US** and **Needs sign-in**. Hide **Quality unknown**, and hide unsupported or unconfigured sources from household members who can’t set them up.
+- Add **Play from start** to **Resume** when the TV can’t seek, and **Send again** after a streaming app launch. A launch also starts from the household TV when it’s free.
+- Show **No ratings yet** and **No Common Sense review yet** instead of empty sections.
+- Rename download choices to **Download to watch once** and **Download and keep**. **Save for later** is unchanged.
 
 ## 0.6.0
 

@@ -19,9 +19,11 @@ function displayValue(rating: Rating) {
 export default function RatingBadges({
   ratings,
   compact = false,
+  emptyText,
 }: {
   ratings?: Rating[];
   compact?: boolean;
+  emptyText?: string;
 }) {
   const scores = (ratings ?? []).flatMap((rating) => {
     if (rating.status !== "known" || rating.kind === "age_guidance") return [];
@@ -31,7 +33,7 @@ export default function RatingBadges({
     const label = rating.region ? `${name} (${rating.region})` : name;
     return [{ rating, value, label }];
   });
-  if (scores.length === 0) return null;
+  if (scores.length === 0) return emptyText ? <p className="hint">{emptyText}</p> : null;
 
   return (
     <div className={compact ? "badges" : "rating-list"}>
