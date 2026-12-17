@@ -5,7 +5,7 @@ import { BrowseTitleLink } from "../browseHistory";
 import { refKey, refLabel, titleOf, titlePath } from "../types";
 import type { FlixtorLookup, LibraryItem, ReceiverSelection, WatchHistoryEntry } from "../types";
 import { remotePath } from "../useOpenRemote";
-import { ProviderCastControls } from "./FlixtorDirectCast";
+import { ProviderCastControls, flixtorSelection } from "./FlixtorDirectCast";
 import PlexDirectCast, { usePlexAvailability } from "./PlexDirectCast";
 import { ReceiverPicker, useCast, type Cast } from "./ReceiverPicker";
 import { dateTime, Icon, Loading, Notice, time } from "./ui";
@@ -139,7 +139,7 @@ function ResumeDialog({ entry, preferred, close }: {
       </label>}
       {showLocal && <LocalResumeControls candidates={candidates} cast={cast} libraryError={library.error} />}
       {!checking && source === "flixtor" && <ProviderCastControls active provider="flixtor"
-        selection={{kind: "movie", id: title.tmdb_id}} label="Resume on Flixtor" preferred={preferred}
+        selection={flixtorSelection(entry.ref)} label="Resume on Flixtor" preferred={preferred}
         requireResume onBusyChange={setProviderBusy} />}
       {source === "plex" && <PlexResume entry={entry} preferred={preferred} onBusyChange={setProviderBusy} />}
       {noSource && <Notice message={legacyMovie

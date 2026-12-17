@@ -1,18 +1,18 @@
-"""Resolve Flixtor watch pages and request experimental direct movie casting."""
+"""Resolve Flixtor watch pages and request experimental direct movie and episode casting."""
 import asyncio
 from datetime import UTC, datetime
 from time import monotonic
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Path, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..catalogue import CatalogueService, ProviderError
 from ..flixtor_account import FlixtorAccount, FlixtorCredentialError
 from ..ha import HACommandUncertain, HAError
 from ..identity import CurrentProfile, account
-from ..models import TitleKind, TitleRef
+from ..models import EpisodeRef, TitleKind, TitleRef
 from ..playback import PlaybackError
 from ..providers.budget import ProviderBudget
 from ..providers.flixtor import FlixtorLookup, FlixtorUnavailable, RESOLUTION_SECONDS, load_credentials
@@ -29,8 +29,11 @@ TMDBID = Annotated[int, Path(gt=0, le=2**31 - 1)]
 
 class FlixtorCast(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    kind: Literal["movie"]
+    kind: TitleKind
     id: int = Field(gt=0, le=2**31 - 1)
+    # A series cast names one exact episode; a movie names neither.
+    season: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    episode: int | None = Field(default=None, gt=0, le=2**31 - 1)
     receiver_id: ReceiverId
     registry_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
     native_player: bool = False
@@ -39,8 +42,20 @@ class FlixtorCast(BaseModel):
     # An explicit resume request must have a checkpoint for this source.
     resume: bool | None = None
 
-    def ref(self) -> TitleRef:
-        return TitleRef(kind=self.kind, tmdb_id=self.id)
+    @model_validator(mode="after")
+    def exact_item(self):
+        exact = self.season is not None and self.episode is not None
+        if self.kind == "movie" and (self.season is not None or self.episode is not None):
+            raise ValueError("Movies have no season or episode")
+        if self.kind == "tv" and not exact:
+            raise ValueError("Select an exact episode before casting a series.")
+        return self
+
+    def ref(self) -> TitleRef | EpisodeRef:
+        title = TitleRef(kind=self.kind, tmdb_id=self.id)
+        if self.kind == "tv":
+            return EpisodeRef(series=title, season=self.season, episode=self.episode)
+        return title
 
 
 def _imdb_id(request: Request, session, ref: TitleRef, *, deadline: float | None = None,
@@ -106,8 +121,9 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, profile_id: C
             credentials = load_credentials(session, request.app.state.settings)
             if credentials is None:
                 raise HTTPException(409, "Save and enable a Flixtor account before casting")
+            title = ref.series if isinstance(ref, EpisodeRef) else ref
             media = request.app.state.flixtor.playback(
-                ref, _imdb_id(request, session, ref, deadline=deadline, required=True), credentials,
+                ref, _imdb_id(request, session, title, deadline=deadline, required=True), credentials,
                 _sign_in_recorder(session), deadline=deadline, native_player=query.native_player)
             if media is None:
                 raise HTTPException(

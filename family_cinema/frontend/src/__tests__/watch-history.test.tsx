@@ -80,6 +80,26 @@ it("resumes a Flixtor checkpoint without checking the local library", async () =
   expect(calls.some(call => ["library", "playback/start"].includes(call.path))).toBe(false);
 });
 
+it("resumes the exact Flixtor episode rather than the series", async () => {
+  const ref = { series: { kind: "tv", tmdb_id: 42 }, season: 2, episode: 6 };
+  const calls = mount("/history", path => {
+    if (path === "progress/history") {
+      return { items: [{ ...partial, ref, title: "Fixture series", source: "flixtor" }], next_cursor: null };
+    }
+    if (path === "settings") return { ...settings, preferred_receiver: receiver };
+    if (path === "flixtor/cast") return launch;
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Resume Fixture series · S2 E6" }));
+  const dialog = within(screen.getByRole("dialog"));
+  await dialog.findByRole("option", { name: /Lounge TV/ });
+  fireEvent.click(dialog.getByRole("button", { name: "Resume on Flixtor" }));
+  await screen.findByRole("heading", { name: "Now Playing" });
+  expect(JSON.parse(String(calls.find(call => call.path === "flixtor/cast")?.init.body))).toMatchObject({
+    kind: "tv", id: 42, season: 2, episode: 6, resume: true, registry_id: receiver.registry_id,
+  });
+  expect(calls.some(call => call.path.startsWith("flixtor/title/"))).toBe(false);
+});
+
 it.each([false, true])("offers Flixtor for an older movie checkpoint (local copy: %s)", async hasLocal => {
   const calls = mount("/history", path => {
     if (path === "progress/history") return { items: [partial], next_cursor: null };

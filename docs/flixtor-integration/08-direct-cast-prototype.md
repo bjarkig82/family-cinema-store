@@ -1,6 +1,6 @@
 # Experimental direct Flixtor Cast prototype
 
-Reviewed December 14, 2026. This is a movie-only, fixture-verified prototype. It does not establish live Flixtor or physical Chromecast compatibility. The provider-origin cautions in [Phase 2](01-provider-capabilities.md) still apply.
+Reviewed December 14, 2026; episodes added December 17, 2026. This is a fixture-verified prototype for movies and exact TV episodes. It does not establish live Flixtor or physical Chromecast compatibility. The provider-origin cautions in [Phase 2](01-provider-capabilities.md) still apply.
 
 ## Provider evidence used
 
@@ -12,24 +12,33 @@ The public Flixtor web script shows this browser flow:
 4. Its `file` field is passed to JW Player as HLS.
 5. The provider enables its own Cast configuration only when the returned URL already has `vp=1`.
 
-Family Cinema does not invent a player ID from the watch URL, add `vp=1`, or treat a title page as a media URL. An unambiguous inline `playVid` call is the provider's explicit default and takes precedence over alternate source rows; otherwise one unambiguous row is required. Conflicting inline players or multiple rows without that default are refused. The public script provides no general server-selection rule that Family Cinema can safely reproduce. Episodes require a separate exact-episode design and remain unsupported.
+For episodes, the same script and a signed-in series page showed the following (inspected December 17, 2026, recording only page structure):
+
+1. A series watch page lists every season. Each episode is a `tr.rowclick.eplist` row with `data-typ="e"`, the series player ID in `data-pid`, the season in `data-pes` and the episode number in `data-pep`.
+2. An episode deep link, `/watch/tv/{id}/{slug}/season/{s}/episode/{e}`, also starts `playVid('e', pid, s, e, false)` inline.
+3. Clicking a row calls `playVid('e', pid, s, e)`, which requests `GET /ajax/v4/e/{pid}/{s}/{e}`.
+4. The response uses the same obfuscation and JSON shape as movies. Its `file` is an HTTPS HLS URL on `xcdn.to` that already carries `vp=1`.
+
+Family Cinema does not invent a player ID from the watch URL, add `vp=1`, or treat a title page as a media URL. An unambiguous inline `playVid` call is the provider's explicit default and takes precedence over alternate source rows; otherwise one unambiguous row is required. Conflicting inline players or multiple rows without that default are refused. The public script provides no general server-selection rule that Family Cinema can safely reproduce.
+
+For an episode, Family Cinema reads the validated series page and collects the player IDs of clickable `data-typ="e"` rows and any inline `playVid('e', …)` call whose season and episode numbers exactly equal the requested ones. Rows and calls for other episodes are ignored. Exactly one distinct player ID is required. A missing episode, conflicting IDs or a non-numeric attribute is refused with reason `episode_player`, and no player request is made. Season 0 specials are matched like any other season.
 
 ## Request path
 
-With the household Flixtor account enabled, a signed-in Family Cinema user opens **Watch on TV → Flixtor** on a matched movie, selects a registered Cast receiver and explicitly chooses **Cast movie (experimental)**. The browser sends the TMDB movie ID, entity ID, registry ID and any selected playback options. The backend resolves the media URL and uses the saved credentials.
+With the household Flixtor account enabled, a signed-in Family Cinema user opens **Watch on TV → Flixtor** on a matched movie or a selected episode, selects a registered Cast receiver and explicitly chooses **Cast movie (experimental)** or **Cast episode (experimental)**. The browser sends the TMDB movie or series ID, the season and episode for a series, the entity ID, the registry ID and any selected playback options. A series request without both season and episode is rejected. The backend resolves the media URL and uses the saved credentials.
 
 The backend then:
 
-1. Rechecks the enabled account and exact TMDB/IMDb identity.
+1. Rechecks the enabled account and exact TMDB/IMDb identity. For an episode, this is the series IMDb ID.
 2. Resolves the same validated watch page used by the title-link integration.
-3. Reads one unambiguous movie `data-pid` and the `/ajax/v4` player response.
+3. Reads one unambiguous movie `data-pid` or exact-episode player ID and the matching `/ajax/v4/m/…` or `/ajax/v4/e/…/{s}/{e}` player response.
 4. Requires an HTTPS HLS URL on `xcdn.to` or a subdomain, with the provider-supplied `vp=1` parameter.
 5. Reads at most eight playlists, three levels deep and 1 MiB per playlist. Every referenced media or playlist URL must remain HTTPS on the approved CDN host. Redirects, encrypted key methods, unexpected resource-bearing tags and live playlists without an end marker are refused. The app requests native-player mode for receivers such as mpv or VLC that read playlists directly. Requests in standard Cast mode also require playlist CORS approval.
 6. Revalidates the credential revision, local-session exclusion, receiver state and registry identity immediately before one `media_player.play_media` request with `application/x-mpegURL`.
 
 TMDB, sign-in, player and playlist work share one 45-second monotonic deadline. Streamed response bodies have byte limits and deadline checks between chunks. A temporary provider/TMDB/CDN failure returns a retryable availability error; positively unsupported media returns the compatibility fallback instead.
 
-The API returns `{"status":"requested"}` when Home Assistant accepts the service request. **Now Playing** enables transport commands after the selected receiver confirms the requested movie. The session lasts until playback ends or Family Cinema restarts. Saved watch progress, resume, and subtitle and audio-track switching remain unavailable for this stream.
+The API returns `{"status":"requested"}` when Home Assistant accepts the service request. **Now Playing** enables transport commands after the selected receiver confirms the requested movie. The session lasts until playback ends or Family Cinema restarts. Progress is saved to the exact movie or episode. Subtitle and audio-track switching remain unavailable for this stream.
 
 ## Credential and URL exposure
 
@@ -43,7 +52,8 @@ The prototype does not download or publish a local movie, weaken managed-file co
 
 - Raw and obfuscated player JSON, non-ASCII decoding, session renewal, inline `playVid` and row-based player-ID selection.
 - CDN/origin/container validation, `vp=1`, recursive playlist hosts, exact encryption attributes, CORS, live/malformed playlist refusal and bounded trickling responses.
-- Ingress identity and action-header enforcement, arbitrary URL/header rejection, movie-only requests, credential revision fencing, transient-error distinction and no local session/progress writes.
+- Exact-episode selection from series rows and inline players, season 0, conflicting or missing episodes, movie rows on series pages, and per-episode progress.
+- Ingress identity and action-header enforcement, arbitrary URL/header rejection, series requests without an exact episode, credential revision fencing, transient-error distinction and no local session writes.
 - Cast receiver platform, feature, state and registry checks, including a receiver becoming busy during authorization and uncertain acknowledgement without retry.
 - Casting as a regular Home Assistant user, preferred or explicit receiver selection, requests sent only on click, safe errors and Cast request acknowledgement.
 - Playwright through nested Home Assistant Ingress with a saved synthetic account and the real HA adapter: one service request, no external navigation and no replay after reload.

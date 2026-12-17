@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0
+
+- Cast a TV episode from Flixtor. Choose a season and episode, then **Watch on TV → Flixtor → Cast episode (experimental)**. Family Cinema finds that exact episode in the Flixtor series listing and doesn't cast when the listing is missing or ambiguous.
+- Save watch progress for Flixtor episodes and resume the exact episode from **Watch history** or **Continue watching**.
+
 ## 0.5.0
 
 - Open the **Now Playing** remote automatically after starting or resuming a Flixtor, Plex, or local cast. The remote selects the session you just started, even when another TV is already playing.

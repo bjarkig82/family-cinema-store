@@ -264,13 +264,13 @@ def test_api_does_not_cast_after_an_uncertain_stop(settings):
         assert fixture.posts() == [("POST", "/core/api/services/media_player/media_stop", {"entity_id": BODY["receiver_id"]})]
 
 
-def test_api_rejects_client_supplied_url_and_unsupported_episode(settings):
+def test_api_rejects_client_supplied_url_and_series_without_an_episode(settings):
     ha = RemoteHA()
     app, feed = fixture_app(settings, ha)
     with TestClient(app) as client:
         for body in ({**BODY, "url": "http://192.168.1.1/admin"},
                      {**BODY, "headers": {"Authorization": "secret"}},
-                     {**BODY, "kind": "tv", "season": 1, "episode": 1}):
+                     {**BODY, "kind": "tv"}):
             response = client.post("/api/flixtor/cast", json=body, headers=HEADERS)
             assert response.status_code == 422
         assert not ha.sent and feed.calls == []

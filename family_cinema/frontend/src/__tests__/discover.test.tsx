@@ -104,7 +104,8 @@ it("checks search results progressively, toggles paid offers locally, and refres
   fireEvent.click(screen.getByRole("checkbox", { name: "Available to watch" }));
   await screen.findByText("Checking availability…");
   expect(screen.getByRole("link", { name: /Provider timeout/ })).toBeTruthy();
-  await screen.findByText("Some titles could not be verified.");
+  // The page polls every second, as long as findByText waits by default.
+  await screen.findByText("Some titles could not be verified.", {}, { timeout: 3000 });
   expect(screen.queryByRole("link", { name: /Provider timeout/ })).toBeNull();
   expect(screen.queryByRole("link", { name: /Rental only/ })).toBeNull();
 

@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from sqlalchemy.orm import Session
 
 from ..flixtor_account import FlixtorAccount, load_flixtor_credentials
-from ..models import TitleRef
+from ..models import EpisodeRef, TitleRef
 from ..remote_media import HLS, RemoteMedia
 from .private_http import private_http
 
@@ -103,6 +103,11 @@ class FlixtorUnavailable(RuntimeError):
 MEDIA_HOSTS = ("xcdn.to",)
 PLAYER_ID = re.compile(r"[1-9][0-9]{0,9}")
 INLINE_PLAYER = re.compile(r"\bplayVid\(\s*(['\"])m\1\s*,\s*([1-9][0-9]{0,9})\s*\)")
+# Episode watch pages call playVid('e', series_pid, season, episode[, resume]).
+INLINE_EPISODE = re.compile(
+    r"\bplayVid\(\s*(['\"])e\1\s*,\s*([1-9][0-9]{0,9})\s*,\s*(0|[1-9][0-9]{0,9})\s*,"
+    r"\s*([1-9][0-9]{0,9})\s*(?:,\s*(?:true|false|!0|!1)\s*)?\)")
+EPISODE_NUMBER = re.compile(r"0|[1-9][0-9]{0,9}")
 MAX_PLAYER_BYTES = 1024 * 1024
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_MANIFESTS = 8
@@ -185,6 +190,44 @@ class _MoviePlayers(HTMLParser):
         if ("rowclick" in values.get("class", "").split() and values.get("data-typ") == "m"
                 and PLAYER_ID.fullmatch(values.get("data-pid", ""))):
             self.ids.append(values["data-pid"])
+
+
+class _EpisodePlayers(HTMLParser):
+    """Collect player IDs from clickable listing rows for one exact episode."""
+
+    def __init__(self, season: int, episode: int):
+        super().__init__()
+        self.season = season
+        self.episode = episode
+        self.ids: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if ("rowclick" not in values.get("class", "").split() or values.get("data-typ") != "e"
+                or not PLAYER_ID.fullmatch(values.get("data-pid") or "")):
+            return
+        season, episode = values.get("data-pes") or "", values.get("data-pep") or ""
+        if (EPISODE_NUMBER.fullmatch(season) and EPISODE_NUMBER.fullmatch(episode)
+                and (int(season), int(episode)) == (self.season, self.episode)):
+            self.ids.append(values["data-pid"])
+
+
+def _episode_pid(page: str, ref: EpisodeRef) -> str | None:
+    # Series pages list every season's rows. An episode deep link also starts
+    # an inline player; both must agree, and other episodes are ignored.
+    found = {match.group(2) for match in INLINE_EPISODE.finditer(page)
+             if (int(match.group(3)), int(match.group(4))) == (ref.season, ref.episode)}
+    parser = _EpisodePlayers(ref.season, ref.episode)
+    parser.feed(page)
+    parser.close()
+    found.update(parser.ids)
+    return found.pop() if len(found) == 1 else None
+
+
+def _cast_subject(ref: TitleRef | EpisodeRef) -> str:
+    if isinstance(ref, EpisodeRef):
+        return f"tmdb_id={ref.series.tmdb_id} season={ref.season} episode={ref.episode}"
+    return f"tmdb_id={ref.tmdb_id}"
 
 
 def _movie_pid(page: str) -> str | None:
@@ -367,27 +410,35 @@ class FlixtorService:
         finally:
             self._lock.release()
 
-    def playback(self, ref: TitleRef, imdb_id: str | None, credentials: FlixtorCredentials,
+    def playback(self, ref: TitleRef | EpisodeRef, imdb_id: str | None, credentials: FlixtorCredentials,
                  on_signed_in: Callable[[], None] | None = None, *,
                  deadline: float | None = None, native_player: bool = False) -> RemoteMedia | None:
-        """Resolve one cast-enabled movie HLS URL without caching its signature."""
-        if ref.kind != "movie":
+        """Resolve one cast-enabled movie or exact-episode HLS URL without caching its signature.
+
+        For an episode, ``imdb_id`` identifies the series.
+        """
+        episode = ref if isinstance(ref, EpisodeRef) else None
+        title = episode.series if episode else ref
+        if episode is None and title.kind != "movie":
             return None
+        subject = _cast_subject(ref)
         deadline = monotonic() + RESOLUTION_SECONDS if deadline is None else deadline
         with self._lock:
-            found = self.lookup(ref, imdb_id, credentials, on_signed_in, deadline=deadline)
+            found = self.lookup(title, imdb_id, credentials, on_signed_in, deadline=deadline)
             if found.status == "unavailable":
                 raise FlixtorUnavailable()
             if found.status != "found" or not found.url:
-                logger.warning("Flixtor Cast rejected tmdb_id=%d reason=title_lookup", ref.tmdb_id)
+                logger.warning("Flixtor Cast rejected %s reason=title_lookup", subject)
                 return None
             try:
                 client = self._client_for(credentials)
                 try:
-                    raw = self._playback_resources(client, found.url, credentials, on_signed_in, deadline)
+                    raw = self._playback_resources(client, found.url, credentials, on_signed_in, deadline,
+                                                   episode)
                 except _SessionExpired:
                     client = self._client_for(credentials, relogin=True)
-                    raw = self._playback_resources(client, found.url, credentials, on_signed_in, deadline)
+                    raw = self._playback_resources(client, found.url, credentials, on_signed_in, deadline,
+                                                   episode)
                 try:
                     payload = _player_json(raw)
                 except (ValueError, RecursionError):
@@ -400,10 +451,10 @@ class FlixtorService:
             except (_FlixtorUnavailable, _SessionExpired, httpx.HTTPError, TimeoutError, OSError):
                 raise FlixtorUnavailable() from None
             except _FlixtorFailure as error:
-                logger.warning("Flixtor Cast rejected tmdb_id=%d reason=%s", ref.tmdb_id, error.code)
+                logger.warning("Flixtor Cast rejected %s reason=%s", subject, error.code)
                 return None
             except (ValueError, RecursionError):
-                logger.warning("Flixtor Cast rejected tmdb_id=%d reason=unsupported", ref.tmdb_id)
+                logger.warning("Flixtor Cast rejected %s reason=unsupported", subject)
                 return None
 
     def close(self) -> None:
@@ -452,13 +503,20 @@ class FlixtorService:
     def _playback_resources(self, client: httpx.Client, watch_url: str,
                             credentials: FlixtorCredentials,
                             on_signed_in: Callable[[], None] | None,
-                            deadline: float | None) -> str:
+                            deadline: float | None, episode: EpisodeRef | None = None) -> str:
         page = self._authorized_get(client, credentials, on_signed_in, watch_url,
                                     "text/html,application/xhtml+xml", deadline=deadline)
-        pid = _movie_pid(page)
-        if pid is None:
-            raise _FlixtorFailure("movie_player")
-        return self._authorized_get(client, credentials, on_signed_in, f"/ajax/v4/m/{pid}",
+        if episode is not None:
+            pid = _episode_pid(page, episode)
+            if pid is None:
+                raise _FlixtorFailure("episode_player")
+            path = f"/ajax/v4/e/{pid}/{episode.season}/{episode.episode}"
+        else:
+            pid = _movie_pid(page)
+            if pid is None:
+                raise _FlixtorFailure("movie_player")
+            path = f"/ajax/v4/m/{pid}"
+        return self._authorized_get(client, credentials, on_signed_in, path,
                                     "text/plain,application/json", deadline=deadline)
 
     def _sign_in(self, client: httpx.Client, credentials: FlixtorCredentials,

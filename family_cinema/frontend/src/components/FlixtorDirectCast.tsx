@@ -3,21 +3,28 @@ import { errorText } from "../api/client";
 import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
 import { useOpenRemote } from "../useOpenRemote";
-import type { Progress, Receiver, ReceiverSelection } from "../types";
+import type { MediaRef, Progress, Receiver, ReceiverSelection } from "../types";
 import { CastSelector } from "./CastSelector";
 import { Notice, time } from "./ui";
 
 const stopFeature = 4096;
 
-export default function FlixtorDirectCast({ active, movieId, preferred }: {
+/** The cast request for a movie or one exact episode; the backend resolves the stream. */
+export function flixtorSelection(media: MediaRef) {
+  return "series" in media
+    ? { kind: "tv", id: media.series.tmdb_id, season: media.season, episode: media.episode }
+    : { kind: media.kind, id: media.tmdb_id };
+}
+
+export default function FlixtorDirectCast({ active, media, preferred }: {
   active: boolean;
-  movieId: number;
+  media: MediaRef;
   preferred?: ReceiverSelection | null;
 }) {
-  const ref = JSON.stringify({ kind: "movie", tmdb_id: movieId });
+  const ref = JSON.stringify(media);
   const { data: progress } = useResource<Progress>(active ? "progress?" + new URLSearchParams({ ref }) : null);
-  return <ProviderCastControls active={active} provider="flixtor"
-    selection={{kind: "movie", id: movieId}} label="Cast movie (experimental)" preferred={preferred}
+  return <ProviderCastControls active={active} provider="flixtor" selection={flixtorSelection(media)}
+    label={"series" in media ? "Cast episode (experimental)" : "Cast movie (experimental)"} preferred={preferred}
     savedPosition={progress?.status === "partial" && (progress.source == null || progress.source === "flixtor")
       ? progress.position : null} />;
 }

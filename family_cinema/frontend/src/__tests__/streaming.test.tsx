@@ -67,7 +67,7 @@ it("adds a matched Flixtor movie alongside regional services without delaying th
   expect(panel.getByRole("button", {name: "Open app on TV"})).toBeTruthy();
 });
 
-it("uses the series link on the overview and on a selected episode even without regional offers", async () => {
+it("uses the series link everywhere and offers Cast only for an exact episode", async () => {
   const series = {kind: "tv", tmdb_id: 9};
   const url = "https://flixtor.example/watch/tv/9/test-series";
   const calls = mount("/title/tv/9", path => {
@@ -75,11 +75,12 @@ it("uses the series link on the overview and on a selected episode even without 
     if (path === "titles/tv/9/seasons/1") return [{ref: {series, season: 1, episode: 2}, title: "Episode two"}];
     if (path === "flixtor/title/tv/9") return {status: "found", url};
     if (path.startsWith("availability?")) return [{provider: "tmdb", status: "not_configured"}];
+    if (path === "flixtor/cast") return {status: "requested", session_id: "c".repeat(32)};
   });
   await screen.findByRole("heading", {name: "Test movie"});
   expect(calls.some(c => c.path.startsWith("flixtor/title/"))).toBe(false);
 
-  async function checkSeriesLink() {
+  async function chooseFlixtor() {
     fireEvent.click(screen.getByRole("button", {name: "Watch on TV"}));
     const panel = within(screen.getByRole("region", {name: "Watch on TV"}));
     await panel.findByRole("option", {name: "Flixtor"});
@@ -87,15 +88,30 @@ it("uses the series link on the overview and on a selected episode even without 
     expect(within(select).getAllByRole("option").map(o => o.textContent)).toEqual(["Choose a service", "Flixtor"]);
     choose(select, "flixtor");
     expect(panel.getByRole("link", {name: "Open series on Flixtor"}).getAttribute("href")).toBe(url);
-    expect(panel.getByText("Experimental Cast is available for movies.")).toBeTruthy();
-    expect(panel.queryByLabelText("Playback target")).toBeNull();
+    return panel;
   }
 
-  await checkSeriesLink();
+  const overview = await chooseFlixtor();
+  expect(overview.getByText("Choose a season and episode to cast it from Flixtor.")).toBeTruthy();
+  expect(overview.queryByLabelText("Playback target")).toBeNull();
+  expect(overview.queryByRole("button", {name: /^Cast/})).toBeNull();
+
   choose(screen.getByLabelText("Season"), "1");
   await screen.findByRole("option", {name: /Episode two/});
   choose(screen.getByLabelText("Episode"), "2");
-  await checkSeriesLink();
+  const panel = await chooseFlixtor();
+  expect(panel.queryByText("Choose a season and episode to cast it from Flixtor.")).toBeNull();
+  const target = await panel.findByLabelText("Playback target");
+  const button = panel.getByRole("button", {name: "Cast episode (experimental)"}) as HTMLButtonElement;
+  const registry = within(target).getAllByRole("option").map(o => (o as HTMLOptionElement).value).find(Boolean)!;
+  choose(target, registry);
+  await waitFor(() => expect(button.disabled).toBe(false));
+  expect(calls.some(c => c.path === "flixtor/cast")).toBe(false);
+  fireEvent.click(button);
+  await waitFor(() => expect(calls.some(c => c.path === "flixtor/cast")).toBe(true));
+  expect(JSON.parse(String(calls.find(c => c.path === "flixtor/cast")!.init.body))).toMatchObject({
+    kind: "tv", id: 9, season: 1, episode: 2, registry_id: registry, native_player: true,
+  });
   expect(calls.filter(c => c.path.startsWith("flixtor/title/")).map(c => c.path))
     .toEqual(["flixtor/title/tv/9", "flixtor/title/tv/9"]);
   expect(calls.some(c => c.path.startsWith("streaming/"))).toBe(false);

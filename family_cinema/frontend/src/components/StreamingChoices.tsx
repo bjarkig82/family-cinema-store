@@ -180,14 +180,16 @@ function Listings({ lookup, fallback, flixtor, plex, plexLoading, media, title, 
         </span>
       </label>
       {eligible && <PlaybackTargets receivers={receivers} value={receiver?.registry_id ?? ""} onChange={selectTarget} preferred={preferred} />}
-      {flixtor && title.kind === "movie" && (
-        <FlixtorDirectCast active={flixtorSelected} movieId={title.tmdb_id} preferred={preferred} />
+      {flixtor && (title.kind === "movie" || "series" in media) && (
+        <FlixtorDirectCast key={refKey(media)} active={flixtorSelected} media={media} preferred={preferred} />
       )}
       </div>
       {flixtorSelected && <p><a href={flixtor} target="_blank" rel="noopener noreferrer">
         {title.kind === "tv" ? "Open series on Flixtor" : "Open on Flixtor"}
       </a></p>}
-      {flixtorSelected && title.kind === "tv" && <p className="hint">Experimental Cast is available for movies.</p>}
+      {flixtorSelected && title.kind === "tv" && !("series" in media) && (
+        <p className="hint">Choose a season and episode to cast it from Flixtor.</p>
+      )}
       {plexSelected && <PlexDirectCast key={refKey(media)} media={media} matches={plex} preferred={preferred} />}
       {plexSelected && plex.map(match => <p key={match.url}>
         <a href={match.url} target="_blank" rel="noopener noreferrer">
