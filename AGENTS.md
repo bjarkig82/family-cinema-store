@@ -24,3 +24,13 @@ Put pytest cases in `backend/tests/test_*.py`, Vitest and React Testing Library 
 ## Commits and Pull Requests
 
 Follow recent scoped commit subjects such as `fix(playback): handle a missing receiver`. Summarize behavior changes and checks run in the PR, link relevant issues, and include screenshots for visible changes. Call out migration or Home Assistant setup changes that reviewers need to verify.
+
+## Release Versioning
+
+Review all changes since the last published release and use the highest version bump they warrant.
+
+- **Patch** (`0.1.41` → `0.1.42`) for backward-compatible fixes and maintenance.
+- **Minor** (`0.1.41` → `0.2.0`) for new backward-compatible functionality. During `0.x`, also use a minor bump for breaking changes and document their impact and any upgrade steps in the changelog.
+- **Major** (`1.4.3` → `2.0.0`) for breaking changes once the app reaches `1.0.0`. Use `1.0.0` when the project explicitly adopts a stable compatibility commitment.
+
+Use the same version in `family_cinema/config.yaml`, the new `family_cinema/CHANGELOG.md` entry, and the release tag with its `v` prefix.
