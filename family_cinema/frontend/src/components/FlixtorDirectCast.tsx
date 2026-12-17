@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { errorText } from "../api/client";
 import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
+import { useOpenRemote } from "../useOpenRemote";
 import type { Progress, Receiver, ReceiverSelection } from "../types";
 import { CastSelector } from "./CastSelector";
 import { Notice, time } from "./ui";
@@ -34,19 +34,19 @@ export function ProviderCastControls({
   requireResume?: boolean;
   onBusyChange?: (busy: boolean) => void;
 }) {
+  const openRemote = useOpenRemote();
   const receivers = useResource<Receiver[]>(active ? "receivers" : null, 30000);
   const [choice, setChoice] = useState<ReceiverSelection | null>();
   const identity = choice === undefined ? preferred : choice;
   const selected = receivers.data?.find(receiver => receiver.entity_id === identity?.entity_id
     && receiver.registry_id === identity.registry_id);
   const [busy, setBusy] = useState(false);
-  const [requested, setRequested] = useState(false);
   const [error, setError] = useState("");
   const [resume, setResume] = useState(true);
   const ready = !!selected && ["idle", "off", "on"].includes(selected.state);
   const playing = !!selected && ["playing", "paused", "buffering"].includes(selected.state);
   const canReplace = playing && !!(selected.supported_features & stopFeature);
-  const canCast = active && (ready || canReplace) && !receivers.error && !busy && !requested;
+  const canCast = active && (ready || canReplace) && !receivers.error && !busy;
 
   async function cast() {
     if (!canCast || !selected) return;
@@ -54,16 +54,15 @@ export function ProviderCastControls({
     onBusyChange?.(true);
     setError("");
     try {
-      const result = await streamingAction<{ status: string }>(provider + "/cast", "POST", {
+      const result = await streamingAction<{ status: string; session_id: string }>(provider + "/cast", "POST", {
         ...selection,
         receiver_id: selected.entity_id, registry_id: selected.registry_id,
         native_player: true,
         ...(canReplace ? { replace_playback: true } : {}),
         ...(requireResume ? { resume: true } : savedPosition != null && !resume ? { resume: false } : {}),
       });
-      if (result.status !== "requested") throw new Error("Unexpected Cast response.");
-      setRequested(true);
-      receivers.reload();
+      if (result.status !== "requested" || !result.session_id) throw new Error("Unexpected Cast response.");
+      openRemote(result.session_id);
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -86,7 +85,7 @@ export function ProviderCastControls({
       {selected && !ready && !canReplace && (
         <p className="hint">Stop playback on the receiver before casting.</p>
       )}
-      {savedPosition != null && !requested && (
+      {savedPosition != null && (
         <label><input type="checkbox" checked={resume} disabled={busy}
           onChange={event => setResume(event.target.checked)} /> Resume from {time(savedPosition)}</label>
       )}
@@ -95,10 +94,6 @@ export function ProviderCastControls({
           {busy ? "Preparing Cast…" : canReplace ? (requireResume ? "Stop playback and resume" : "Stop playback and cast") : label}
         </button>
       </div>
-      {requested && <>
-        <p role="status">Cast requested. Check the TV for playback.</p>
-        <Link to="/now-playing">Open Now Playing</Link>
-      </>}
       <Notice message={error} />
     </div>
   );

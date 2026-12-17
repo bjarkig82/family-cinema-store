@@ -135,7 +135,7 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, owner: Curren
 
     keep_lease = False
     try:
-        await state.playback_service.request_remote(
+        session_id = await state.playback_service.request_remote(
             selection.receiver_id, selection.registry_id, media, owner=owner, ref=selection.ref,
             provider="plex", replace_playback=selection.replace_playback, resume=selection.resume,
             before_send=before_send, revoke=revoke,
@@ -152,7 +152,7 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, owner: Curren
     finally:
         if not keep_lease:
             revoke()
-    return {"status": "requested"}
+    return {"status": "requested", "session_id": session_id}
 
 
 @router.get("/now-playing", response_model=list[RemoteCastView])

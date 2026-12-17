@@ -45,7 +45,7 @@ test("an administrator casts Plex and a household viewer can open the same share
   await page.getByLabel("Streaming service").selectOption("plex");
   await page.getByLabel("Playback target").selectOption("cast-registry");
   await page.getByRole("button", { name: "Cast movie", exact: true }).click();
-  await page.getByRole("link", { name: "Open Now Playing" }).click();
+  await expect(page.getByRole("heading", { name: "Now Playing" })).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "Cinema · Playing" })).toBeVisible();
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: "Cinema · Paused" })).toBeVisible();

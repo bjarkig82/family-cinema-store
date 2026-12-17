@@ -66,7 +66,7 @@ def test_api_requests_server_resolved_media_without_exposing_signature(settings,
         assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
         response = client.post("/api/flixtor/cast", json=BODY, headers=HEADERS)
         assert response.status_code == 200, response.text
-        assert response.json() == {"status": "requested"}
+        assert response.json()["status"] == "requested"
         assert ha.media.url == MEDIA_URL and ha.receiver == (BODY["receiver_id"], BODY["registry_id"])
         assert client.get("/api/playback").json() == []
         with app.state.session_factory() as session:
@@ -88,11 +88,13 @@ def test_regular_ingress_user_can_cast_and_control_their_own_movie(settings, mon
         assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
         old = datetime.now(UTC) - timedelta(seconds=20)
         assert client.post("/api/flixtor/cast", json=BODY, headers=viewer).status_code == 403
-        assert client.post("/api/flixtor/cast", json=BODY, headers=viewer_cast).is_success
+        launched = client.post("/api/flixtor/cast", json=BODY, headers=viewer_cast)
+        assert launched.is_success
         receiver = state(status="playing", content=MEDIA_URL, media_position=25, media_duration=120,
                          supported_features=512 | 1 | 2 | 4 | 8 | 4096, volume_level=0.4, is_volume_muted=False)
         fixture.states[0] = {**receiver, "last_updated": old.isoformat()}
         pending = client.get("/api/flixtor/now-playing", headers=viewer).json()[0]
+        assert launched.json() == {"status": "requested", "session_id": pending["id"]}
         assert pending["status"] == "requested"
         assert pending["controls"] == []
         path = "/api/flixtor/now-playing/" + pending["id"] + "/control"
@@ -219,7 +221,7 @@ def test_api_only_releases_managed_session_after_verified_stop(settings, monkeyp
                 assert row.active and row.status == "paused" and row.watch_status == "partial"
             return
         assert response.status_code == 200, response.text
-        assert response.json() == {"status": "requested"}
+        assert response.json()["status"] == "requested"
         assert fixture.posts() == [
             ("POST", "/core/api/services/media_player/media_stop", {"entity_id": BODY["receiver_id"]}),
             ("POST", "/core/api/services/media_player/play_media", {
@@ -241,7 +243,7 @@ def test_api_replaces_external_paused_cast_after_stop_acknowledgment(settings, m
         assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
         response = client.post("/api/flixtor/cast", json={**BODY, "replace_playback": True}, headers=HEADERS)
         assert response.status_code == 200, response.text
-        assert response.json() == {"status": "requested"}
+        assert response.json()["status"] == "requested"
         assert fixture.posts() == [
             ("POST", "/core/api/services/media_player/media_stop", {"entity_id": BODY["receiver_id"]}),
             ("POST", "/core/api/services/media_player/play_media", {
@@ -291,7 +293,7 @@ def test_native_player_skips_only_playlist_cors(settings):
 
         feed.media = approved_media
         response = client.post("/api/flixtor/cast", json=native_request, headers=HEADERS)
-        assert response.json() == {"status": "requested"}
+        assert response.json()["status"] == "requested"
         assert ha.sent and ha.media.url == MEDIA_URL
         assert ha.media.cast_content_type == "video"
 

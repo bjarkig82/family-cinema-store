@@ -2,10 +2,12 @@ import { useState } from "react";
 import { useResource } from "../api/useResource";
 import { errorText, send } from "../api/client";
 import { type Receiver, type ReceiverSelection, type CastSession } from "../types";
+import { useOpenRemote } from "../useOpenRemote";
 import { Icon, Loading, Notice, human, time } from "./ui";
 import { CastSelector, isSelectableCastDevice } from "./CastSelector";
 
-export function useCast(preferred?: ReceiverSelection | null, enabled = true) {
+export function useCast(preferred?: ReceiverSelection | null, enabled = true, trackedSessionId?: string) {
+  const openRemote = useOpenRemote();
   const receivers = useResource<Receiver[]>(enabled ? "receivers" : null, 30000);
   const sessions = useResource<CastSession[]>(enabled ? "playback" : null, 5000);
   const [choice, setChoice] = useState<ReceiverSelection | null>();
@@ -16,17 +18,21 @@ export function useCast(preferred?: ReceiverSelection | null, enabled = true) {
   const [command, setCommand] = useState("");
   const [error, setError] = useState("");
   const [last, setLast] = useState<CastSession>();
-  const status = useResource<CastSession>(
-    last?.id ? "playback/" + last.id : null,
-    last && !["ended", "failed"].includes(last.status) ? 4000 : 0,
-  );
-  const snapshot = status.data?.id === last?.id ? status.data : last;
+  const sessionId = trackedSessionId ?? last?.id;
   const active = sessions.data ?? [];
+  const pollStatus = trackedSessionId
+    ? active.some(session => session.id === trackedSessionId)
+    : last && !["ended", "failed"].includes(last.status);
+  const status = useResource<CastSession>(
+    sessionId ? "playback/" + encodeURIComponent(sessionId) : null,
+    pollStatus ? 4000 : 0,
+  );
+  const snapshot = status.data?.id === sessionId ? status.data : last?.id === sessionId ? last : undefined;
   const unverified = (id: string) =>
     Boolean(
       sessions.error ||
         receivers.error ||
-        (snapshot?.id === id && status.error),
+        ((snapshot?.id === id || sessionId === id) && status.error),
     );
 
   const canStart =
@@ -48,18 +54,20 @@ export function useCast(preferred?: ReceiverSelection | null, enabled = true) {
     );
     setError("");
     try {
-      setLast(
-        await send<CastSession>(
-          job ? "playback/jobs/" + id + "/start" : "playback/start",
-          "POST",
-          {
-            receiver_id: selected.entity_id,
-            registry_id: selected.registry_id,
-            resume,
-            ...(job ? {} : { item_id: id }),
-          },
-        ),
+      const session = await send<CastSession>(
+        job ? "playback/jobs/" + id + "/start" : "playback/start",
+        "POST",
+        {
+          receiver_id: selected.entity_id,
+          registry_id: selected.registry_id,
+          resume,
+          ...(job ? {} : { item_id: id }),
+        },
       );
+      setLast(session);
+      if (session.active && ["starting", "playing", "paused", "buffering"].includes(session.status)) {
+        openRemote("local:" + session.id);
+      }
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -115,6 +123,7 @@ export function useCast(preferred?: ReceiverSelection | null, enabled = true) {
     control,
     snapshot,
     statusError: status.error,
+    statusLoading: status.loading,
     checkStatus: status.reload,
     unverified,
   };
@@ -243,9 +252,9 @@ function Session({ session, cast }: { session: CastSession; cast: Cast }) {
     </div>
   );
 }
-export function PlaybackStatus({ cast }: { cast: Cast }) {
+export function PlaybackStatus({ cast, session }: { cast: Cast; session?: CastSession }) {
   const sessions = cast.sessions.data ?? [];
-  const visible = cast.snapshot
+  const visible = session ? [session] : cast.snapshot
     ? [cast.snapshot, ...sessions.filter((s) => s.id !== cast.snapshot?.id)]
     : sessions;
   return (

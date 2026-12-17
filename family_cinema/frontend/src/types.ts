@@ -170,6 +170,7 @@ export interface WatchHistoryPage {
 }
 export interface CastSession extends Progress {
   id: string;
+  ref: MediaRef;
   registry_id?: string | null;
   item_id: string | null;
   job_id: string | null;

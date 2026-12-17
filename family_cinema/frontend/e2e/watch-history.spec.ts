@@ -72,13 +72,16 @@ test("resumes the viewer's exact movie and episode checkpoints from Discover and
     expect(response.request().postDataJSON()).toMatchObject({ resume: true, ...receiver });
     const { id, ref } = await response.json();
     expect(ref).toEqual(item.ref);
+    const remote = page.getByRole("region", { name: "Now Playing" });
+    await expect(remote).toBeVisible();
+    const playingTitle = item.ref === episode ? "Shared Name (2011) · S0 E2" : "Shared Name (2001)";
+    await expect(remote.getByRole("link", { name: playingTitle, exact: true })).toBeVisible();
     await report("playing", { position: 0 });
-    await expect(dialog.getByText("Waiting for verified resume position", { exact: true })).toBeVisible();
+    await expect(remote.getByText("Waiting for verified resume position", { exact: true })).toBeVisible();
     await report("playing", { position: item.position });
-    await expect(dialog.getByText("Resumed from saved position")).toBeVisible();
+    await expect(remote.getByText("Resumed from saved position")).toBeVisible();
     await report("idle");
     await expect.poll(async () => (await session(id)).status).toBe("ended");
-    await dialog.getByRole("button", { name: "Close" }).click();
   }
 
   await page.goto(admin + "#/history");

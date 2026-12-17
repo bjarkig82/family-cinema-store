@@ -118,7 +118,7 @@ it("uses the selected Plex episode and never falls back to the series for a miss
     if (path === "plex/title/tv/9/1/3") return {status: "not_found", matches: []};
     if (path === "plex/cast-access") return {can_cast: true};
     if (path === "receivers") return [cast];
-    if (path === "plex/cast") return {status: "requested"};
+    if (path === "plex/cast") return {status: "requested", session_id: "a".repeat(32)};
   });
 
   async function openPlex() {
@@ -132,22 +132,21 @@ it("uses the selected Plex episode and never falls back to the series for a miss
   expect(screen.getByText("Choose a season and episode to cast from Plex.")).toBeTruthy();
   expect(screen.queryByLabelText("Playback target")).toBeNull();
   choose(screen.getByLabelText("Season"), "1");
-  await screen.findByRole("option", {name: /Episode two/});
+  await screen.findByRole("option", {name: /Episode three/});
+  choose(screen.getByLabelText("Episode"), "3");
+  fireEvent.click(screen.getByRole("button", {name: "Watch on TV"}));
+  await waitFor(() => expect(screen.queryByRole("option", {name: /Plex/})).toBeNull());
+  expect(screen.queryByRole("link", {name: "Open in Plex"})).toBeNull();
   choose(screen.getByLabelText("Episode"), "2");
   expect(await openPlex()).toBe(episodeUrl);
   choose(await screen.findByLabelText("Playback target"), "cast");
   fireEvent.click(screen.getByRole("button", {name: "Cast episode"}));
-  await screen.findByRole("link", {name: "Open Now Playing"});
+  await screen.findByRole("heading", {name: "Now Playing"});
   const request = calls.find(call => call.path === "plex/cast");
   expect(JSON.parse(String(request?.init.body))).toEqual({
     ref: {series, season: 1, episode: 2}, server_id: "shared", rating_key: "503",
     receiver_id: "media_player.cast", registry_id: "cast", native_player: true,
   });
-  choose(screen.getByLabelText("Episode"), "3");
-  fireEvent.click(screen.getByRole("button", {name: "Watch on TV"}));
-  await waitFor(() => expect(screen.queryByRole("option", {name: /Plex/})).toBeNull());
-  expect(screen.queryByRole("option", {name: "Plex"})).toBeNull();
-  expect(screen.queryByRole("link", {name: "Open in Plex"})).toBeNull();
 });
 
 it("allows retrying a failed Plex access check to restore the device picker", async () => {

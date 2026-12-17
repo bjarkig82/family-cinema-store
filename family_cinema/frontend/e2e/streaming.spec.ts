@@ -34,10 +34,17 @@ test("takes over when an external Cast app acknowledges Stop but stays paused", 
   await expect(cast).toBeEnabled();
   expect((await receiverHistory()).service_calls).toEqual([]);
 
+  const popup = page.waitForEvent("popup");
+  await panel.getByRole("link", {name: "Open on Flixtor"}).click();
+  const external = await popup;
+  await expect(external).toHaveURL(url);
+  await external.close();
+
   const castResponse = page.waitForResponse(response => response.url().endsWith(base + "api/flixtor/cast"));
   await cast.click();
-  expect(await (await castResponse).json()).toEqual({status: "requested"});
-  await expect(panel.getByText("Cast requested. Check the TV for playback.")).toBeVisible();
+  const launch = await (await castResponse).json();
+  expect(launch).toEqual({status: "requested", session_id: expect.stringMatching(/^[0-9a-f]{32}$/)});
+  await expect(page).toHaveURL(new RegExp("#/now-playing\\?session=" + launch.session_id + "$"));
   const history = await receiverHistory();
   expect(history.service_calls).toEqual([
     {path: "/core/api/services/media_player/media_stop", body: {entity_id: "media_player.screen"}},
@@ -45,15 +52,6 @@ test("takes over when an external Cast app acknowledges Stop but stays paused", 
       entity_id: "media_player.screen", media_content_type: "video", media_content_id: history.expected_media_url,
     }},
   ]);
-  await expect(page).toHaveURL(/#\/title\/movie\/41$/);
-
-  const popup = page.waitForEvent("popup");
-  await panel.getByRole("link", {name: "Open on Flixtor"}).click();
-  const external = await popup;
-  await expect(external).toHaveURL(url);
-  await external.close();
-
-  await panel.getByRole("link", { name: "Open Now Playing" }).click();
   await expect(page.getByRole("heading", { name: "Now Playing" })).toBeVisible();
   const phoneContext = await page.context().browser()!.newContext({ viewport: { width: 390, height: 844 } });
   try {
@@ -120,7 +118,7 @@ test("takes over when an external Cast app acknowledges Stop but stays paused", 
     path: "/core/api/services/media_player/media_seek",
     body: { entity_id: "media_player.screen", seek_position: savedPosition },
   });
-  await dialog.getByRole("link", { name: "Open Now Playing" }).click();
+  await expect(page.getByRole("heading", { name: "Now Playing" })).toBeVisible();
   await expect.poll(async () => Number(await page.getByRole("slider", { name: "Playback position" }).inputValue()))
     .toBeGreaterThanOrEqual(savedPosition);
 

@@ -2,7 +2,7 @@ import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import App from "../App";
 
-export const ref = { kind: "movie", tmdb_id: 42 };
+export const ref = { kind: "movie" as const, tmdb_id: 42 };
 export const movie = {
   ref,
   title: "Test movie",

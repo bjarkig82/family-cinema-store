@@ -41,4 +41,6 @@ test("an administrator saves the demo clip, disconnects, and casts the local cop
   const response = await started;
   expect(response.status()).toBe(201);
   expect(await response.json()).toMatchObject({ receiver_id: "media_player.screen", status: "starting" });
+  await expect(page.getByRole("heading", { name: "Now Playing" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Now Playing" }).getByRole("link", { name: /Shared Name/ })).toBeVisible();
 });

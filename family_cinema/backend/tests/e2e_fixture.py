@@ -36,6 +36,8 @@ class CatalogueFixture:
                 movie.update(fixture("movies")["results"][1], imdb_id="tt0000042",
                              external_ids={"imdb_id": "tt0000042"})
             return httpx.Response(200, json={**movie, "poster_path": None, "backdrop_path": None})
+        if request.url.path == "/3/tv/41":
+            return httpx.Response(200, json={**fixture("tv_detail"), "poster_path": None, "backdrop_path": None})
         if request.url.path == "/3/movie/41/watch/providers":
             return httpx.Response(self.availability_status, json={"id": 41, "results": {"IS": {
                 "link": "https://www.themoviedb.org/movie/41/watch?locale=IS",

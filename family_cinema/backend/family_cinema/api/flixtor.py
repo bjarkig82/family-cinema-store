@@ -130,7 +130,7 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, profile_id: C
                 raise HTTPException(409, "The Flixtor account changed. Choose the receiver again.")
 
     try:
-        await request.app.state.playback_service.request_remote(
+        session_id = await request.app.state.playback_service.request_remote(
             query.receiver_id, query.registry_id, media, replace_playback=query.replace_playback,
             owner=profile_id, ref=ref, before_send=revalidate_account, resume=query.resume)
     except HACommandUncertain:
@@ -143,7 +143,7 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, profile_id: C
         raise HTTPException(409, str(error)) from None
     except (FlixtorCredentialError, SQLAlchemyError):
         raise HTTPException(503, "Flixtor account storage is unavailable") from None
-    return {"status": "requested"}
+    return {"status": "requested", "session_id": session_id}
 
 
 @router.get("/now-playing", response_model=list[RemoteCastView])

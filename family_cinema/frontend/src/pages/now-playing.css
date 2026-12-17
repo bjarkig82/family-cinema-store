@@ -7,6 +7,10 @@
   margin: 0 0 1rem;
 }
 
+.now-playing .session {
+  margin-top: 1rem;
+}
+
 .now-playing-receiver {
   display: grid;
   gap: .35rem;

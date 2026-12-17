@@ -87,9 +87,11 @@ it("saves a title and sends the selected local item and receiver from Library", 
 
 it("resumes from Library only after a known partial checkpoint and explicit receiver selection", async () => {
   const calls = mount("/library", (path) =>
-    path === "playback/start"
+    path === "playback/start" || path === "playback/" + "b".repeat(32)
       ? {
           id: "b".repeat(32),
+          ref: movie.ref,
+          active: true,
           receiver_id: "media_player.lounge",
           status: "starting",
           reason: "Awaiting verified playback before seek",
@@ -184,11 +186,13 @@ it("labels last-known playback, blocks controls on polling loss and restores con
 it("treats a failed individual session GET as unknown even when session-list polling works", async () => {
   const session = {
     id: "c".repeat(32),
+    ref: movie.ref,
     receiver_id: "media_player.lounge",
     active: true,
     status: "playing",
   };
   let lost = true;
+  let started = false;
   const calls = mount("/library", (p) => {
     if (p === "receivers")
       return [
@@ -200,7 +204,11 @@ it("treats a failed individual session GET as unknown even when session-list pol
           supported_features: 515,
         },
       ];
-    if (p === "playback/start") return session;
+    if (p === "playback/start") {
+      started = true;
+      return session;
+    }
+    if (p === "playback" && started) return [session];
     if (p === "playback/" + session.id)
       return lost
         ? Response.json({ detail: "Session offline" }, { status: 503 })
@@ -214,13 +222,14 @@ it("treats a failed individual session GET as unknown even when session-list pol
   }) as HTMLButtonElement;
   await waitFor(() => expect(cast.disabled).toBe(false));
   fireEvent.click(cast);
+  await screen.findByRole("heading", { name: "Now Playing" });
   await screen.findByText("Session offline");
   expect(screen.getByText(/Current playback unknown/)).toBeTruthy();
   const pause = screen.getByRole("button", {
     name: "Pause",
   }) as HTMLButtonElement;
   expect(pause.disabled).toBe(true);
-  expect(cast.disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Cast" })).toBeNull();
   lost = false;
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(pause.disabled).toBe(false));

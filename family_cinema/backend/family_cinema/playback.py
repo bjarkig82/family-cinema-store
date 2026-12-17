@@ -327,7 +327,7 @@ class PlaybackService:
                              owner: str, ref: TitleRef | EpisodeRef, provider: RemoteProvider = "flixtor",
                              replace_playback: bool = False, resume: bool | None = False,
                              before_send: Callable[[], None] | None = None,
-                             revoke: Callable[[], None] | None = None) -> None:
+                             revoke: Callable[[], None] | None = None) -> str:
         """Serialize a provider start with managed starts and keep the claim in memory."""
         with self._reserve_start(receiver_id):
             async with self._commands:
@@ -362,8 +362,9 @@ class PlaybackService:
                 previous = self._remote_casts.get(receiver_id)
                 if previous is not None:
                     previous.release_media()
-                self._remote_casts[receiver_id] = RemoteCast(owner, ref, receiver_id, identity,
-                                                            provider, revoke, checkpoint)
+                cast = RemoteCast(owner, ref, receiver_id, identity, provider, revoke, checkpoint)
+                self._remote_casts[receiver_id] = cast
+                return cast.view.id
 
     def _remote_checkpoint(self, owner, ref):
         with self.session_factory() as session:

@@ -2,10 +2,10 @@
 import { expect, it, vi } from "vitest";
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import { PlaybackStatus, ReceiverPanel, type Cast } from "../components/ReceiverPicker";
-import { mount, receiver, screen } from "./fixture";
+import { item, mount, receiver, screen } from "./fixture";
 
 const session = { id: "b".repeat(32), active: true, status: "playing", receiver_id: receiver.entity_id,
-  registry_id: receiver.registry_id, position: 30, duration: 60, item_id: null, job_id: null, reason: null };
+  registry_id: receiver.registry_id, ref: item.ref, position: 30, duration: 60, item_id: null, job_id: null, reason: null };
 
 function castView(): Cast {
   return {
@@ -13,7 +13,7 @@ function castView(): Cast {
     sessions: { data: [session], loading: false, error: undefined, reload: vi.fn() },
     selected: undefined, preferred: receiver, setChoice: vi.fn(), releaseIdle: vi.fn(),
     command: "", error: "", canStart: false, start: vi.fn(), control: vi.fn(), snapshot: undefined,
-    statusError: undefined, checkStatus: vi.fn(), unverified: vi.fn(() => false),
+    statusError: undefined, statusLoading: false, checkStatus: vi.fn(), unverified: vi.fn(() => false),
   };
 }
 

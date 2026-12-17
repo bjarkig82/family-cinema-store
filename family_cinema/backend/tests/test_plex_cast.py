@@ -88,7 +88,7 @@ def test_plex_cast_profile_exact_item_and_lease(settings, monkeypatch, ref, key)
                            json={**body, "rating_key": "84"}).status_code == 409
         assert not ha.posts()
         response = client.post("/api/plex/cast", headers=CAST_HEADERS, json=body)
-        assert response.json() == {"status": "requested"}
+        assert response.is_success, response.text
         command = ha.posts()[-1][2]
         media_url = command["media_content_id"]
         assert media_url.startswith(RELAY + "/plex-media/")
@@ -108,6 +108,7 @@ def test_plex_cast_profile_exact_item_and_lease(settings, monkeypatch, ref, key)
         assert (saved["ref"], saved["position"], saved["source"]) == (ref, 25, "plex")
         assert client.get("/api/progress/history", headers=VIEWER).json()["items"] == []
         session, = client.get("/api/plex/now-playing").json()
+        assert response.json() == {"status": "requested", "session_id": session["id"]}
         assert session["status"] == "playing" and session["ref"] == ref
         assert {"pause", "stop", "seek", "skip_forward", "volume_up", "mute"} <= set(session["controls"])
         path = f"/api/plex/now-playing/{session['id']}/control"

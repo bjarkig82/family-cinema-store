@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
 import { fireEvent, waitFor, within } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { mount, receiver, screen, settings as appSettings, type Handler } from "./fixture";
+import { item, mount, receiver, screen, settings as appSettings, type Handler } from "./fixture";
 
 const movieLink = { status: "found", url: "https://flixtor.vip/watch/movie/123/test-movie" };
+const launch = { status: "requested", session_id: "a".repeat(32) };
+const newSession = {
+  id: launch.session_id, ref: item.ref, receiver_name: receiver.name, status: "requested", controls: [],
+  position: null, duration: null, volume: null, muted: null, message: null,
+};
 
 async function openWatchPanel() {
   fireEvent.click(await screen.findByRole("button", { name: "Watch on TV" }));
@@ -17,6 +22,10 @@ async function openCast(custom: Handler = () => undefined) {
     const result = custom(path, init);
     if (result !== undefined) return result;
     if (path === "flixtor/title/movie/42") return movieLink;
+    if (path === "flixtor/now-playing") return [
+      { ...newSession, id: "b".repeat(32), receiver_name: "Bedroom TV", status: "playing", controls: ["pause"] },
+      newSession,
+    ];
   });
   const card = await openWatchPanel();
   fireEvent.change(card.getByLabelText("Streaming service"), { target: { value: "flixtor" } });
@@ -27,7 +36,7 @@ async function openCast(custom: Handler = () => undefined) {
 it("lets a regular user request a movie cast without opening administrator settings", async () => {
   const { calls, card, select } = await openCast(path => {
     if (path === "profile") return { id: "viewer", is_admin: false };
-    if (path === "flixtor/cast") return { status: "requested" };
+    if (path === "flixtor/cast") return launch;
   });
   const button = card.getByRole("button", { name: "Cast movie (experimental)" }) as HTMLButtonElement;
   expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
@@ -39,7 +48,8 @@ it("lets a regular user request a movie cast without opening administrator setti
   expect(window.location.hash).toBe("#/title/movie/42");
 
   fireEvent.click(button);
-  await card.findByText("Cast requested. Check the TV for playback.");
+  expect(await screen.findByText("Lounge TV · Connecting")).toBeTruthy();
+  expect((screen.getByLabelText("Playback target") as HTMLSelectElement).value).toBe(launch.session_id);
   const request = calls.find(call => call.path === "flixtor/cast")!;
   expect(JSON.parse(String(request.init.body))).toEqual({
     kind: "movie", id: 42, receiver_id: receiver.entity_id, registry_id: receiver.registry_id,
@@ -47,8 +57,7 @@ it("lets a regular user request a movie cast without opening administrator setti
   });
   expect(new Headers(request.init.headers).get("X-Family-Cinema-Streaming")).toBe("1");
   expect(calls.some(call => call.path === "settings/flixtor")).toBe(false);
-  expect(button.disabled).toBe(true);
-  expect(window.location.hash).toBe("#/title/movie/42");
+  expect(window.location.hash).toBe("#/now-playing?session=" + launch.session_id);
 });
 
 it("uses the preferred receiver without auto-starting", async () => {
@@ -57,14 +66,14 @@ it("uses the preferred receiver without auto-starting", async () => {
       ...appSettings,
       preferred_receiver: { entity_id: receiver.entity_id, registry_id: receiver.registry_id },
     };
-    if (path === "flixtor/cast") return { status: "requested" };
+    if (path === "flixtor/cast") return launch;
   });
   const button = card.getByRole("button", { name: "Cast movie (experimental)" }) as HTMLButtonElement;
   await waitFor(() => expect(button.disabled).toBe(false));
   expect(calls.some(call => call.path === "flixtor/cast")).toBe(false);
 
   fireEvent.click(button);
-  await card.findByRole("status");
+  await screen.findByRole("heading", { name: "Now Playing" });
   const request = calls.find(call => call.path === "flixtor/cast")!;
   expect(JSON.parse(String(request.init.body))).toMatchObject({
     receiver_id: receiver.entity_id, registry_id: receiver.registry_id, native_player: true,
@@ -74,14 +83,14 @@ it("uses the preferred receiver without auto-starting", async () => {
 it("lets the viewer start a partially watched cast from the beginning", async () => {
   const { calls, card, select } = await openCast(path => {
     if (path.startsWith("progress?")) return { status: "partial", position: 60, duration: 120 };
-    if (path === "flixtor/cast") return { status: "requested" };
+    if (path === "flixtor/cast") return launch;
   });
   const resume = await card.findByRole("checkbox", { name: "Resume from 1:00" }) as HTMLInputElement;
   expect(resume.checked).toBe(true);
   fireEvent.click(resume);
   fireEvent.change(select, { target: { value: receiver.registry_id } });
   fireEvent.click(card.getByRole("button", { name: "Cast movie (experimental)" }));
-  await card.findByRole("status");
+  await screen.findByRole("heading", { name: "Now Playing" });
   const request = calls.find(call => call.path === "flixtor/cast")!;
   expect(JSON.parse(String(request.init.body))).toMatchObject({ resume: false });
 });
@@ -89,14 +98,14 @@ it("lets the viewer start a partially watched cast from the beginning", async ()
 it.each(["playing", "paused", "buffering"])("explicitly replaces %s playback", async state => {
   const { calls, card } = await openCast(path => {
     if (path === "receivers") return [{ ...receiver, state, supported_features: receiver.supported_features | 4096 }];
-    if (path === "flixtor/cast") return { status: "requested" };
+    if (path === "flixtor/cast") return launch;
   });
   fireEvent.change(card.getByLabelText("Playback target"), { target: { value: receiver.registry_id } });
   const button = card.getByRole("button", { name: "Stop playback and cast" }) as HTMLButtonElement;
   expect(button.disabled).toBe(false);
   expect(calls.some(call => call.path === "flixtor/cast")).toBe(false);
   fireEvent.click(button);
-  await card.findByText("Cast requested. Check the TV for playback.");
+  await screen.findByRole("heading", { name: "Now Playing" });
   const request = calls.find(call => call.path === "flixtor/cast")!;
   expect(JSON.parse(String(request.init.body))).toEqual({
     kind: "movie", id: 42, receiver_id: receiver.entity_id, registry_id: receiver.registry_id,
@@ -124,6 +133,6 @@ it("shows a safe failure and permits an explicit retry", async () => {
   await card.findByRole("alert");
   expect(card.getByRole("alert").textContent).toContain("compatible Cast-enabled stream");
   expect(button.disabled).toBe(false);
-  expect(card.queryByText(/Cast requested/)).toBeNull();
+  expect(window.location.hash).toBe("#/title/movie/42");
   expect(calls.filter(call => call.path === "flixtor/cast")).toHaveLength(1);
 });

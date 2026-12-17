@@ -4,6 +4,7 @@ import { useResource } from "../api/useResource";
 import { BrowseTitleLink } from "../browseHistory";
 import { refKey, refLabel, titleOf, titlePath } from "../types";
 import type { FlixtorLookup, LibraryItem, ReceiverSelection, WatchHistoryEntry } from "../types";
+import { remotePath } from "../useOpenRemote";
 import { ProviderCastControls } from "./FlixtorDirectCast";
 import PlexDirectCast, { usePlexAvailability } from "./PlexDirectCast";
 import { ReceiverPicker, useCast, type Cast } from "./ReceiverPicker";
@@ -58,7 +59,7 @@ function LocalResumeControls({ candidates, cast, libraryError }: {
         <p role="status">{session.reason ?? "Waiting for the receiver to confirm the saved position."}</p>
       )}
       <div className="button-row">
-        {session?.active && <Link to="/now-playing">Open Now Playing</Link>}
+        {session?.active && <Link to={remotePath("local:" + session.id)}>Open Now Playing</Link>}
         {!session?.active && (
           <button type="button" className="primary"
             disabled={!item || !seekSupported || !cast.canStart || Boolean(libraryError)}

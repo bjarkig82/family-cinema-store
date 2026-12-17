@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+
+- Open the **Now Playing** remote automatically after starting or resuming a Flixtor, Plex, or local cast. The remote selects the session you just started, even when another TV is already playing.
+- Use **Now Playing** for local-library casts as well as streaming casts. Available controls depend on the receiver.
+
 ## 0.4.0
 
 - Resume directly from the saved position in **Watch history** or **Continue watching** using the original playback source.

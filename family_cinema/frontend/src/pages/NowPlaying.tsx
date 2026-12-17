@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { useSearchParams } from "react-router-dom";
 import { errorText } from "../api/client";
 import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
 import { BrowseTitleLink, useBrowseState, useRestoreBrowsePosition } from "../browseHistory";
+import { PlaybackStatus, useCast } from "../components/ReceiverPicker";
 import { Icon, Loading, Notice } from "../components/ui";
 import { refLabel, titleOf, titlePath, type Detail, type MediaRef } from "../types";
 import "./now-playing.css";
@@ -48,47 +50,87 @@ function formatTime(seconds: number | null) {
 export default function NowPlaying() {
   const sessions = useResource<Cast[]>("flixtor/now-playing", 2000);
   const plex = useResource<Cast[]>("plex/now-playing", 2000);
-  const [selected, setSelected] = useBrowseState("");
+  const [params] = useSearchParams();
+  const [selected, setSelected] = useBrowseState(params.get("session") ?? "");
+  const localId = selected.startsWith("local:") ? selected.slice(6) : undefined;
+  const local = useCast(undefined, true, localId);
   const all: ProviderCast[] = [
     ...(sessions.data ?? []).map(cast => ({ ...cast, provider: "flixtor" as const })),
     ...(plex.data ?? []).map(cast => ({ ...cast, provider: "plex" as const })),
   ];
-  const session = all.find(cast => cast.id === selected) ??
-    all.find(cast => cast.status !== "ended") ?? all[0];
-  const loading = sessions.loading || plex.loading;
+  const localSessions = (local.sessions.data ?? []).filter(session => session.active);
+  const snapshot = local.snapshot;
+  if (snapshot) {
+    const index = localSessions.findIndex(session => session.id === snapshot.id);
+    if (index !== -1) localSessions[index] = snapshot;
+    else if (snapshot.id === localId) localSessions.push(snapshot);
+  }
+  const localTargets = localSessions.map(session => ({
+    id: "local:" + session.id,
+    name: local.receivers.data?.find(receiver => receiver.entity_id === session.receiver_id &&
+      (!session.registry_id || receiver.registry_id === session.registry_id))?.name ?? session.receiver_id,
+  }));
+  const targets = [...all.map(cast => ({ id: cast.id, name: cast.receiver_name })), ...localTargets];
+  const selectedId = selected || all.find(cast => cast.status !== "ended")?.id || localTargets[0]?.id || all[0]?.id;
+  const session = all.find(cast => cast.id === selectedId);
+  const localSession = localSessions.find(cast => "local:" + cast.id === selectedId);
+  const loading = sessions.loading || plex.loading || local.sessions.loading || local.statusLoading;
   useRestoreBrowsePosition(!loading);
   const providerResource = session?.provider === "plex" ? plex : sessions;
+  const missing = !session && !localSession;
 
   return (
     <section className="now-playing" aria-labelledby="now-playing-heading">
       <h1 id="now-playing-heading">Now Playing</h1>
       <Notice message={sessions.error} retry={sessions.reload} />
       <Notice message={plex.error} retry={plex.reload} />
-      {loading && !session && <Loading label="Checking for a cast…" />}
-      {!loading && !session && (
-        <p>Start a Flixtor or Plex cast with Watch on TV to use the remote here.</p>
+      {!localSession && <Notice message={local.statusError || local.sessions.error}
+        retry={local.statusError ? local.checkStatus : local.sessions.reload} />}
+      {(targets.length > 1 || (missing && targets.length > 0)) && (
+        <label className="now-playing-receiver">
+          Playback target
+          <select value={missing ? "" : selectedId} onChange={event => setSelected(event.target.value)}>
+            {missing && <option value="" disabled>Choose a playback target</option>}
+            {targets.map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
+          </select>
+        </label>
       )}
-      {session && (
+      {missing && (loading ? <Loading label="Checking for a cast…" /> : (
+        <p>{selected ? "This playback session is no longer available." : "Start a cast to use the remote here."}</p>
+      ))}
+      {session && <Remote key={session.id} session={session} offline={!!providerResource.error} reload={providerResource.reload} />}
+      {localSession && (
         <>
-          {all.length > 1 && (
-            <label className="now-playing-receiver">
-              Playback target
-              <select value={session.id} onChange={event => setSelected(event.target.value)}>
-                {all.map(cast => <option key={cast.id} value={cast.id}>{cast.receiver_name}</option>)}
-              </select>
-            </label>
-          )}
-          <Remote key={session.id} session={session} offline={!!providerResource.error} reload={providerResource.reload} />
+          <PlayingTitle key={localSession.id} id={localSession.id} media={localSession.ref} />
+          <PlaybackStatus key={"controls:" + localSession.id} cast={local} session={localSession} />
         </>
       )}
     </section>
   );
 }
 
-function Remote({ session, offline, reload }: { session: ProviderCast; offline: boolean; reload: () => void }) {
-  const path = titlePath(titleOf(session.ref));
-  const episode = "series" in session.ref ? session.ref : null;
+function PlayingTitle({ id, media, children }: { id: string; media: MediaRef; children?: ReactNode }) {
+  const path = titlePath(titleOf(media));
+  const episode = "series" in media ? media : null;
   const title = useResource<Detail>("titles/" + path);
+  return (
+    <div className="now-playing-movie">
+      {title.data?.poster_url ? <img src={title.data.poster_url} alt="" /> : (
+        <div className="now-playing-poster" aria-hidden="true"><Icon name="film" /></div>
+      )}
+      <div>
+        <BrowseTitleLink to={"/title/" + path} item={id}>
+          {title.data?.title ?? refLabel(media)}
+          {title.data?.year && " (" + title.data.year + ")"}
+          {episode && title.data && ` · S${episode.season} E${episode.episode}`} <Icon name="external" />
+        </BrowseTitleLink>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Remote({ session, offline, reload }: { session: ProviderCast; offline: boolean; reload: () => void }) {
   const [draft, setDraft] = useState<number | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -120,19 +162,9 @@ function Remote({ session, offline, reload }: { session: ProviderCast; offline: 
 
   return (
     <>
-      <div className="now-playing-movie">
-        {title.data?.poster_url ? <img src={title.data.poster_url} alt="" /> : (
-          <div className="now-playing-poster" aria-hidden="true"><Icon name="film" /></div>
-        )}
-        <div>
-          <BrowseTitleLink to={"/title/" + path} item={session.id}>
-            {title.data?.title ?? refLabel(session.ref)}
-            {title.data?.year && " (" + title.data.year + ")"}
-            {episode && title.data && ` · S${episode.season} E${episode.episode}`} <Icon name="external" />
-          </BrowseTitleLink>
-          <p role="status">{session.receiver_name} · {offline ? "Connection lost" : stateLabel[session.status]}</p>
-        </div>
-      </div>
+      <PlayingTitle id={session.id} media={session.ref}>
+        <p role="status">{session.receiver_name} · {offline ? "Connection lost" : stateLabel[session.status]}</p>
+      </PlayingTitle>
       <div className="now-playing-transport" aria-label="Playback controls">
         <input type="range" aria-label="Playback position"
           aria-valuetext={formatTime(position)}
