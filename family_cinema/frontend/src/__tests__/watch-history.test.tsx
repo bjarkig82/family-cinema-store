@@ -138,6 +138,8 @@ it("resumes the exact Plex episode from Continue watching", async () => {
   fireEvent.click(shelf.getByRole("button", { name: "Resume Fixture series · S1 E2" }));
   const dialog = within(screen.getByRole("dialog"));
   await dialog.findByRole("option", { name: /Lounge TV/ });
+  expect(dialog.getByRole("link", { name: "Choose another way to watch" }).getAttribute("href"))
+    .toMatch(/\/title\/tv\/\d+\?season=1&episode=2$/);
   fireEvent.click(dialog.getByRole("button", { name: "Resume on Plex" }));
   await screen.findByRole("heading", { name: "Now Playing" });
   expect(JSON.parse(String(calls.find(call => call.path === "plex/cast")?.init.body))).toMatchObject({

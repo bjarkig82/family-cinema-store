@@ -18,6 +18,24 @@ export function isSelectableCastDevice(state: string) {
   return !offline.has(state);
 }
 
+const stateNames: Record<string, string> = {
+  idle: "Ready",
+  on: "Ready",
+  off: "Off (turns on to play)",
+  playing: "Playing now",
+  paused: "Paused",
+  buffering: "Loading",
+  standby: "Asleep",
+  unknown: "Offline",
+  unavailable: "Offline",
+  disconnected: "Offline",
+};
+
+/** Home Assistant player states in household words. */
+export function deviceState(state: string) {
+  return stateNames[state] ?? state.replaceAll("_", " ");
+}
+
 export function CastSelector({
   label, devices, value, onChange, preferredId, error, reload, loading,
   emptyMessage = "No playback devices found.",
@@ -36,7 +54,7 @@ export function CastSelector({
         <option value="">Choose a device</option>
         {devices.map(r => (
           <option key={r.registry_id} value={r.registry_id} disabled={!isSelectableCastDevice(r.state)}>
-            {[r.name, r.detail, r.state].filter(Boolean).join(" - ")}{r.registry_id === preferredId ? " (preferred)" : ""}
+            {[r.name, r.detail, deviceState(r.state)].filter(Boolean).join(" - ")}{r.registry_id === preferredId ? " (preferred)" : ""}
           </option>
         ))}
       </select>

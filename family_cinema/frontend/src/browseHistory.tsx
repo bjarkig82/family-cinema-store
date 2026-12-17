@@ -32,11 +32,35 @@ export function BrowseHistory({ children }: { children: ReactNode }) {
   return <BrowseEntries.Provider value={entries}>{children}</BrowseEntries.Provider>;
 }
 
+// Hash history gives every entry without history state the key "default", so
+// the route is part of the entry key: pages never read each other's controls.
+function entryKey({ pathname, search, key }: { pathname: string; search: string; key: string }) {
+  return pathname + search + "|" + key;
+}
+
+function useEntryKey() {
+  return entryKey(useLocation());
+}
+
+function sameShape<T>(value: unknown, initial: T): value is T {
+  if (value === undefined || value === null) return false;
+  if (Array.isArray(initial) || Array.isArray(value)) return Array.isArray(initial) && Array.isArray(value);
+  if (typeof value !== typeof initial) return false;
+  if (typeof initial !== "object" || initial === null) return true;
+  const restored = value as Record<string, unknown>;
+  return Object.entries(initial).every(([name, start]) =>
+    name in restored && typeof restored[name] === typeof start &&
+    Array.isArray(restored[name]) === Array.isArray(start));
+}
+
 export function useBrowseState<T>(initial: T) {
   const entries = useBrowseEntries();
-  const { key } = useLocation();
+  const key = useEntryKey();
   // Browse routes remount for a new history entry even when the pathname matches.
-  const [value, setValue] = useState(() => (entries.get(key)?.controls as T | undefined) ?? initial);
+  const [value, setValue] = useState(() => {
+    const restored = entries.get(key)?.controls;
+    return sameShape(restored, initial) ? restored : initial;
+  });
   useLayoutEffect(() => {
     entries.set(key, { ...entries.get(key), controls: value });
   }, [entries, key, value]);
@@ -57,7 +81,9 @@ export function BrowseTitleLink({ to, item = to, ...props }: Pick<LinkProps, "ch
   item?: string;
 }) {
   const entries = useBrowseEntries();
-  const { key, pathname, search, hash } = useLocation();
+  const location = useLocation();
+  const { pathname, search, hash } = location;
+  const key = entryKey(location);
 
   function rememberPosition(event: MouseEvent<HTMLAnchorElement>) {
     if (!isSameTabClick(event)) return;
@@ -95,7 +121,7 @@ export function TitleBackLink() {
 
 function useReturnPosition() {
   const entries = useBrowseEntries();
-  const { key } = useLocation();
+  const key = useEntryKey();
   const navigation = useNavigationType();
   return navigation === "POP" ? entries.get(key)?.position : undefined;
 }

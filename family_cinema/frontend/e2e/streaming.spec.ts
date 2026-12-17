@@ -27,7 +27,7 @@ test("takes over when an external Cast app acknowledges Stop but stays paused", 
   await services.selectOption({label: "Flixtor"});
   const target = panel.getByRole("combobox", {name: "Playback target"});
   await expect(panel.getByRole("button", {name: "Cast movie (experimental)"})).toBeDisabled();
-  await expect(target.getByRole("option", {name: /paused/})).toBeAttached();
+  await expect(target.getByRole("option", {name: /Paused/})).toBeAttached();
   await target.selectOption("cast-registry");
   await expect(panel.getByRole("checkbox", {name: /uses a native player/})).toHaveCount(0);
   const cast = panel.getByRole("button", {name: "Stop playback and cast"});

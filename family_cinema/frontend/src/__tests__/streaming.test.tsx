@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
-import { mount, movie, screen, type Handler } from "./fixture";
+import { mount, movie, screen, settings, type Handler } from "./fixture";
 
 const netflix = {
   provider_id: 8, name: "Netflix", service: "netflix", offer_types: ["flatrate"], scope: "title", app_name: "Netflix",
@@ -45,7 +45,7 @@ it("adds a matched Flixtor movie alongside regional services without delaying th
 
   choose(select, "337");
   const target = await panel.findByLabelText("Playback target");
-  await within(target).findByRole("option", {name: "TV - Android TV - on"});
+  await within(target).findByRole("option", {name: "TV - Android TV - Ready"});
   choose(target, "tv");
   expect(panel.getByRole("button", {name: "Open app on TV"})).toBeTruthy();
   expect(panel.queryByRole("option", {name: "Flixtor"})).toBeNull();
@@ -346,4 +346,42 @@ it("keeps acquisition and general availability behind their own disclosure", asy
   expect(details.open).toBe(false);
   expect(within(details).getByText("Check availability", {selector: "button"})).toBeTruthy();
   expect(calls.some(c => c.init.method === "POST")).toBe(false);
+});
+
+it("offers to resume a Plex movie from its saved Plex position", async () => {
+  const url = "https://app.plex.tv/desktop/#!/server/shared/details?key=%2Flibrary%2Fmetadata%2F502";
+  const calls = mount("/title/movie/42", path => {
+    if (path.startsWith("availability?")) return [{provider: "tmdb", status: "not_configured"}];
+    if (path === "plex/title/movie/42") return {status: "found", matches: [{server: "Shared Plex", url}]};
+    if (path === "plex/cast-access") return {can_cast: true};
+    if (path.startsWith("progress?")) return {status: "partial", position: 4000, duration: 6000, source: "plex"};
+    if (path === "receivers") return [cast];
+    if (path === "plex/cast") return {status: "requested", session_id: "a".repeat(32)};
+  });
+  fireEvent.click(await screen.findByRole("button", {name: "Watch on TV"}));
+  await screen.findByRole("option", {name: "Plex"});
+  choose(screen.getByLabelText("Streaming service"), "plex");
+  choose(await screen.findByLabelText("Playback target"), "cast");
+  expect((await screen.findByLabelText("Resume from 1:06:40") as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(screen.getByRole("button", {name: "Cast movie"}));
+  await screen.findByRole("heading", {name: "Now Playing"});
+  expect(JSON.parse(String(calls.find(call => call.path === "plex/cast")?.init.body))).toMatchObject({resume: true});
+});
+
+it("does not preselect the household TV while it is offline", async () => {
+  const url = "https://app.plex.tv/desktop/#!/server/shared/details?key=%2Flibrary%2Fmetadata%2F502";
+  mount("/title/movie/42", path => {
+    if (path === "settings")
+      return {...settings, preferred_receiver: {entity_id: cast.entity_id, registry_id: cast.registry_id}};
+    if (path.startsWith("availability?")) return [{provider: "tmdb", status: "not_configured"}];
+    if (path === "plex/title/movie/42") return {status: "found", matches: [{server: "Shared Plex", url}]};
+    if (path === "plex/cast-access") return {can_cast: true};
+    if (path === "receivers") return [{...cast, state: "unavailable", supported_features: 0}];
+  });
+  fireEvent.click(await screen.findByRole("button", {name: "Watch on TV"}));
+  await screen.findByRole("option", {name: "Plex"});
+  choose(screen.getByLabelText("Streaming service"), "plex");
+  expect(await screen.findByText("Cast receiver is offline. Turn it on or choose another device.")).toBeTruthy();
+  expect((screen.getByLabelText("Playback target") as HTMLSelectElement).value).toBe("");
+  expect((screen.getByRole("button", {name: "Cast movie"}) as HTMLButtonElement).disabled).toBe(true);
 });

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Component, createContext, useContext, type ReactNode } from "react";
 import type { Attribution } from "../types";
 
 const shapes = {
@@ -47,14 +47,16 @@ export function Heading({
   title,
   sub,
   icon,
+  id,
 }: {
   title: string;
   sub?: string;
   icon?: IconName;
+  id?: string;
 }) {
   return (
     <header className="heading">
-      <h1>
+      <h1 id={id}>
         {icon && <Icon name={icon} />} {title}
       </h1>
       {sub && <p>{sub}</p>}
@@ -186,7 +188,45 @@ export function dateTime(value: string) {
       : value + "Z",
   ).toLocaleString();
 }
-export function time(value: number) {
-  const seconds = Math.floor(value);
-  return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+export function time(value: number | null) {
+  if (value === null || !Number.isFinite(value)) return "—";
+  const total = Math.max(0, Math.floor(value));
+  const minutes = Math.floor(total / 60);
+  const seconds = String(total % 60).padStart(2, "0");
+  return minutes < 60 ? minutes + ":" + seconds :
+    Math.floor(minutes / 60) + ":" + String(minutes % 60).padStart(2, "0") + ":" + seconds;
 }
+
+export const ProfileContext = createContext({ isAdmin: false });
+
+export function useIsAdmin() {
+  return useContext(ProfileContext).isAdmin;
+}
+
+/** Setup guidance only an administrator can act on; everyone else is told who can. */
+export function AdminHint({ children, viewer = "Ask a household admin to set this up." }: {
+  children: ReactNode;
+  viewer?: ReactNode;
+}) {
+  return <>{useIsAdmin() ? children : viewer}</>;
+}
+
+export class ErrorBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    // Only the message: render errors can carry profile or title data in their props.
+    console.error("Family Cinema could not show this view:", error instanceof Error ? error.message : "unknown error");
+  }
+
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
+}
+
+/** Keep in step with the backend's Supervisor check and DOCS.md. */
+export const MINIMUM_SUPERVISOR = "2026.11.0";

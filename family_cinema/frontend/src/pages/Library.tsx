@@ -133,9 +133,9 @@ function Row({
         {!item.cast_candidate && <small>{item.cast_reason}</small>}
         {item.read_only ? <small>Read-only reference</small> : item.protected && <small>Protected</small>}
       </td>
-      <td>{"series" in item.ref ? "Episode" : "Movie"}</td>
+      <td className="col-type">{"series" in item.ref ? "Episode" : "Movie"}</td>
       <td>{bytes(item.size)}</td>
-      <td>
+      <td className="col-date">
         <time dateTime={item.created_at}>
           {dateTime(item.created_at).split(",")[0]}
         </time>
@@ -291,9 +291,9 @@ export default function Library({
                         />
                       </th>}
                       <th>Title</th>
-                      <th>Type</th>
+                      <th className="col-type">Type</th>
                       <th>Size</th>
-                      <th>Date added</th>
+                      <th className="col-date">Date added</th>
                       <th>Actions</th>
                     </tr>
                   </thead>

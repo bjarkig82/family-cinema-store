@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { errorText } from "../api/client";
 import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
 import { BrowseTitleLink, useBrowseState, useRestoreBrowsePosition } from "../browseHistory";
 import { PlaybackStatus, useCast } from "../components/ReceiverPicker";
-import { Icon, Loading, Notice } from "../components/ui";
+import { Empty, Heading, Icon, Loading, Notice, time } from "../components/ui";
 import { refLabel, titleOf, titlePath, type Detail, type MediaRef } from "../types";
 import "./now-playing.css";
 
@@ -38,14 +38,7 @@ const stateLabel: Record<Status, string> = {
 
 const seekKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
-function formatTime(seconds: number | null) {
-  if (seconds === null) return "—";
-  const total = Math.floor(seconds);
-  const minutes = Math.floor(total / 60);
-  const sec = String(total % 60).padStart(2, "0");
-  return minutes < 60 ? minutes + ":" + sec :
-    Math.floor(minutes / 60) + ":" + String(minutes % 60).padStart(2, "0") + ":" + sec;
-}
+const formatTime = time;
 
 export default function NowPlaying() {
   const sessions = useResource<Cast[]>("flixtor/now-playing", 2000);
@@ -81,7 +74,7 @@ export default function NowPlaying() {
 
   return (
     <section className="now-playing" aria-labelledby="now-playing-heading">
-      <h1 id="now-playing-heading">Now Playing</h1>
+      <Heading id="now-playing-heading" icon="cast" title="Now Playing" sub="Control what's playing on your TVs" />
       <Notice message={sessions.error} retry={sessions.reload} />
       <Notice message={plex.error} retry={plex.reload} />
       {!localSession && <Notice message={local.statusError || local.sessions.error}
@@ -95,8 +88,16 @@ export default function NowPlaying() {
           </select>
         </label>
       )}
-      {missing && (loading ? <Loading label="Checking for a cast…" /> : (
-        <p>{selected ? "This playback session is no longer available." : "Start a cast to use the remote here."}</p>
+      {missing && (loading ? <Loading label="Checking for a cast…" /> : selected ? (
+        <Empty icon="cast" title="That cast has finished">
+          This playback session is no longer available.{" "}
+          {targets.length > 0 ? "Choose another playback target above." : <Link to="/history">Continue from Watch history</Link>}
+        </Empty>
+      ) : (
+        <Empty icon="cast" title="Nothing is playing">
+          Choose a title, then select Watch on TV. The remote appears here while it plays.{" "}
+          <Link to="/">Find something on Discover</Link> or <Link to="/history">continue watching</Link>.
+        </Empty>
       ))}
       {session && <Remote key={session.id} session={session} offline={!!providerResource.error} reload={providerResource.reload} />}
       {localSession && (
@@ -199,6 +200,7 @@ function Remote({ session, offline, reload }: { session: ProviderCast; offline: 
           </button>
         </div>
         {session.message && <p className="hint" role="status">{session.message}</p>}
+        {session.status === "ended" && <p className="hint"><Link to="/history">Go to Watch history</Link></p>}
         <Notice message={error} />
       </div>
       <div className="now-playing-volume" aria-label="Volume controls">

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.0
+
+- Keep Family Cinema usable when something goes wrong. A page that fails to load now shows **Reload page** and **Back to Discover** instead of a blank panel, and the sidebar stays available.
+- Fix a blank screen after editing the address or following some links between Discover, Local library, Now Playing and Watch history. Each view now keeps its own filters and position.
+- Stay on the current page when a background check of your Home Assistant profile fails, with a **Lost connection to Home Assistant. Retrying…** notice, instead of closing the app.
+- Show the **Cast** button in **Local library** on phones for every household member, not only administrators.
+- Tell household members who can finish setup. Hints that point to **Settings** now ask a household admin when you can’t open Settings, and **Settings** explains that your household admin manages it.
+- Show **Connect your catalogue** on a title page when TMDB isn’t set up, instead of an error with **Try again**.
+- Offer **Resume from** for a movie or episode you last watched through Plex when you cast it from the title page. Saved positions over an hour now show hours.
+- Describe TV states in plain words, such as **Ready**, **Playing now**, **Paused** and **Offline**. A household TV that is offline is no longer preselected for a cast.
+- Give **Now Playing** a clear message when nothing is playing or a cast has finished, with links to Discover and Watch history.
+- Always offer **Choose another way to watch** when resuming from Watch history. For an episode, the title page opens with that episode selected.
+- Show the open state of **Watch on TV** and a clearer message when nothing is available to play.
+- Correct the Supervisor version shown in Flixtor settings to 2026.11.0, and list the Plex Cast media relay setup steps in Settings.
+
 ## 0.6.0
 
 - Cast a TV episode from Flixtor. Choose a season and episode, then **Watch on TV → Flixtor → Cast episode (experimental)**. Family Cinema finds that exact episode in the Flixtor series listing and doesn't cast when the listing is missing or ambiguous.

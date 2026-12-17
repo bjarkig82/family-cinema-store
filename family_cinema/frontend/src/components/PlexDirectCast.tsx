@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useResource } from "../api/useResource";
 import { appStoragePath } from "../titleLinks";
-import { refKey, type MediaRef, type ReceiverSelection } from "../types";
+import { refKey, type MediaRef, type Progress, type ReceiverSelection } from "../types";
 import { ProviderCastControls } from "./FlixtorDirectCast";
-import { Loading, Notice } from "./ui";
+import { AdminHint, Loading, Notice } from "./ui";
 
 const itemUrl = /^https:\/\/app\.plex\.tv\/desktop\/#!\/server\/([a-zA-Z0-9_-]+)\/details\?key=%2Flibrary%2Fmetadata%2F([1-9][0-9]*)$/;
 export type PlexMatch = { url: string; server: string };
@@ -81,6 +81,11 @@ export default function PlexDirectCast({ media, matches, preferred, requireResum
   const episode = "series" in media;
   const canSelectItem = episode || media.kind === "movie";
   const access = useResource<CastAccess>(canSelectItem ? "plex/cast-access" : null);
+  // Offer the same Resume choice as Flixtor for a position saved from a Plex cast.
+  const progress = useResource<Progress>(canSelectItem && !requireResume
+    ? "progress?" + new URLSearchParams({ ref: JSON.stringify(media) }) : null);
+  const savedPosition = progress.data?.status === "partial" && progress.data.source === "plex"
+    ? progress.data.position : null;
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
   const match = matches.find(item => item.url === selected) ?? matches[0];
@@ -95,9 +100,11 @@ export default function PlexDirectCast({ media, matches, preferred, requireResum
       case "relay_unavailable":
         return <p className="hint">Check the Plex Cast media relay in the Home Assistant Family Cinema app configuration.</p>;
       case "plex_connection_required":
-        return <p className="hint">Connect Plex under Plex account in <Link to="/settings">Settings</Link> to cast.</p>;
+        return <p className="hint"><AdminHint viewer="Plex isn't connected yet. Ask a household admin to connect it.">
+          Connect Plex under Plex account in <Link to="/settings">Settings</Link> to cast.</AdminHint></p>;
       case "authorization_required":
-        return <p className="hint">Enable Plex casting for this profile under Plex account in <Link to="/settings">Settings</Link> to choose a device.</p>;
+        return <p className="hint"><AdminHint viewer="Plex casting is set up from a household admin's Home Assistant profile. Ask them to cast this, or use Open in Plex.">
+          Enable Plex casting for this profile under Plex account in <Link to="/settings">Settings</Link> to choose a device.</AdminHint></p>;
       case "another_profile":
         return <p className="hint">Switch to the Home Assistant profile that enabled Plex casting to choose a device.</p>;
       default:
@@ -116,7 +123,7 @@ export default function PlexDirectCast({ media, matches, preferred, requireResum
       </label>}
       <ProviderCastControls key={match.url} active provider="plex" preferred={preferred}
         label={requireResume ? "Resume on Plex" : episode ? "Cast episode" : "Cast movie"}
-        requireResume={requireResume} onBusyChange={value => { setBusy(value); onBusyChange?.(value); }}
+        requireResume={requireResume} savedPosition={savedPosition} onBusyChange={value => { setBusy(value); onBusyChange?.(value); }}
         selection={{ref: media, server_id: item[1], rating_key: item[2]}} />
     </>
   );

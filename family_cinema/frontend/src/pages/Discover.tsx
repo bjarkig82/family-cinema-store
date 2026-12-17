@@ -9,6 +9,7 @@ import { ContinueWatching } from "../components/WatchHistoryEntries";
 import "./discover.css";
 import AgeFilter from "../components/AgeFilter";
 import {
+  AdminHint,
   Credit,
   Empty,
   Heading,
@@ -94,7 +95,8 @@ function DiscoverResults({ items, next, availableToWatch, includePaid }: {
             Refresh availability
           </button>
           {availability.checking && <Loading label="Checking availability…" />}
-          {noSources && <p className="hint">Set up a streaming provider in Settings to filter by availability.</p>}
+          {noSources && <p className="hint"><AdminHint viewer="No streaming provider is set up yet, so availability can't be checked. Ask a household admin to set one up.">
+            Set up a streaming provider in <Link to="/settings">Settings</Link> to filter by availability.</AdminHint></p>}
           {availability.failed && <Notice message="Availability could not be checked. Try refreshing availability." />}
           {!availability.failed && incomplete && <p className="hint">Some titles could not be verified.</p>}
         </div>
@@ -401,8 +403,10 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
       </h2>
       {configured === false ? (
         <Empty icon="film" title="Connect your catalogue">
-          Add a TMDB credential in <Link to="/settings">Settings</Link> to
-          browse movies and series.
+          <AdminHint viewer="Ask a household admin to add a TMDB credential so you can browse movies and series.">
+            Add a TMDB credential in <Link to="/settings">Settings</Link> to
+            browse movies and series.
+          </AdminHint>
         </Empty>
       ) : null}
       {(configured === undefined || waitingForRating || list.loading) && (

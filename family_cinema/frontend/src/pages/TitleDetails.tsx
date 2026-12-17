@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useResource } from "../api/useResource";
 import { TitleBackLink } from "../browseHistory";
 import { errorText, send } from "../api/client";
@@ -17,7 +17,9 @@ import { Artwork } from "../components/PosterCard";
 import ContentGuidance from "../components/ContentGuidance";
 import RatingBadges from "../components/RatingBadges";
 import {
+  AdminHint,
   Credit,
+  Empty,
   External,
   Heading,
   Icon,
@@ -117,23 +119,28 @@ function DetailsRatings({ heading, path, ratings, onUpdated }: {
 }
 
 export default function TitleDetails({
+  configured,
   plexCache,
   preferred,
 }: {
+  configured?: boolean;
   plexCache: PlexCache;
   preferred?: ReceiverSelection | null;
 }) {
   const { kind, id } = useParams();
   const titlePath = "/title/" + kind + "/" + id;
   const valid = isTitlePath(titlePath);
-  const path = valid ? "titles/" + kind + "/" + id : null;
+  // Without a catalogue credential the request can only fail; show the way to fix it instead.
+  const path = valid && configured !== false ? "titles/" + kind + "/" + id : null;
   const detail = useResource<Detail>(path);
   const ratings = useResource<Rating[]>(path && path + "/ratings");
   const screenwise = useResource<ScreenwiseGuidance | null>(path && detail.data ? path + "/screenwise" : null);
   const [refreshedSeries, setRefreshedSeries] = useState<Rating[]>();
   const watchlist = useResource<Title[]>(valid ? "watchlist" : null);
-  const [season, setSeason] = useState("");
-  const [episode, setEpisode] = useState("");
+  // Watch history links straight to an episode with ?season=&episode=.
+  const [params] = useSearchParams();
+  const [season, setSeason] = useState(() => kind === "tv" ? /^\d+$/.exec(params.get("season") ?? "")?.[0] ?? "" : "");
+  const [episode, setEpisode] = useState(() => season ? /^\d+$/.exec(params.get("episode") ?? "")?.[0] ?? "" : "");
   const episodes = useResource<Episode[]>(
     kind === "tv" && season !== "" && path ? path + "/seasons/" + season : null,
   );
@@ -168,6 +175,16 @@ export default function TitleDetails({
     <section>
       <TitleBackLink />
       {!valid && <Heading title="Invalid title" />}
+      {valid && configured === false && (
+        <>
+          <Heading title="Title details" />
+          <Empty icon="film" title="Connect your catalogue">
+            <AdminHint viewer="Ask a household admin to add a TMDB credential so you can see title details.">
+              Add a TMDB credential in <Link to="/settings">Settings</Link> to see title details.
+            </AdminHint>
+          </Empty>
+        </>
+      )}
       {detail.error && !title && <Heading title="Title details" />}
       <Notice message={detail.error} retry={detail.reload} />
       {detail.loading && <Loading label="Loading title…" />}

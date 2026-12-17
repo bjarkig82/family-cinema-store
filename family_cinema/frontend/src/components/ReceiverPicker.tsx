@@ -4,7 +4,7 @@ import { errorText, send } from "../api/client";
 import { type Receiver, type ReceiverSelection, type CastSession } from "../types";
 import { useOpenRemote } from "../useOpenRemote";
 import { Icon, Loading, Notice, human, time } from "./ui";
-import { CastSelector, isSelectableCastDevice } from "./CastSelector";
+import { CastSelector, deviceState, isSelectableCastDevice } from "./CastSelector";
 
 export function useCast(preferred?: ReceiverSelection | null, enabled = true, trackedSessionId?: string) {
   const openRemote = useOpenRemote();
@@ -298,7 +298,7 @@ export function ReceiverPanel({ cast }: { cast: Cast }) {
               <strong>{r.name}</strong>
               <small>
                 {cast.receivers.error ? "Last known · " : ""}
-                {r.state}
+                {deviceState(r.state)}
               </small>
             </span>
             {cast.selected?.entity_id === r.entity_id && <Icon name="check" />}

@@ -31,6 +31,7 @@ it("lets an administrator save and clear the limit on an existing Home Assistant
 
 it("keeps the page and roster request away from non-admin accounts", async () => {
   const calls = mount("/settings", url => url === "profile" ? { id, is_admin: false } : undefined);
-  await screen.findByRole("heading", { name: "Page not found" });
+  await screen.findByRole("heading", { name: "Settings are managed by your household admin" });
+  expect(screen.queryByLabelText("Home Assistant account")).toBeNull();
   expect(calls.some(({ path: url }) => url === path)).toBe(false);
 });

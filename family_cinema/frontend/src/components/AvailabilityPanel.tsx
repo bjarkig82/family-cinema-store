@@ -8,6 +8,7 @@ import { useResource } from "../api/useResource";
 import { errorText, send } from "../api/client";
 import { type Availability, type MediaRef, type ReceiverSelection, titleOf } from "../types";
 import {
+  AdminHint,
   Credit,
   External,
   Icon,
@@ -91,6 +92,7 @@ export default function AvailabilityPanel({
         <button className="primary" type="button" onClick={toggleWatch}
           aria-expanded={watchOpen} aria-controls={watchPanelId}>
           <Icon name="cast" /> Watch on TV
+          <span className="disclosure-mark" aria-hidden="true">{watchOpen ? "▴" : "▾"}</span>
         </button>
         {children}
       </div>
@@ -104,10 +106,13 @@ export default function AvailabilityPanel({
               ? { ...availabilityArgs(media), region: regional.region } : null}
             fallback={busy || result.loading ? <p role="status">Checking streaming availability…</p>
               : error ? <Notice message={error} retry={check} />
-              : regional?.status === "not_configured" ? <p>Set up TMDB in <Link to="/settings">Settings</Link> to find streaming services.</p>
-              : <><p>{regional?.status === "unavailable" ? "No streaming offers reported" : "No current streaming listing"}{regional?.region ? " in " + regional.region : ""} for this selection.</p>
+              : regional?.status === "not_configured" ? <p><AdminHint viewer="Streaming services aren't set up yet. Ask a household admin to add a TMDB credential.">
+                  Set up TMDB in <Link to="/settings">Settings</Link> to find streaming services.</AdminHint></p>
+              : <div className="watch-tv-empty" role="status">
+                <strong>Nothing to play on your TVs yet</strong>
+                <p>{regional?.status === "unavailable" ? "No streaming offers reported" : "No current streaming listing"}{regional?.region ? " in " + regional.region : ""} for this selection.</p>
                 {cooldown ? <p>Check again after {dateTime(regional.retry_after!)}.</p>
-                  : <button type="button" onClick={check}>Refresh streaming availability</button>}</>}
+                  : <button type="button" onClick={check}>Refresh streaming availability</button>}</div>}
           />
           {!busy && regional && <Credit source={regional.attribution} />}
         </section>
@@ -144,7 +149,8 @@ export default function AvailabilityPanel({
             {r.status === "stale" && (
               <p>Last observation · {human(r.observed_status ?? "unknown")}</p>
             )}
-            {r.status === "auth_required" && r.provider !== "mock" && <p>Manage the provider connection in <Link to="/settings">Settings</Link>.</p>}
+            {r.status === "auth_required" && r.provider !== "mock" && <p><AdminHint viewer="A household admin needs to reconnect this provider.">
+              Manage the provider connection in <Link to="/settings">Settings</Link>.</AdminHint></p>}
             {r.status === "ambiguous" && <p>Multiple provider listings match this selection.</p>}
             {r.offers?.length > 0 && (
               <p>

@@ -117,7 +117,7 @@ it("blocks replacement when the busy receiver cannot stop playback", async () =>
   const { card } = await openCast(path => path === "receivers"
     ? [{ ...receiver, state: "playing", supported_features: 512 }] : undefined);
   fireEvent.change(card.getByLabelText("Playback target"), { target: { value: receiver.registry_id } });
-  await card.findByText("Stop playback on the receiver before casting.");
+  await card.findByText("Lounge TV is busy and can't be stopped from here. Stop it on the TV, then cast.");
   expect((card.getByRole("button", { name: "Cast movie (experimental)" }) as HTMLButtonElement).disabled).toBe(true);
 });
 

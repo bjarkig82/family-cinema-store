@@ -52,7 +52,7 @@ const receiver = {
 };
 const apiRoot = "/api/hassio_ingress/fake-session/";
 const screenshots = process.env.FAMILY_CINEMA_QA_DIR;
-async function mockApi(page: Page) {
+async function mockApi(page: Page, admin = true) {
   const settings = {
     theme: "auto",
     region: "US",
@@ -108,7 +108,7 @@ async function mockApi(page: Page) {
     let body: unknown;
     let status = 200;
     if (endpoint === "profile")
-      body = {id: "fixture-admin", is_admin: true};
+      body = admin ? {id: "fixture-admin", is_admin: true} : {id: "fixture-viewer", is_admin: false};
     else if (endpoint === "settings")
       body =
         req.method() === "PATCH"
@@ -256,6 +256,15 @@ async function mockApi(page: Page) {
     });
   });
 }
+test("a household member can cast from the library on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await mockApi(page, false);
+  await page.goto(apiRoot + "#/library");
+  const row = page.getByRole("row", { name: new RegExp(library[0].name) });
+  await expect(row.getByRole("button", { name: "Cast" })).toBeVisible();
+  await expect(row.getByRole("cell", { name: /GB/ })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Date added" })).toBeHidden();
+});
 for (const [size, width, height] of [
   ["desktop", 1536, 1024],
   ["tablet", 820, 1180],

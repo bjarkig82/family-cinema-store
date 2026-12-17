@@ -1,5 +1,6 @@
 import type { Storage } from "../types";
-import { Icon, bytes } from "./ui";
+import { Link } from "react-router-dom";
+import { AdminHint, Icon, bytes } from "./ui";
 export default function StorageBanner({ storage }: { storage: Storage }) {
   if (storage.unavailable)
     return (
@@ -7,7 +8,8 @@ export default function StorageBanner({ storage }: { storage: Storage }) {
         <Icon name="warning" />
         <div>
           <strong>Storage unavailable</strong>
-          <small>Check the selected media root in Settings.</small>
+          <small><AdminHint viewer="Library storage is offline. Ask a household admin to check it.">
+            Check the selected media root in <Link to="/settings">Settings</Link>.</AdminHint></small>
         </div>
       </div>
     );

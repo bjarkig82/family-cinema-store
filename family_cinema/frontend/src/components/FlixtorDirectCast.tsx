@@ -4,7 +4,7 @@ import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
 import { useOpenRemote } from "../useOpenRemote";
 import type { MediaRef, Progress, Receiver, ReceiverSelection } from "../types";
-import { CastSelector } from "./CastSelector";
+import { CastSelector, deviceState, isSelectableCastDevice } from "./CastSelector";
 import { Notice, time } from "./ui";
 
 const stopFeature = 4096;
@@ -44,9 +44,12 @@ export function ProviderCastControls({
   const openRemote = useOpenRemote();
   const receivers = useResource<Receiver[]>(active ? "receivers" : null, 30000);
   const [choice, setChoice] = useState<ReceiverSelection | null>();
-  const identity = choice === undefined ? preferred : choice;
-  const selected = receivers.data?.find(receiver => receiver.entity_id === identity?.entity_id
-    && receiver.registry_id === identity.registry_id);
+  const preferredReceiver = receivers.data?.find(receiver => receiver.entity_id === preferred?.entity_id
+    && receiver.registry_id === preferred.registry_id);
+  // The household TV is only a starting point when it can take a cast right now.
+  const fallback = preferredReceiver && isSelectableCastDevice(preferredReceiver.state) ? preferredReceiver : undefined;
+  const selected = choice === undefined ? fallback : receivers.data?.find(receiver =>
+    receiver.entity_id === choice?.entity_id && receiver.registry_id === choice.registry_id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [resume, setResume] = useState(true);
@@ -66,7 +69,9 @@ export function ProviderCastControls({
         receiver_id: selected.entity_id, registry_id: selected.registry_id,
         native_player: true,
         ...(canReplace ? { replace_playback: true } : {}),
-        ...(requireResume ? { resume: true } : savedPosition != null && !resume ? { resume: false } : {}),
+        ...(requireResume ? { resume: true } : savedPosition == null ? {}
+          // Flixtor resumes by default; Plex only when asked.
+          : provider === "plex" ? (resume ? { resume: true } : {}) : (!resume ? { resume: false } : {})),
       });
       if (result.status !== "requested" || !result.session_id) throw new Error("Unexpected Cast response.");
       openRemote(result.session_id);
@@ -84,13 +89,17 @@ export function ProviderCastControls({
     <div className={provider + "-direct-cast"}>
       <CastSelector label="Playback target" devices={receivers.data ?? []}
         value={selected?.registry_id ?? ""}
-        preferredId={receivers.data?.find(receiver => receiver.entity_id === preferred?.entity_id
-          && receiver.registry_id === preferred.registry_id)?.registry_id}
+        preferredId={preferredReceiver?.registry_id}
         onChange={id => setChoice(receivers.data?.find(receiver => receiver.registry_id === id) ?? null)}
         loading={receivers.loading} error={receivers.error} reload={receivers.reload}
         emptyMessage="No eligible Cast devices found." />
       {selected && !ready && !canReplace && (
-        <p className="hint">Stop playback on the receiver before casting.</p>
+        <p className="hint">{playing
+          ? selected.name + " is busy and can't be stopped from here. Stop it on the TV, then cast."
+          : selected.name + " isn't ready. Check that it's turned on, or choose another device."}</p>
+      )}
+      {choice === undefined && preferredReceiver && !fallback && (
+        <p className="hint">{preferredReceiver.name} is {deviceState(preferredReceiver.state).toLowerCase()}. Turn it on or choose another device.</p>
       )}
       {savedPosition != null && (
         <label><input type="checkbox" checked={resume} disabled={busy}

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { apiFetch, errorText } from "../api/client";
 import { useResource } from "../api/useResource";
-import { Loading, Notice } from "./ui";
+import { Loading, MINIMUM_SUPERVISOR, Notice } from "./ui";
 
 type Account = {
   enabled: boolean;
@@ -109,7 +109,7 @@ export default function FlixtorSettings() {
       <Notice message={error} retry={reload} />
       {data?.can_manage === true && <AccountForm initial={data} />}
       {data?.can_manage === false && <p className="hint">
-        A Home Assistant administrator can manage this account through Ingress when Supervisor 2026.10.2 or later is verified.
+        A Home Assistant administrator can manage this account through Ingress when Supervisor {MINIMUM_SUPERVISOR} or later is verified.
       </p>}
     </section>
   );

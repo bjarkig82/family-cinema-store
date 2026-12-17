@@ -927,6 +927,14 @@ td button {
   width: 100%;
   max-width: 100%;
 }
+.disclosure-mark {
+  margin-inline-start: 2px;
+  font-size: 0.8em;
+}
+.watch-tv-empty strong {
+  display: block;
+  margin-bottom: 4px;
+}
 .watch-tv-panel {
   margin-block: 12px;
   padding: 14px;
@@ -1249,10 +1257,9 @@ dialog > .button-row {
   .storage .split {
     gap: 8px;
   }
-  table th:nth-child(3),
-  table td:nth-child(3),
-  table th:nth-child(5),
-  table td:nth-child(5) {
+  /* Hide by meaning, not position: viewers have no selection column. */
+  table .col-type,
+  table .col-date {
     display: none;
   }
   td .button-row {

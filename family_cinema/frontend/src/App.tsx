@@ -13,7 +13,7 @@ import { BrowseHistory, useResetScroll } from "./browseHistory";
 import { resolveTheme, embeddingTheme, type Theme } from "./theme";
 import { syncTitleRoute } from "./titleLinks";
 import type { PublicSettings } from "./types";
-import { Icon, Loading, Notice, type IconName } from "./components/ui";
+import { Empty, ErrorBoundary, Heading, Icon, Loading, Notice, ProfileContext, type IconName } from "./components/ui";
 import { createPlexCache } from "./components/PlexDirectCast";
 import Discover from "./pages/Discover";
 import TitleDetails from "./pages/TitleDetails";
@@ -33,8 +33,31 @@ const nav: [string, string, IconName][] = [
   ["/now-playing", "Now Playing", "cast"],
   ["/settings", "Settings", "settings"],
 ];
-function Shell({ isAdmin, canManageAgeLimits, profileScope }: {
+function PageError() {
+  return (
+    <section>
+      <Empty icon="warning" title="This page couldn't be shown">
+        Something went wrong while showing this page. Your watchlist, history and library are safe.{" "}
+        <button type="button" className="primary" onClick={() => window.location.reload()}>Reload page</button>{" "}
+        <Link to="/">Back to Discover</Link>
+      </Empty>
+    </section>
+  );
+}
+function ManagedSettings() {
+  return (
+    <section>
+      <Heading icon="settings" title="Settings" />
+      <Empty icon="shield" title="Settings are managed by your household admin">
+        A Home Assistant administrator sets up providers, storage and age limits for everyone.{" "}
+        <Link to="/">Back to Discover</Link>
+      </Empty>
+    </section>
+  );
+}
+function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, reconnect }: {
   isAdmin: boolean; canManageAgeLimits: boolean; profileScope: string;
+  connectionError?: string; reconnect: () => void;
 }) {
   const [plexCache] = useState(() => createPlexCache(profileScope));
   const [pollSync, setPollSync] = useState(false);
@@ -139,7 +162,9 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope }: {
         </nav>
       </aside>
       <main id="main-content" tabIndex={-1}>
-        <Notice message={settings.error} retry={settings.reload} />
+        <Notice message={connectionError && "Lost connection to Home Assistant. Retrying…"} retry={reconnect} />
+        <Notice message={connectionError ? undefined : settings.error} retry={settings.reload} />
+        <ErrorBoundary key={location.pathname} fallback={<PageError />}>
         <Routes>
           <Route
             path="/"
@@ -157,6 +182,7 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope }: {
             element={
               <TitleDetails
                 key={location.pathname}
+                configured={settings.data?.provider_keys.tmdb}
                 plexCache={plexCache}
                 preferred={settings.data?.preferred_receiver}
               />
@@ -192,16 +218,20 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope }: {
                 <Settings settings={settings.data} loading={settings.loading} reload={settings.reload} canManageAgeLimits={canManageAgeLimits} />
             }
           />}
+          {!isAdmin && <Route path="/settings" element={<ManagedSettings />} />}
           <Route
             path="*"
             element={
               <section>
-                <h1>Page not found</h1>
-                <Link to="/">Back to Discover</Link>
+                <Heading title="Page not found" />
+                <Empty icon="search" title="There's nothing here">
+                  The link may be out of date. <Link to="/">Back to Discover</Link>
+                </Empty>
               </section>
             }
           />
         </Routes>
+        </ErrorBoundary>
       </main>
     </div>
   );
@@ -217,17 +247,21 @@ function SignedInShell() {
     window.addEventListener("focus", profile.reload);
     return () => window.removeEventListener("focus", profile.reload);
   }, [profile.reload]);
-  if (profile.error || !profile.data) {
+  // A failed poll keeps the app and the visitor's place; only a first load blocks.
+  if (!profile.data) {
     return <main id="main-content">
       {profile.error ? <Notice message={profile.error} retry={profile.reload} /> : <Loading />}
     </main>;
   }
   const profileScope = `${profile.data.id}:${profile.data.is_admin}:${profile.data.age_limit ?? ""}`;
   return (
-    <BrowseHistory key={profileScope}>
-      <Shell profileScope={profileScope} isAdmin={profile.data.is_admin}
-        canManageAgeLimits={profile.data.is_admin && profile.data.can_manage_age_limits !== false} />
-    </BrowseHistory>
+    <ProfileContext.Provider value={{ isAdmin: profile.data.is_admin }}>
+      <BrowseHistory key={profileScope}>
+        <Shell profileScope={profileScope} isAdmin={profile.data.is_admin}
+          canManageAgeLimits={profile.data.is_admin && profile.data.can_manage_age_limits !== false}
+          connectionError={profile.error} reconnect={profile.reload} />
+      </BrowseHistory>
+    </ProfileContext.Provider>
   );
 }
 export default function App() {

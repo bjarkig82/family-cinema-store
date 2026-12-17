@@ -148,9 +148,12 @@ function ResumeDialog({ entry, preferred, close }: {
         retry={() => { library.reload(); flixtor.reload(); }} />}
       <div className="button-row">
         <button type="button" onClick={close} disabled={busy}>Close</button>
-        {noSource && title.kind === "movie" && (
-          <BrowseTitleLink to={"/title/" + titlePath(title)} item={"history:" + key}>
-            View streaming options
+        {!busy && (
+          // Always leave a way out: the title page lists every source, with the episode preselected.
+          <BrowseTitleLink to={"/title/" + titlePath(title) + ("series" in entry.ref
+            ? "?" + new URLSearchParams({ season: String(entry.ref.season), episode: String(entry.ref.episode) }) : "")}
+            item={"history:" + key}>
+            Choose another way to watch
           </BrowseTitleLink>
         )}
       </div>
