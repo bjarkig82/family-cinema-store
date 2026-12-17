@@ -55,6 +55,14 @@ export interface Catalogue {
   limitations: string[];
   attribution: Attribution;
 }
+export interface CertificationOptions {
+  region: string;
+  options: { label: string; order: number }[];
+}
+export interface LanguageOption {
+  code: string;
+  name: string;
+}
 export interface Rating {
   source: string;
   kind: string;

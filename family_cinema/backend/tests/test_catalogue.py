@@ -7,6 +7,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from family_cinema.main import create_app
+from family_cinema.models import CatalogueDetailRecord, Rating
+from family_cinema.providers.commonsense import CommonSenseAdapter
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -93,6 +95,134 @@ def test_discover_maps_tv_year_and_sort(configured):
     assert request.url.params["sort_by"] == "first_air_date.asc"
 
 
+def test_discover_forwards_genre_union_language_and_runtime(configured):
+    client, requests, _ = configured
+    response = client.get("/api/catalogue", params=[
+        ("page", "2"), ("genres", "35"), ("genres", "80"), ("genre", "18"),
+        ("original_language", "is"), ("max_runtime_minutes", "90"),
+    ])
+    assert response.is_success, response.text
+    params = requests[-1].url.params
+    assert params["with_genres"] == "35|80|18"
+    assert params["with_original_language"] == "is"
+    assert params["with_runtime.gte"] == "1"
+    assert params["with_runtime.lte"] == "90"
+
+
+@pytest.fixture
+def advanced_catalogue(settings):
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        path = request.url.path
+        if path == "/3/configuration/languages":
+            return httpx.Response(200, json=[{"iso_639_1": "is", "english_name": "Icelandic"}])
+        if path == "/3/certification/movie/list":
+            return httpx.Response(200, json={"certifications": {"US": [
+                {"certification": "R", "order": 4}, {"certification": "PG", "order": 2},
+                {"certification": "G", "order": 1}, {"certification": "NR", "order": 0},
+            ]}})
+        if path == "/3/certification/tv/list":
+            return httpx.Response(200, json={"certifications": {"US": [
+                {"certification": "TV-PG", "order": 4}, {"certification": "TV-G", "order": 3},
+            ]}})
+        if path == "/3/discover/tv":
+            return httpx.Response(200, json=fixture("tv"))
+        if path == "/3/tv/41":
+            return httpx.Response(200, json={**fixture("tv_detail"), "content_ratings": {
+                "results": [{"iso_3166_1": "US", "rating": "TV-PG"}],
+            }})
+        if path in ("/3/search/movie", "/3/discover/movie"):
+            page = fixture("movies")
+            first, second = page["results"]
+            page["results"] = [
+                {**first, "genre_ids": [18], "original_language": "is"},
+                {**second, "genre_ids": [35], "original_language": "is"},
+                {**first, "id": 43, "original_language": "en"},
+                {**first, "id": 44, "original_language": "is"},
+                {**first, "id": 45, "original_language": "is"},
+            ]
+            return httpx.Response(200, json=page)
+        if path.startswith("/3/movie/"):
+            ident = int(path.rsplit("/", 1)[1])
+            us, icelandic, runtime = {
+                41: ("PG", "12", 97), 42: ("R", "16", 70), 43: ("G", "6", 110),
+                44: (None, None, 60), 45: ("Mystery rating", "Unknown", 60),
+            }[ident]
+            detail = {**fixture("movie_detail"), "id": ident, "runtime": runtime}
+            detail["release_dates"] = {"results": [
+                {"iso_3166_1": code, "release_dates": [{"type": 3, "certification": label}]}
+                for code, label in (("US", us), ("IS", icelandic), ("GB", "U")) if label is not None
+            ]}
+            return httpx.Response(200, json=detail)
+        pytest.fail(f"Unexpected provider path: {path}")
+
+    def age(ref, _):
+        return [Rating(source="common_sense_media", kind="age_guidance", status="known",
+                       recommended_age=12 if ref.tmdb_id == 41 else 6)]
+
+    with TestClient(create_app(settings, tmdb_transport=httpx.MockTransport(handle),
+                               rating_adapters=[CommonSenseAdapter(lookup=age)])) as client:
+        client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-tmdb-token"})
+        yield client, requests
+
+
+def test_regional_rating_options_and_native_movie_browse(advanced_catalogue):
+    client, requests = advanced_catalogue
+    fallback = client.get("/api/catalogue/certifications", params={"kind": "movie"}).json()
+    assert fallback["region"] == "IS"
+    assert [option["label"] for option in fallback["options"]] == ["L", "6", "9", "12", "14", "16", "18"]
+    assert client.get("/api/catalogue/languages").json() == [{"code": "is", "name": "Icelandic"}]
+    client.patch("/api/settings", json={"region": "US"})
+    scale = client.get("/api/catalogue/certifications", params={"kind": "movie"}).json()
+    assert [option["label"] for option in scale["options"]] == ["G", "PG", "R"]
+    page = client.get("/api/catalogue", params={"page": 2, "max_certification": "PG"}).json()
+    assert [item["ref"]["tmdb_id"] for item in page["items"]] == [41, 43]
+    assert sum(r.url.path == "/3/certification/movie/list" for r in requests) == 1
+    movie_query = next(r.url.params for r in requests if r.url.path == "/3/discover/movie")
+    assert movie_query["region"] == movie_query["certification_country"] == "US"
+    assert movie_query["certification.lte"] == "PG"
+
+
+def test_tv_content_rating_and_unsupported_region(advanced_catalogue):
+    client, requests = advanced_catalogue
+    client.patch("/api/settings", json={"region": "US"})
+    for rating, count in [("TV-G", 0), ("TV-PG", 1)]:
+        response = client.get("/api/catalogue", params={"kind": "tv", "max_certification": rating})
+        assert response.is_success, response.text
+        assert len(response.json()["items"]) == count
+    assert sum(r.url.path == "/3/tv/41" for r in requests) == 1
+    assert all("certification.lte" not in r.url.params for r in requests if r.url.path == "/3/discover/tv")
+    client.patch("/api/settings", json={"region": "GB"})
+    assert client.get("/api/catalogue/certifications", params={"kind": "tv"}).json() == {"region": "GB", "options": []}
+    response = client.get("/api/catalogue", params={"kind": "tv", "max_certification": "TV-PG"})
+    assert response.status_code == 422
+    assert "unavailable for GB" in response.json()["detail"]["message"]
+
+
+def test_title_search_combines_filters_and_preserves_unfiltered_totals(advanced_catalogue):
+    client, requests = advanced_catalogue
+    filters = [("page", "2"), ("q", "Shared Name"), ("genres", "18"), ("genres", "35"),
+               ("original_language", "is"), ("from_year", "2000"), ("to_year", "2020"),
+               ("max_certification", "12"), ("max_runtime_minutes", "97")]
+    response = client.get("/api/catalogue", params=filters)
+    assert response.is_success, response.text
+    page = response.json()
+    assert [item["ref"]["tmdb_id"] for item in page["items"]] == [41]
+    assert (page["total_pages"], page["total_results"]) == (7, 133)
+    assert any("results page" in note for note in page["limitations"])
+    stricter = client.get("/api/catalogue", params=[*filters, ("max_age", "10")]).json()
+    assert stricter["items"] == []
+    assert stricter["total_pages"] == 7
+    shorter = client.get("/api/catalogue", params=[*filters[:-1], ("max_runtime_minutes", "96")]).json()
+    assert shorter["items"] == []
+    assert sum(r.url.path == "/3/movie/41" for r in requests) == 1
+    assert all(r.url.path != "/3/movie/43" for r in requests)
+    search_params = next(r.url.params for r in requests if r.url.path == "/3/search/movie")
+    assert set(search_params) == {"query", "page", "include_adult"}
+
+
 def test_search_filters_only_current_page_when_provider_has_no_filter(configured):
     client, requests, _ = configured
     response = client.get("/api/catalogue", params={
@@ -116,6 +246,23 @@ def test_search_forwards_exact_year(configured):
         })
         assert response.status_code == 200
         assert requests[-1].url.params[key] == "2011"
+
+
+def test_runtime_search_reuses_older_cached_details(configured):
+    client, requests, _ = configured
+    cached = client.get("/api/titles/movie/41").json()
+    cached.pop("certifications")
+    with client.app.state.session_factory() as session:
+        record = session.get(CatalogueDetailRecord, ("tmdb", "movie", 41))
+        record.payload = json.dumps(cached)
+        session.commit()
+
+    response = client.get("/api/catalogue", params={
+        "q": "Shared Name", "page": 2, "from_year": 2001, "to_year": 2001, "max_runtime_minutes": 97,
+    })
+    assert response.is_success, response.text
+    assert [item["ref"]["tmdb_id"] for item in response.json()["items"]] == [41]
+    assert [request.url.path for request in requests] == ["/3/movie/41", "/3/search/movie"]
 
 
 def test_external_ratings_filters_have_explicit_limit_not_tmdb_substitution(configured):
@@ -172,6 +319,8 @@ def test_episode_keys_are_series_season_and_episode_and_specials_are_valid(confi
 @pytest.mark.parametrize("params", [
     {"kind": "person"}, {"page": 0}, {"page": 501}, {"from_year": 2020, "to_year": 2019},
     {"min_rating": 11}, {"max_age": -1}, {"genre": 0}, {"sort": "unsafe"}, {"unexpected": "x"},
+    {"kind": "tv", "max_runtime_minutes": 90}, {"max_runtime_minutes": 0},
+    {"original_language": "en-US"}, {"genres": [18, 0]},
 ])
 def test_invalid_query_rejected(client, params):
     assert client.get("/api/catalogue", params=params).status_code == 422

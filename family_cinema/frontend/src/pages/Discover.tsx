@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useResource } from "../api/useResource";
-import { type Catalogue, type Kind, type ReceiverSelection } from "../types";
+import { type Catalogue, type CertificationOptions, type Kind, type LanguageOption, type ReceiverSelection } from "../types";
 import DiscoverGrid from "../components/DiscoverGrid";
 import { ContinueWatching } from "../components/WatchHistoryEntries";
 import "./discover.css";
@@ -52,12 +52,16 @@ const genres: { [K in Kind]: [number, string][] } = {
 };
 const initial = {
   q: "",
-  genre: "",
-  year: "",
+  genres: [] as number[],
+  fromYear: "",
+  toYear: "",
+  language: "",
+  runtime: "",
+  certification: "",
   age: "",
   score: "",
   source: "imdb",
-  sort: "popularity.desc",
+  sort: "",
 };
 export default function Discover({ configured, ageFilterAvailable = false, preferred }: {
   configured?: boolean;
@@ -68,76 +72,97 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
   const [filters, setFilters] = useState(initial);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const change = (key: keyof typeof initial, value: string) => {
-    setFilters((old) => ({
-      ...old,
-      [key]: value,
-      ...(key === "source" ? { score: "" } : {}),
-    }));
+  const [loadLanguages, setLoadLanguages] = useState(false);
+  const change = (values: Partial<typeof initial>) => {
+    setFilters((old) => ({ ...old, ...values }));
     setPage(1);
   };
+  const textQuery = search.trim();
   useEffect(() => {
+    if (filters.q === textQuery) return;
     const timer = setTimeout(() => {
-      setFilters((old) => (old.q === search ? old : { ...old, q: search }));
+      setFilters((old) => ({ ...old, q: textQuery }));
       setPage(1);
     }, 250);
     return () => clearTimeout(timer);
-  }, [search]);
-  const query = new URLSearchParams({
-    kind,
-    page: String(page),
-    sort: filters.sort,
-  });
+  }, [filters.q, textQuery]);
+  const certifications = useResource<CertificationOptions>(configured ? "catalogue/certifications?kind=" + kind : null);
+  const languages = useResource<LanguageOption[]>(configured && loadLanguages ? "catalogue/languages" : null);
+  const choices = [...commonGenres, ...genres[kind]].sort((a, b) => a[1].localeCompare(b[1]));
+  const certificationOptions = certifications.data?.options ?? [];
+  const region = certifications.data?.region;
+  const selectedCertification = certificationOptions.find(({ label }) => label === filters.certification)?.label ?? "";
+  const sort = filters.sort || (filters.q ? "" : "popularity.desc");
+  const runtime = Number(filters.runtime);
+  const query = new URLSearchParams({ kind, page: String(page) });
   for (const [key, value] of Object.entries({
-    q: filters.q.trim(),
-    genre: filters.genre,
-    from_year: filters.year,
-    to_year: filters.year,
+    q: filters.q,
+    sort,
+    from_year: filters.fromYear,
+    to_year: filters.toYear,
+    original_language: filters.language,
+    max_runtime_minutes: kind === "movie" && filters.runtime ? String(runtime) : "",
+    max_certification: selectedCertification,
     max_age: ageFilterAvailable ? filters.age : "",
     min_rating: filters.score,
     rating_source: filters.source,
   }))
     if (value) query.set(key, value);
-  const invalidYear = !!filters.year && !/^[1-9]\d{3}$/.test(filters.year);
+  for (const genre of filters.genres) query.append("genres", String(genre));
+  const invalidYear = [filters.fromYear, filters.toYear].some((year) => year && !/^[1-9]\d{3}$/.test(year));
+  const reversedYears = filters.fromYear && filters.toYear && Number(filters.fromYear) > Number(filters.toYear);
+  const invalidRuntime = kind === "movie" && filters.runtime &&
+    (!Number.isInteger(runtime) || runtime < 1 || runtime > 2147483647);
   const invalidScore =
     !!filters.score &&
     (Number(filters.score) < 0 ||
       Number(filters.score) > (filters.source === "imdb" ? 10 : 100));
   const validation = invalidYear
-    ? "Enter a four-digit year."
-    : invalidScore
-      ? "Enter a score within the selected source’s scale."
-      : "";
+    ? "Enter four-digit years."
+    : reversedYears ? "The start year must be at or before the end year."
+    : invalidRuntime ? "Enter a valid runtime in whole minutes."
+    : invalidScore ? "Enter a score within the selected source’s scale." : "";
   const list = useResource<Catalogue>(
     configured === true && !validation ? "catalogue?" + query : null,
   );
   const title = filters.q
     ? "Search results"
-    : filters.sort.startsWith("release_date")
+    : sort.startsWith("release_date")
       ? "By release date"
-      : filters.sort === "popularity.desc"
+      : sort === "popularity.desc"
         ? "Popular now"
         : "Browse titles";
+  const selectedLanguage = languages.data?.find(({ code }) => code === filters.language)?.name ?? filters.language;
+  const activeFilters = [
+    ...choices.filter(([id]) => filters.genres.includes(id)).map(([, label]) => label),
+    filters.fromYear && filters.toYear ? `${filters.fromYear}–${filters.toYear}`
+      : filters.fromYear ? `From ${filters.fromYear}` : filters.toYear ? `Through ${filters.toYear}` : "",
+    selectedLanguage,
+    kind === "movie" && filters.runtime ? `Up to ${filters.runtime} min` : "",
+    selectedCertification ? `${region} · ${selectedCertification} or lower` : "",
+    ageFilterAvailable && filters.age ? `Common Sense age ${filters.age} or lower` : "",
+    filters.score ? `Minimum ${filters.source === "imdb" ? "IMDb" : filters.source === "rotten_tomatoes_critic" ? "RT critics" : "RT audience"} score ${filters.score}` : "",
+  ].filter(Boolean);
   return (
     <section className="discover-page">
       <div className="discover-header">
-      <Heading
-        title="Discover"
-        sub="Find something great for family movie night"
-      />
-      <div className="search-field">
-        <Icon name="search" />
-        <input
-          type="search"
-          aria-label="Search titles"
-          placeholder="Search movies and TV shows…"
-          maxLength={200}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
+        <Heading
+          title="Discover"
+          sub="Find something great for family movie night"
         />
+        <div className="search-field">
+          <Icon name="search" />
+          <input
+            type="search"
+            aria-label="Search titles"
+            placeholder="Search movies and TV shows…"
+            maxLength={200}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
       </div>
-      </div>
-      {!search.trim() && <ContinueWatching preferred={preferred} />}
+      {!textQuery && <ContinueWatching preferred={preferred} />}
       <div className="browse-toolbar">
         <div className="segmented">
           {(["movie", "tv"] as const).map((k) => (
@@ -146,8 +171,9 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
               key={k}
               aria-pressed={k === kind}
               onClick={() => {
+                if (k === kind) return;
                 setKind(k);
-                change("genre", "");
+                change({ genres: [], certification: "", runtime: "" });
               }}
             >
               <Icon name={k === "movie" ? "film" : "tv"} />
@@ -157,28 +183,26 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
         </div>
         <div className="filters">
           <label>
-            Genre
+            Maximum content rating{region ? ` (${region})` : ""}
             <select
-              value={filters.genre}
-              onChange={(e) => change("genre", e.target.value)}
+              value={selectedCertification}
+              disabled={certificationOptions.length === 0}
+              onChange={(e) => change({ certification: e.target.value })}
             >
-              <option value="">All genres</option>
-              {[...commonGenres, ...genres[kind]]
-                .sort((a, b) => a[1].localeCompare(b[1]))
-                .map(([id, name]) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
+              <option value="">{certifications.loading ? "Loading ratings…" : "Any content rating"}</option>
+              {certificationOptions.map(({ label }) => (
+                <option key={label} value={label}>{label} or lower</option>
+              ))}
             </select>
           </label>
-          <AgeFilter available={ageFilterAvailable} value={filters.age} onChange={(v) => change("age", v)} />
+          <AgeFilter available={ageFilterAvailable} value={filters.age} onChange={(age) => change({ age })} />
           <label>
             Sort
             <select
-              value={filters.sort}
-              onChange={(e) => change("sort", e.target.value)}
+              value={filters.sort || (textQuery ? "" : "popularity.desc")}
+              onChange={(e) => change({ sort: e.target.value })}
             >
+              {textQuery && <option value="">Relevance</option>}
               <option value="popularity.desc">Popular</option>
               <option value="release_date.desc">Newest first</option>
               <option value="release_date.asc">Oldest first</option>
@@ -186,58 +210,108 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
             </select>
           </label>
         </div>
-      <details className="more-filters">
-        <summary>
-          <Icon name="sliders" />
-          More filters
-        </summary>
-        <div className="form-fields">
-          <label>
-            Year
-            <input
-              type="number"
-              min="1000"
-              max="9999"
-              placeholder="Any year"
-              value={filters.year}
-              onChange={(e) => change("year", e.target.value)}
-            />
-          </label>
-          <label>
-            Score source
-            <select
-              value={filters.source}
-              onChange={(e) => change("source", e.target.value)}
-            >
-              <option value="imdb">IMDb</option>
-              <option value="rotten_tomatoes_critic">RT critics</option>
-              <option value="rotten_tomatoes_audience">RT audience</option>
-            </select>
-          </label>
-          <label>
-            Minimum score
-            <input
-              type="number"
-              min="0"
-              max={filters.source === "imdb" ? 10 : 100}
-              step="0.1"
-              placeholder="Any score"
-              value={filters.score}
-              onChange={(e) => change("score", e.target.value)}
-            />
-          </label>
-          <button
-            onClick={() => {
-              setSearch("");
-              setFilters(initial);
-              setPage(1);
-            }}
-          >
-            Clear filters
+        <details className="more-filters" onToggle={(e) => { if (e.currentTarget.open) setLoadLanguages(true); }}>
+          <summary>
+            <Icon name="sliders" />
+            More filters
+          </summary>
+          <div className="form-fields">
+            <fieldset className="discover-genres">
+              <legend>Genres (match any)</legend>
+              <div className="discover-genre-options">
+                {choices.map(([id, name]) => (
+                  <label key={id}>
+                    <input
+                      type="checkbox"
+                      checked={filters.genres.includes(id)}
+                      onChange={(e) => change({ genres: e.target.checked
+                        ? [...filters.genres, id]
+                        : filters.genres.filter((genre) => genre !== id) })}
+                    />
+                    {name}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <label>
+              From year
+              <input
+                type="number"
+                min="1000"
+                max="9999"
+                value={filters.fromYear}
+                onChange={(e) => change({ fromYear: e.target.value })}
+              />
+            </label>
+            <label>
+              Through year
+              <input
+                type="number"
+                min="1000"
+                max="9999"
+                value={filters.toYear}
+                onChange={(e) => change({ toYear: e.target.value })}
+              />
+            </label>
+            <label>
+              Original language
+              <select value={filters.language} disabled={!languages.data?.length}
+                onChange={(e) => change({ language: e.target.value })}>
+                <option value="">{languages.loading ? "Loading languages…" : "Any language"}</option>
+                {languages.data?.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
+              </select>
+            </label>
+            {languages.error && <Notice message="Original language options could not be loaded." retry={languages.reload} />}
+            {kind === "movie" && (
+              <label>
+                Maximum runtime (minutes)
+                <input type="number" min="1" max="2147483647" value={filters.runtime}
+                  onChange={(e) => change({ runtime: e.target.value })} />
+              </label>
+            )}
+            <label>
+              Score source
+              <select
+                value={filters.source}
+                onChange={(e) => change({ source: e.target.value, score: "" })}
+              >
+                <option value="imdb">IMDb</option>
+                <option value="rotten_tomatoes_critic">RT critics</option>
+                <option value="rotten_tomatoes_audience">RT audience</option>
+              </select>
+            </label>
+            <label>
+              Minimum score
+              <input
+                type="number"
+                min="0"
+                max={filters.source === "imdb" ? 10 : 100}
+                step="0.1"
+                placeholder="Any score"
+                value={filters.score}
+                onChange={(e) => change({ score: e.target.value })}
+              />
+            </label>
+          </div>
+        </details>
+      </div>
+      {configured && !certifications.loading && certificationOptions.length === 0 && (
+        certifications.error
+          ? <Notice message="Content rating options could not be loaded." retry={certifications.reload} />
+          : region && <p className="hint">Content rating filters are unavailable for {region}.</p>
+      )}
+      {(activeFilters.length > 0 || textQuery || filters.sort) && (
+        <div className="discover-active-filters">
+          {activeFilters.length > 0 && (
+            <ul aria-label="Active filters">
+              {activeFilters.map((filter) => <li key={filter}>{filter}</li>)}
+            </ul>
+          )}
+          <button type="button" onClick={() => { setSearch(""); setFilters(initial); setPage(1); }}>
+            Clear all
           </button>
         </div>
-      </details>
-      </div>
+      )}
       <h2 className="section-heading">
         <Icon name="trend" />
         {title}
@@ -259,7 +333,9 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
             <DiscoverGrid items={list.data.items} />
           ) : (
             <Empty icon="search" title="No matching titles">
-              Try a different search or adjust your filters.
+              {page < Math.min(500, list.data.total_pages)
+                ? "No matches on this page. Try the next page or adjust your filters."
+                : "Try a different search or adjust your filters."}
             </Empty>
           )}
           {list.data.limitations.map((note) => (

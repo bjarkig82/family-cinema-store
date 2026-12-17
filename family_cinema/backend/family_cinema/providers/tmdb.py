@@ -5,15 +5,16 @@ objects in public responses. Search/discover limitations are surfaced explicitly
 """
 import re
 from datetime import date
+from time import monotonic
 from typing import Annotated
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
-from ..catalogue import ProviderError, ProviderNotFound, ProviderRateLimited, ProviderUnauthorized
+from ..catalogue import PAGE_FILTER_LIMITATION, ProviderError, ProviderNotFound, ProviderRateLimited, ProviderUnauthorized
 from ..models import (
-    Attribution, CatalogueQuery, Credit, EpisodeRef, EpisodeSummary, ExternalIds, Genre,
-    Page, SeasonSummary, TitleDetail, TitleKind, TitleRef, TitleSummary,
+    Attribution, CatalogueQuery, CertificationOption, Credit, EpisodeRef, EpisodeSummary, ExternalIds, Genre,
+    LanguageOption, Page, SeasonSummary, TitleDetail, TitleKind, TitleRef, TitleSummary,
 )
 
 from ..ratings import certification_label
@@ -28,6 +29,13 @@ TMDB_ATTRIBUTION = Attribution(
 PositiveInt = Annotated[int, Field(gt=0)]
 NonnegativeInt = Annotated[int, Field(ge=0)]
 Vote = Annotated[float, Field(ge=0, le=10)]
+OPTIONS_TTL_SECONDS = 24 * 60 * 60
+
+
+class TMDBOptionsCache:
+    def __init__(self):
+        self.certifications: dict[TitleKind, tuple[float, dict[str, list[CertificationOption]]]] = {}
+        self.languages: tuple[float, list[LanguageOption]] | None = None
 
 
 class WireModel(BaseModel):
@@ -37,6 +45,22 @@ class WireModel(BaseModel):
 class WireGenre(WireModel):
     id: PositiveInt
     name: str
+
+
+class WireCertification(WireModel):
+    certification: str
+    order: NonnegativeInt
+    meaning: str = ""
+
+
+class WireCertifications(WireModel):
+    certifications: dict[str, list[WireCertification]]
+
+
+class WireLanguage(WireModel):
+    iso_639_1: str = Field(pattern=r"^[a-z]{2}$")
+    english_name: str
+    name: str = ""
 
 
 class WireExternalIds(WireModel):
@@ -70,6 +94,7 @@ class WireTitle(WireModel):
     name: str | None = None
     original_title: str | None = None
     original_name: str | None = None
+    original_language: str | None = None
     overview: str | None = None
     release_date: str | None = None
     first_air_date: str | None = None
@@ -238,9 +263,9 @@ def normalize_detail(raw: WireTitle, ref: TitleRef) -> TitleDetail:
 
 
 def search_page_filters(items: list[TitleSummary], query: CatalogueQuery, limitations: list[str]) -> list[TitleSummary]:
-    if query.genre is not None:
-        items = [item for item in items if query.genre in item.genre_ids]
-        limitations.append("genre: title search filters only the returned page; totals are unfiltered.")
+    genres = set(query.selected_genres)
+    if genres:
+        items = [item for item in items if genres.intersection(item.genre_ids)]
     if query.from_year is not None or query.to_year is not None:
         items = [
             item for item in items
@@ -248,8 +273,8 @@ def search_page_filters(items: list[TitleSummary], query: CatalogueQuery, limita
             and (query.from_year is None or item.year >= query.from_year)
             and (query.to_year is None or item.year <= query.to_year)
         ]
-        if query.from_year != query.to_year:
-            limitations.append("year range: title search filters only the returned page; totals are unfiltered.")
+    if genres or query.original_language or query.from_year != query.to_year:
+        limitations.append(PAGE_FILTER_LIMITATION)
     if query.sort:
         field, direction = query.sort.split(".")
         values = [item for item in items if getattr(item, field) is not None]
@@ -267,10 +292,11 @@ class TMDBProvider:
     provider = "tmdb"
 
     def __init__(self, token: SecretStr, *, transport: httpx.BaseTransport | None = None,
-                 budget: ProviderBudget | None = None):
+                 budget: ProviderBudget | None = None, options_cache: TMDBOptionsCache | None = None):
         self._token = token
         self._budget = budget
         self._transport = transport
+        self._options_cache = options_cache if options_cache is not None else TMDBOptionsCache()
 
     def _get(self, path: str, params: dict | None = None):
         budget = self._budget or ProviderBudget()
@@ -308,7 +334,54 @@ class TMDBProvider:
             return {"status": "unavailable", "message": "TMDB could not confirm the connection. Try again later."}
         return {"status": "connected", "message": "TMDB connection successful."}
 
-    def search(self, query: CatalogueQuery) -> Page[TitleSummary]:
+    def certification_scales(self, kind: TitleKind) -> dict[str, list[CertificationOption]]:
+        cached = self._options_cache.certifications.get(kind)
+        if cached is not None and cached[0] > monotonic():
+            return cached[1]
+        try:
+            raw = WireCertifications.model_validate(self._get(f"certification/{kind}/list"))
+        except ValidationError:
+            raise ProviderError() from None
+        scales = {}
+        for region, entries in raw.certifications.items():
+            if not re.fullmatch(r"[A-Z]{2}", region):
+                continue
+            options = {}
+            for entry in sorted(entries, key=lambda row: (row.order, row.certification), reverse=True):
+                label = certification_label(entry.certification)
+                if label is None or label.casefold() in {"exempt", "unclassified", "not classified", "not yet rated", "no rating"}:
+                    continue
+                if entry.meaning.strip().casefold().startswith("exempt"):
+                    continue
+                # Keep the most restrictive rank if TMDB lists the same label twice.
+                options.setdefault(label.casefold(), CertificationOption(label=label, order=entry.order))
+            scales[region] = sorted(options.values(), key=lambda option: (option.order, option.label))
+        self._options_cache.certifications[kind] = (monotonic() + OPTIONS_TTL_SECONDS, scales)
+        return scales
+
+    def languages(self) -> list[LanguageOption]:
+        cached = self._options_cache.languages
+        if cached is not None and cached[0] > monotonic():
+            return cached[1]
+        raw = self._get("configuration/languages")
+        if not isinstance(raw, list):
+            raise ProviderError()
+        options = {}
+        for entry in raw:
+            try:
+                language = WireLanguage.model_validate(entry)
+            except ValidationError:
+                continue
+            name = language.english_name.strip() or language.name.strip()
+            if name:
+                options[language.iso_639_1] = LanguageOption(code=language.iso_639_1, name=name)
+        languages = sorted(options.values(), key=lambda option: (option.name.casefold(), option.code))
+        if not languages:
+            raise ProviderError()
+        self._options_cache.languages = (monotonic() + OPTIONS_TTL_SECONDS, languages)
+        return languages
+
+    def search(self, query: CatalogueQuery, *, movie_certification: tuple[str, str] | None = None) -> Page[TitleSummary]:
         params = {"page": str(query.page), "include_adult": "false"}
         date_field = "primary_release_date" if query.kind == "movie" else "first_air_date"
         if query.q:
@@ -319,8 +392,17 @@ class TMDBProvider:
                 params[year_field] = str(query.from_year)
         else:
             path = f"discover/{query.kind}"
-            if query.genre is not None:
-                params["with_genres"] = str(query.genre)
+            genres = query.selected_genres
+            if genres:
+                params["with_genres"] = "|".join(map(str, genres))
+            if query.original_language is not None:
+                params["with_original_language"] = query.original_language
+            if query.max_runtime_minutes is not None:
+                params["with_runtime.gte"] = "1"
+                params["with_runtime.lte"] = str(query.max_runtime_minutes)
+            if movie_certification is not None:
+                region, label = movie_certification
+                params.update({"region": region, "certification_country": region, "certification.lte": label})
             if query.from_year is not None:
                 params[f"{date_field}.gte"] = f"{query.from_year:04}-01-01"
             if query.to_year is not None:
@@ -331,7 +413,8 @@ class TMDBProvider:
             raw = WirePage.model_validate(self._get(path, params))
             if raw.page != query.page:
                 raise ValueError("Mismatched page")
-            items = [normalize_summary(item, query.kind) for item in raw.results]
+            items = [normalize_summary(item, query.kind) for item in raw.results
+                     if not query.q or query.original_language is None or item.original_language == query.original_language]
             limitations = []
             if raw.total_pages > 500:
                 limitations.append("TMDB allows requests for pages 1–500; provider totals are preserved.")

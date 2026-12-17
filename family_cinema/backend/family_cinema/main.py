@@ -47,6 +47,7 @@ from .providers.commonsense import CommonSenseSync, PROVIDER as COMMON_SENSE, pu
 from .providers.flixtor import FlixtorService
 from .providers.plex import PlexClient
 from .providers.screenwise import ScreenwiseClient
+from .providers.tmdb import TMDBOptionsCache
 from .providers.imdb_snapshot import IMDbSnapshot
 from .imdb_cache import IMDbCacheService
 from .db import create_database, make_session_factory, migrate
@@ -150,6 +151,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     app.state.settings = settings
     app.state.omdb_transport = omdb_transport
     app.state.tmdb_transport = tmdb_transport
+    app.state.tmdb_options_cache = TMDBOptionsCache()
     app.state.rating_adapters = rating_adapters
     app.state.screenwise = ScreenwiseClient(screenwise_transport)
     app.state.availability_clock = availability_clock

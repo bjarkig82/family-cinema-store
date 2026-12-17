@@ -1,6 +1,6 @@
 """Normalized catalogue types and persisted household identity."""
 from datetime import UTC, date, datetime
-from typing import Generic, Literal, TypeVar
+from typing import Annotated, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, false
@@ -187,21 +187,46 @@ class CatalogueQuery(BaseModel):
     kind: TitleKind = "movie"
     q: str | None = Field(default=None, max_length=200)
     genre: int | None = Field(default=None, gt=0, le=2**31 - 1)
+    genres: list[Annotated[int, Field(gt=0, le=2**31 - 1)]] = Field(default_factory=list, max_length=32)
     from_year: int | None = Field(default=None, ge=1000, le=9999)
     to_year: int | None = Field(default=None, ge=1000, le=9999)
+    original_language: str | None = Field(default=None, pattern=r"^[a-z]{2}$")
+    max_runtime_minutes: int | None = Field(default=None, gt=0, le=2**31 - 1)
     sort: CatalogueSort | None = None
     page: int = Field(default=1, ge=1, le=500)
     min_rating: float | None = Field(default=None, ge=0, le=100)
     rating_source: RatingSelection = "imdb"
     max_age: int | None = Field(default=None, ge=0, le=18)
+    max_certification: str | None = Field(default=None, min_length=1, max_length=32)
+
+    @property
+    def selected_genres(self) -> list[int]:
+        return list(dict.fromkeys([*self.genres, *([self.genre] if self.genre is not None else [])]))
 
     @model_validator(mode="after")
-    def ordered_years(self):
+    def validate_filters(self):
         if self.from_year is not None and self.to_year is not None and self.from_year > self.to_year:
             raise ValueError("from_year must not exceed to_year")
         if self.min_rating is not None and self.rating_source == "imdb" and self.min_rating > 10:
             raise ValueError("IMDb ratings use a 0–10 scale")
+        if self.kind == "tv" and self.max_runtime_minutes is not None:
+            raise ValueError("The runtime filter applies to movies")
         return self
+
+
+class CertificationOption(BaseModel):
+    label: str
+    order: int
+
+
+class CertificationOptions(BaseModel):
+    region: str
+    options: list[CertificationOption]
+
+
+class LanguageOption(BaseModel):
+    code: str
+    name: str
 
 
 T = TypeVar("T")

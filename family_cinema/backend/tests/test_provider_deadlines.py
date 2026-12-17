@@ -48,6 +48,42 @@ def test_filtered_catalogue_shares_deadline_across_titles_and_sources(settings, 
         assert calls[-1] == ("/3/movie/42", 10)
 
 
+def test_content_filters_respect_provider_deadline_and_keep_checked_matches(settings, monkeypatch):
+    clock = 0
+    calls = []
+    monkeypatch.setattr(budget, "monotonic", lambda: clock)
+
+    def upstream(request):
+        nonlocal clock
+        path = request.url.path
+        calls.append(path)
+        if path == "/3/certification/movie/list":
+            clock += 4
+            return httpx.Response(200, json={"certifications": {}})
+        if path == "/3/search/movie":
+            clock += 7
+            return httpx.Response(200, json=fixture("movies"))
+        if path == "/3/movie/41":
+            clock += 6
+            movie = fixture("movie_detail")
+            movie["release_dates"] = {"results": [{"iso_3166_1": "IS", "release_dates": [
+                {"type": 3, "certification": "12"},
+            ]}]}
+            return httpx.Response(200, json=movie)
+        assert path == "/3/movie/42"
+        assert request.extensions["timeout"]["read"] == 3
+        clock += 4
+        return httpx.Response(200, json={**fixture("movie_detail"), "id": 42})
+
+    with TestClient(create_app(settings, tmdb_transport=httpx.MockTransport(upstream))) as client:
+        client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-tmdb"})
+        response = client.get("/api/catalogue", params={"page": 2, "q": "Shared Name", "max_certification": "12"})
+        assert response.is_success, response.text
+        assert [item["ref"]["tmdb_id"] for item in response.json()["items"]] == [41]
+        assert any("incomplete" in line for line in response.json()["limitations"])
+        assert calls == ["/3/certification/movie/list", "/3/search/movie", "/3/movie/41", "/3/movie/42"]
+
+
 def test_slow_stream_is_closed_and_incomplete_title_is_not_cached(settings, monkeypatch):
     clock = 0
     closed = Event()

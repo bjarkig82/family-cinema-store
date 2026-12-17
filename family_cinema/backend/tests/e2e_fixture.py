@@ -20,6 +20,10 @@ class CatalogueFixture:
     def respond(self, request):
         assert request.url.host == "api.themoviedb.org"
         assert request.headers["authorization"] == f"Bearer {self.expected_key}"
+        if request.url.path in ("/3/certification/movie/list", "/3/certification/tv/list"):
+            return httpx.Response(200, json={"certifications": {}})
+        if request.url.path == "/3/configuration/languages":
+            return httpx.Response(200, json=[{"iso_639_1": "en", "english_name": "English"}])
         if request.url.path in ("/3/search/movie", "/3/discover/movie"):
             page = fixture("movies")
             page["page"] = int(request.url.params["page"])

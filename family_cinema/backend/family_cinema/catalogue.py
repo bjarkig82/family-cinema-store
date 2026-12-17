@@ -7,8 +7,8 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from .models import (
-    CatalogueDetailRecord, CatalogueQuery, EpisodeRef, EpisodeSummary, Page, TitleDetail,
-    TitleRef, TitleSummary,
+    CatalogueDetailRecord, CatalogueQuery, CertificationOption, CertificationOptions, EpisodeRef,
+    EpisodeSummary, LanguageOption, Page, TitleDetail, TitleKind, TitleRef, TitleSummary,
 )
 
 
@@ -42,10 +42,29 @@ class ProviderRateLimited(ProviderError):
     http_status = 503
 
 
+class InvalidCertification(ProviderError):
+    code = "invalid_certification"
+    http_status = 422
+
+    def __init__(self, region: str, *, has_options: bool):
+        self.message = (f"Choose a content rating supported for {region}." if has_options
+                        else f"Content rating filters are unavailable for {region}.")
+
+
+# https://www.kvikmyndaskodun.is/aldursmerkingar/
+ICELANDIC_CERTIFICATIONS = tuple(
+    CertificationOption(label=label, order=order)
+    for order, label in enumerate(("L", "6", "9", "12", "14", "16", "18"))
+)
+PAGE_FILTER_LIMITATION = "Some filters check this results page. Page totals come from TMDB and may include other titles."
+
+
 class CatalogueProvider(Protocol):
     provider: str
 
-    def search(self, query: CatalogueQuery) -> Page[TitleSummary]: ...
+    def search(self, query: CatalogueQuery, *, movie_certification: tuple[str, str] | None = None) -> Page[TitleSummary]: ...
+    def certification_scales(self, kind: TitleKind) -> dict[str, list[CertificationOption]]: ...
+    def languages(self) -> list[LanguageOption]: ...
     def detail(self, ref: TitleRef) -> TitleDetail: ...
     def episodes(self, ref: TitleRef, season: int) -> list[EpisodeSummary]: ...
     def episode_detail(self, ref: EpisodeRef) -> EpisodeSummary: ...
@@ -61,8 +80,63 @@ class CatalogueService:
             raise ProviderNotConfigured()
         return self.provider
 
-    def search(self, query: CatalogueQuery) -> Page[TitleSummary]:
-        return self._configured().search(query)
+    def certification_options(self, kind: TitleKind, region: str) -> CertificationOptions:
+        options, _ = self._certification_scale(kind, region)
+        return CertificationOptions(region=region, options=options)
+
+    def _certification_scale(self, kind: TitleKind, region: str) -> tuple[list[CertificationOption], bool]:
+        options = self._configured().certification_scales(kind).get(region, [])
+        if not options and region == "IS":
+            return list(ICELANDIC_CERTIFICATIONS), False
+        return options, bool(options)
+
+    def languages(self) -> list[LanguageOption]:
+        return self._configured().languages()
+
+    def search(self, query: CatalogueQuery, *, region: str | None = None) -> Page[TitleSummary]:
+        provider = self._configured()
+        selected = None
+        movie_certification = None
+        orders = {}
+        if query.max_certification is not None:
+            assert region is not None
+            options, native = self._certification_scale(query.kind, region)
+            orders = {option.label.casefold(): option.order for option in options}
+            selected = next((option for option in options
+                             if option.label.casefold() == query.max_certification.casefold()), None)
+            if selected is None:
+                raise InvalidCertification(region, has_options=bool(options))
+            if native and query.kind == "movie" and not query.q:
+                movie_certification = (region, selected.label)
+        page = (provider.search(query, movie_certification=movie_certification) if movie_certification
+                else provider.search(query))
+        runtime = query.max_runtime_minutes if query.q else None
+        if selected is None and runtime is None:
+            return page
+        items = []
+        incomplete = False
+        for item in page.items:
+            try:
+                detail = self.detail(item.ref, require_certifications=selected is not None)
+            except ProviderError:
+                incomplete = True
+                continue
+            if runtime is not None and (detail.runtime_minutes is None or detail.runtime_minutes > runtime):
+                continue
+            if selected is not None and region is not None:
+                label = (detail.certifications or {}).get(region, "")
+                order = orders.get(label.casefold())
+                if order is None or order > selected.order:
+                    continue
+            items.append(item)
+        limitations = [*page.limitations]
+        if selected is not None:
+            limitations.append(f"Content ratings use {region} classifications. Titles without a recognized rating are excluded.")
+        if PAGE_FILTER_LIMITATION not in limitations:
+            limitations.append(PAGE_FILTER_LIMITATION)
+        if incomplete:
+            limitations.append("Some title details could not be checked. Filter results may be incomplete.")
+        return page.model_copy(update={"items": items, "limitations": limitations})
 
     def get_cached_detail(self, ref: TitleRef, provider: str = "tmdb") -> TitleDetail | None:
         record = self.session.get(CatalogueDetailRecord, (provider, ref.kind, ref.tmdb_id))
@@ -75,10 +149,11 @@ class CatalogueService:
                 return detail
         return None
 
-    def detail(self, ref: TitleRef) -> TitleDetail:
+    def detail(self, ref: TitleRef, *, require_certifications: bool = True) -> TitleDetail:
         provider = self._configured()
         cached = self.get_cached_detail(ref, provider.provider)
-        if cached is not None and (provider.provider != "tmdb" or cached.certifications is not None):
+        if cached is not None and (not require_certifications or provider.provider != "tmdb"
+                                   or cached.certifications is not None):
             return cached
         detail = provider.detail(ref)
         if detail.ref != ref:

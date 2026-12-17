@@ -14,11 +14,16 @@ it("filters a typed catalogue and opens details from a card", async () => {
   ] : undefined);
   await screen.findByRole("link", { name: /Test movie/ });
   fireEvent.click(screen.getByRole("button", { name: "TV Shows" }));
-  fireEvent.change(screen.getByLabelText("Genre"), { target: { value: "18" } });
+  fireEvent.click(screen.getByText("More filters", { selector: "summary" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Drama" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Comedy" }));
   fireEvent.change(screen.getByLabelText("Maximum recommended age"), {
     target: { value: "10" },
   });
-  fireEvent.change(screen.getByLabelText("Year"), {
+  fireEvent.change(screen.getByLabelText("From year"), {
+    target: { value: "2020" },
+  });
+  fireEvent.change(screen.getByLabelText("Through year"), {
     target: { value: "2024" },
   });
   fireEvent.change(screen.getByLabelText("Minimum score"), {
@@ -32,9 +37,10 @@ it("filters a typed catalogue and opens details from a card", async () => {
       calls.some((c) =>
         [
           "kind=tv",
-          "genre=18",
+          "genres=18",
+          "genres=35",
           "max_age=10",
-          "from_year=2024",
+          "from_year=2020",
           "to_year=2024",
           "min_rating=7",
           "q=Journey",
@@ -42,6 +48,7 @@ it("filters a typed catalogue and opens details from a card", async () => {
       ),
     ).toBe(true),
   );
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Sort" }).selectedOptions[0].text).toBe("Relevance");
   const score = await screen.findByRole("link", { name: "Metacritic 79/100" });
   expect(score.getAttribute("href")).toBe("https://www.metacritic.com/search/Test%20movie/");
   expect(within(score).queryByRole("img")).toBeNull();

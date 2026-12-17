@@ -4,10 +4,13 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 
 from ..catalogue import CatalogueService, ProviderError
-from ..models import CatalogueQuery, EpisodeSummary, Page, TitleDetail, TitleKind, TitleRef, TitleSummary
+from ..models import (
+    CatalogueQuery, CertificationOptions, EpisodeSummary, LanguageOption, Page, TitleDetail,
+    TitleKind, TitleRef, TitleSummary,
+)
 from ..providers.budget import ProviderBudget
 from ..providers.tmdb import TMDBProvider
-from ..settings import get_provider_key
+from ..settings import get_provider_key, load_public_settings
 
 router = APIRouter(prefix="/api")
 
@@ -17,7 +20,8 @@ def get_catalogue(request: Request):
     with request.app.state.session_factory() as session:
         token = get_provider_key(session, "tmdb")
         provider = TMDBProvider(token, transport=request.app.state.tmdb_transport,
-                                budget=request.state.provider_budget) if token else None
+                                budget=request.state.provider_budget,
+                                options_cache=request.app.state.tmdb_options_cache) if token else None
         yield CatalogueService(session, provider)
 
 
@@ -37,7 +41,24 @@ Season = Annotated[int, Path(ge=0, le=2**31 - 1)]
 def search_catalogue(query: Annotated[CatalogueQuery, Query()], service: Service, request: Request):
     try:
         from .ratings import ratings_service
-        return ratings_service(request, service).filter_page(service.search(query), query)
+        region = load_public_settings(service.session).region if query.max_certification is not None else None
+        return ratings_service(request, service).filter_page(service.search(query, region=region), query)
+    except ProviderError as error:
+        raise provider_http_error(error) from None
+
+
+@router.get("/catalogue/certifications", response_model=CertificationOptions)
+def catalogue_certifications(kind: TitleKind, service: Service):
+    try:
+        return service.certification_options(kind, load_public_settings(service.session).region)
+    except ProviderError as error:
+        raise provider_http_error(error) from None
+
+
+@router.get("/catalogue/languages", response_model=list[LanguageOption])
+def catalogue_languages(service: Service):
+    try:
+        return service.languages()
     except ProviderError as error:
         raise provider_http_error(error) from None
 

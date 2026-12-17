@@ -53,12 +53,22 @@ async function openDiscover(page: Page) {
         provider_keys: { tmdb: true, omdb: true },
         acquisition: { flixtor: "unsupported", third_party: "disabled" },
       };
+    } else if (endpoint === "catalogue/certifications") {
+      body = { region: "US", options: [{ label: "G", order: 1 }, { label: "PG", order: 2 }] };
+    } else if (endpoint === "catalogue/languages") {
+      body = [{ code: "en", name: "English" }, { code: "is", name: "Icelandic" }];
     } else if (endpoint === "catalogue") {
       catalogueRequests.push(url.search);
       const query = (url.searchParams.get("q") ?? "").toLowerCase();
+      const pageNumber = Number(url.searchParams.get("page"));
+      const restricted = url.searchParams.has("max_certification");
+      const matches = titles.filter(title => title.title.toLowerCase().includes(query));
       body = {
-        items: titles.filter(title => title.title.toLowerCase().includes(query)),
-        total_pages: 1, page: 1, limitations: [], attribution,
+        items: restricted && pageNumber === 1 ? [] : matches,
+        total_pages: restricted ? 2 : 1,
+        page: pageNumber,
+        limitations: restricted ? ["Content filters check this results page."] : [],
+        attribution,
       };
     } else if (/^titles\/movie\/\d+\/ratings$/.test(endpoint)) {
       const missingMetacritic = endpoint.includes("/102/");
@@ -180,3 +190,51 @@ test("Discover search still filters titles and a poster opens the same title's d
   await expect(page).toHaveURL(/#\/title\/movie\/103$/);
   await expect(page.getByRole("heading", { name: "Sky Crest", exact: true, level: 1 })).toBeVisible();
 });
+
+for (const width of [1665, 390]) {
+  test(`Discover combines advanced filters and pages past zero matches at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+    const catalogueRequests = await openDiscover(page);
+    await expect(page).toHaveTitle(/Family Cinema/);
+    const rating = page.getByRole("combobox", { name: "Maximum content rating (US)" });
+    await rating.selectOption("PG");
+    await page.getByText("More filters", { exact: true }).click();
+    await page.getByRole("checkbox", { name: "Comedy", exact: true }).check();
+    await page.getByRole("checkbox", { name: "Drama", exact: true }).check();
+    await page.getByRole("spinbutton", { name: "From year" }).fill("2000");
+    await page.getByRole("spinbutton", { name: "Through year" }).fill("2024");
+    await page.getByRole("combobox", { name: "Original language" }).selectOption("is");
+    await page.getByRole("spinbutton", { name: "Maximum runtime (minutes)" }).fill("110");
+    await expectNoHorizontalOverflow(page);
+    await page.getByText("More filters", { exact: true }).click();
+    await page.getByRole("searchbox", { name: "Search titles" }).fill("Sky");
+    await expect(page.getByRole("heading", { name: "Search results" })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Sort" })).toHaveValue("");
+    await expect(page.getByText("No matches on this page. Try the next page or adjust your filters.")).toBeVisible();
+    await expect(page.getByText("Content filters check this results page.")).toBeVisible();
+    const activeFilters = page.getByRole("list", { name: "Active filters" });
+    await expect(activeFilters).toContainText("US · PG or lower");
+    await expect(activeFilters).toContainText("Icelandic");
+    await page.getByRole("button", { name: "Next" }).click();
+    await expect(page.getByRole("link", { name: "Sky Crest (2024)" })).toBeVisible();
+    const filtered = new URLSearchParams(catalogueRequests.at(-1));
+    expect(Object.fromEntries(filtered)).toMatchObject({
+      page: "2", q: "Sky", max_certification: "PG", original_language: "is",
+      from_year: "2000", to_year: "2024", max_runtime_minutes: "110",
+    });
+    expect(filtered.getAll("genres")).toEqual(["35", "18"]);
+    expect(filtered.has("sort")).toBe(false);
+    await rating.selectOption("G");
+    await expect(page.getByText("Page 1 of 2")).toBeVisible();
+    await page.getByRole("button", { name: "Clear all" }).click();
+    await expect(page.getByRole("combobox", { name: "Sort" })).toHaveValue("popularity.desc");
+    await expect(page.locator(".discover-card")).toHaveCount(titles.length);
+    await expect(activeFilters).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+    expect(new URL(page.url()).pathname).toBe(root);
+    expect(errors).toEqual([]);
+  });
+}
