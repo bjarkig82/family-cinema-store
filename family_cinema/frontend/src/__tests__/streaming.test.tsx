@@ -129,6 +129,8 @@ it("uses the selected Plex episode and never falls back to the series for a miss
   }
 
   expect(await openPlex()).toBe(seriesUrl);
+  expect(screen.getByText("Choose a season and episode to cast from Plex.")).toBeTruthy();
+  expect(screen.queryByLabelText("Playback target")).toBeNull();
   choose(screen.getByLabelText("Season"), "1");
   await screen.findByRole("option", {name: /Episode two/});
   choose(screen.getByLabelText("Episode"), "2");
@@ -146,6 +148,30 @@ it("uses the selected Plex episode and never falls back to the series for a miss
   await waitFor(() => expect(screen.queryByRole("option", {name: /Plex/})).toBeNull());
   expect(screen.queryByRole("option", {name: "Plex"})).toBeNull();
   expect(screen.queryByRole("link", {name: "Open in Plex"})).toBeNull();
+});
+
+it("allows retrying a failed Plex access check to restore the device picker", async () => {
+  let accessChecks = 0;
+  const {calls, select, panel} = await openStreaming(true, path => {
+    if (path === "plex/title/movie/42") return {status: "found", matches: [{
+      server: "Shared Plex",
+      url: "https://app.plex.tv/desktop/#!/server/shared/details?key=%2Flibrary%2Fmetadata%2F502",
+    }]};
+    if (path === "plex/cast-access")
+      return ++accessChecks === 1 ? new Response(null, {status: 503}) : {can_cast: true};
+    if (path === "receivers") return [cast];
+  });
+
+  await panel.findByRole("option", {name: "Plex"});
+  choose(select, "plex");
+  const failure = await panel.findByRole("alert");
+  expect(panel.getByRole("link", {name: "Open in Plex"})).toBeTruthy();
+  expect(panel.queryByLabelText("Playback target")).toBeNull();
+  expect(calls.some(call => call.path === "receivers")).toBe(false);
+  fireEvent.click(within(failure).getByRole("button", {name: "Try again"}));
+  const device = await panel.findByLabelText("Playback target");
+  choose(device, "cast");
+  expect((panel.getByRole("button", {name: "Cast movie"}) as HTMLButtonElement).disabled).toBe(false);
 });
 
 it.each([

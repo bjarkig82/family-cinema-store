@@ -69,14 +69,19 @@ def test_plex_cast_profile_exact_item_and_lease(settings, monkeypatch, ref, key)
         store_titles(app)
         connect(client, feed)
         assert client.post("/api/plex/cast", headers=CAST_HEADERS, json=body).status_code == 403
+        access_path = "/api/plex/cast-access"
+        assert client.get(access_path).json() == {"can_cast": False, "reason": "authorization_required"}
         assert client.post(CAST_SETTINGS, headers=VIEWER).status_code == 403
         assert client.post(CAST_SETTINGS).json()["authorization_url"].startswith("https://app.plex.tv/auth#?")
         assert client.get(CAST_SETTINGS, headers=another_admin).json()["authorization_url"] is None
         assert client.put(CAST_SETTINGS, headers=another_admin).json()["enabled"] is False
         assert client.put(CAST_SETTINGS).json()["enabled"] is True
         assert client.post(CAST_SETTINGS, headers=another_admin).status_code == 409
-        assert client.get("/api/plex/cast-access").json() == {"can_cast": True}
-        assert client.get("/api/plex/cast-access", headers=VIEWER).json() == {"can_cast": False}
+        assert client.get(access_path).json() == {"can_cast": True}
+        assert client.get(access_path, headers=VIEWER).json() == {"can_cast": False}
+        assert client.get(access_path, headers=another_admin).json() == {
+            "can_cast": False, "reason": "another_profile",
+        }
         assert client.post("/api/plex/cast", headers={**VIEWER, **CAST_HEADERS}, json=body).status_code == 403
         assert client.post("/api/plex/cast", headers=CAST_HEADERS,
                            json={**body, "rating_key": "84"}).status_code == 409
@@ -110,8 +115,16 @@ def test_plex_cast_profile_exact_item_and_lease(settings, monkeypatch, ref, key)
             expired = client.post("/api/plex/cast", headers=CAST_HEADERS, json=body)
             assert expired.status_code == 409 and "reconnected" in expired.json()["detail"]
             assert client.get(SETTINGS).json()["status"] == "reauthorization_required"
+            assert client.get(access_path).json() == {"can_cast": False, "reason": "plex_connection_required"}
         else:
             assert client.delete(CAST_SETTINGS).json()["enabled"] is False
             assert client.get(SETTINGS).json()["status"] == "connected"
+            assert client.get(access_path).json() == {"can_cast": False, "reason": "authorization_required"}
         assert client.portal.call(relay_read, "GET", media_url).status_code == 404
-        assert client.get("/api/plex/cast-access").json() == {"can_cast": False}
+
+
+def test_plex_cast_access_reports_relay_unavailable_to_administrator(settings):
+    app = create_app(settings.model_copy(update={"ingress_only": True, "plex_cast_url": None}))
+    with ingress_client(app, headers=HEADERS) as client:
+        assert client.get("/api/plex/cast-access").json() == {"can_cast": False, "reason": "relay_unavailable"}
+        assert client.get("/api/plex/cast-access", headers=VIEWER).json() == {"can_cast": False}

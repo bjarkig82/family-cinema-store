@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { useResource } from "../api/useResource";
 import { appStoragePath } from "../titleLinks";
 import { refKey, type MediaRef, type ReceiverSelection } from "../types";
 import { ProviderCastControls } from "./FlixtorDirectCast";
+import { Loading, Notice } from "./ui";
 
 const itemUrl = /^https:\/\/app\.plex\.tv\/desktop\/#!\/server\/([a-zA-Z0-9_-]+)\/details\?key=%2Flibrary%2Fmetadata%2F([1-9][0-9]*)$/;
 export type PlexMatch = { url: string; server: string };
 type PlexLookup = { status: "found" | "not_found" | "disconnected" | "unavailable"; matches: PlexMatch[] };
+type CastAccess = {
+  can_cast: boolean;
+  reason?: "relay_unavailable" | "plex_connection_required" | "authorization_required" | "another_profile";
+};
 
 function isStoredMatch(value: unknown): value is PlexMatch {
   return typeof value === "object" && value !== null
@@ -72,11 +78,30 @@ export default function PlexDirectCast({ media, matches, preferred }: {
   media: MediaRef; matches: PlexMatch[]; preferred?: ReceiverSelection | null;
 }) {
   const episode = "series" in media;
-  const access = useResource<{can_cast: boolean}>(episode || media.kind === "movie" ? "plex/cast-access" : null);
+  const canSelectItem = episode || media.kind === "movie";
+  const access = useResource<CastAccess>(canSelectItem ? "plex/cast-access" : null);
   const [selected, setSelected] = useState("");
   const match = matches.find(item => item.url === selected) ?? matches[0];
   const item = match && itemUrl.exec(match.url);
-  if (!access.data?.can_cast || access.error || !item) return null;
+  if (!item) return null;
+  if (!canSelectItem) return <p className="hint">Choose a season and episode to cast from Plex.</p>;
+  if (access.loading) return <Loading label="Checking Plex casting access…" />;
+  if (access.error)
+    return <Notice message={access.error} retry={access.reload} />;
+  if (!access.data?.can_cast) {
+    switch (access.data?.reason) {
+      case "relay_unavailable":
+        return <p className="hint">Check the Plex Cast media relay in the Home Assistant Family Cinema app configuration.</p>;
+      case "plex_connection_required":
+        return <p className="hint">Connect Plex under Plex account in <Link to="/settings">Settings</Link> to cast.</p>;
+      case "authorization_required":
+        return <p className="hint">Enable Plex casting for this profile under Plex account in <Link to="/settings">Settings</Link> to choose a device.</p>;
+      case "another_profile":
+        return <p className="hint">Switch to the Home Assistant profile that enabled Plex casting to choose a device.</p>;
+      default:
+        return <p className="hint">Choose a device from a Home Assistant profile with Plex casting enabled.</p>;
+    }
+  }
   return (
     <>
       {matches.length > 1 && <label>

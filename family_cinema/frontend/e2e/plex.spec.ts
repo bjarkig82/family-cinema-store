@@ -13,6 +13,15 @@ test("an administrator casts Plex and a household viewer can open the same share
   await account.getByRole("button", { name: "Check Plex connection" }).click();
   await expect(account.getByRole("status")).toHaveText("Connected");
 
+  const adminTitle = "/api/hassio_ingress/plex-admin/#/title/movie/42";
+  await page.goto(adminTitle);
+  await page.getByRole("button", { name: "Watch on TV" }).click();
+  await expect(page.getByRole("option", { name: "Plex", exact: true })).toBeEnabled();
+  await page.getByLabel("Streaming service").selectOption("plex");
+  await expect(page.getByText(/Enable Plex casting for this profile under Plex account/)).toBeVisible();
+  await expect(page.getByLabel("Playback target")).toHaveCount(0);
+  await page.getByRole("region", { name: "Watch on TV" }).getByRole("link", { name: "Settings" }).click();
+
   await account.getByRole("button", { name: "Enable Plex casting for this profile" }).click();
   await expect(account.getByRole("link", { name: "Authorize Plex casting" })).toBeVisible();
   await account.getByRole("button", { name: "Check Cast authorization" }).click();
@@ -25,11 +34,12 @@ test("an administrator casts Plex and a household viewer can open the same share
   await viewer.getByLabel("Streaming service").selectOption("plex");
   const open = viewer.getByRole("link", { name: "Open in Plex" });
   await expect(open).toHaveAttribute("href", item);
+  await expect(viewer.getByText("Choose a device from a Home Assistant profile with Plex casting enabled.")).toBeVisible();
   await expect(viewer.getByLabel("Playback target")).toHaveCount(0);
   const [plex] = await Promise.all([viewer.waitForEvent("popup"), open.click()]);
   await expect(plex).toHaveURL(item);
 
-  await page.goto("/api/hassio_ingress/plex-admin/#/title/movie/42");
+  await page.goto(adminTitle);
   await page.getByRole("button", { name: "Watch on TV" }).click();
   await expect(page.getByRole("option", { name: "Plex", exact: true })).toBeEnabled();
   await page.getByLabel("Streaming service").selectOption("plex");

@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..catalogue import ProviderError
 from ..ha import HACommandUncertain, HAError
-from ..identity import account
+from ..identity import Admin, account
 from ..models import EpisodeRef, TitleRef
 from ..playback import PlaybackError
 from ..plex_account import PlexAccount, PlexCredentialError, expire_plex_token, read_plex_token
@@ -44,19 +44,36 @@ def _allows(row: PlexAccount | None, owner: str) -> bool:
     return bool(row and row.cast_profile_id == owner and row.status == "connected")
 
 
-def _can_cast(state, owner: str) -> bool:
+def _cast_blocker(state, owner: str) -> str | None:
     if not state.plex_relay.origin:
-        return False
+        return "relay_unavailable"
+    with state.session_factory() as session:
+        row = session.get(PlexAccount, 1)
+        if _allows(row, owner):
+            return None
+        if not row or row.status != "connected":
+            return "plex_connection_required"
+        if row.cast_profile_id is None:
+            return "authorization_required"
+        return "another_profile"
+
+
+def _can_cast(state, owner: str) -> bool:
     try:
-        with state.session_factory() as session:
-            return _allows(session.get(PlexAccount, 1), owner)
+        return _cast_blocker(state, owner) is None
     except SQLAlchemyError:
         return False
 
 
 @router.get("/cast-access")
-def cast_access(request: Request):
-    return {"can_cast": _can_cast(request.app.state, account(request).id)}
+def cast_access(request: Request, admin: Admin):
+    try:
+        reason = _cast_blocker(request.app.state, account(request).id)
+    except SQLAlchemyError:
+        raise HTTPException(503, "Could not check Plex casting access.") from None
+    if reason and admin:
+        return {"can_cast": False, "reason": reason}
+    return {"can_cast": reason is None}
 
 
 def _resolve(request: Request, owner: str, selection: PlexCast):

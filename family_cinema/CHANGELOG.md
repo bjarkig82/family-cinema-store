@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- Explain when Plex casting needs setup or profile authorization under **Watch on TV**. Retry failed access checks from the title page.
+- For Plex series, prompt viewers to select an episode before casting.
+
 ## 0.3.0
 
 - Add **Available to watch** to Discover browsing and search. Turn on **Include rentals and purchases** to count paid offers.
