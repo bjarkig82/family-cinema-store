@@ -20,6 +20,8 @@ class Preferences(TransferModel):
     theme: Theme
     region: str = Field(pattern=r"^[A-Z]{2}$")
     availability_cache_hours: int = Field(ge=1, le=720)
+    availability_warming_enabled: bool = True
+    availability_warming_interval_minutes: int = Field(default=30, ge=5, le=1440)
     completion_threshold: int = Field(ge=50, le=100)
     retention_kind: RetentionKind
     retention_grace_seconds: int = Field(ge=0, le=365 * 86400)

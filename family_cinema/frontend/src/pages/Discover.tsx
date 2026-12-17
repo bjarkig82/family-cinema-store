@@ -1,8 +1,9 @@
 import { useEffect } from "react";
 import { Link } from "react-router-dom";
+import { useDiscoverAvailability } from "../api/useDiscoverAvailability";
 import { useResource } from "../api/useResource";
 import { useBrowseState, useRestoreBrowsePosition } from "../browseHistory";
-import { type Catalogue, type CertificationOptions, type Kind, type LanguageOption, type ReceiverSelection, type WatchHistoryPage } from "../types";
+import { refKey, type Catalogue, type CertificationOptions, type Kind, type LanguageOption, type ReceiverSelection, type WatchHistoryPage } from "../types";
 import DiscoverGrid from "../components/DiscoverGrid";
 import { ContinueWatching } from "../components/WatchHistoryEntries";
 import "./discover.css";
@@ -63,7 +64,51 @@ const initial = {
   score: "",
   source: "imdb",
   sort: "",
+  availableToWatch: false,
+  includePaid: false,
 };
+
+function DiscoverResults({ items, next, availableToWatch, includePaid }: {
+  items: Catalogue["items"];
+  next: boolean;
+  availableToWatch: boolean;
+  includePaid: boolean;
+}) {
+  const availability = useDiscoverAvailability(items.map(item => item.ref), availableToWatch);
+  const matches = new Map(availability.results?.items.map(item => [refKey(item.ref), item]));
+  const noSources = availability.results?.configured === false;
+  const visible = !availableToWatch || (availability.checking && !availability.results)
+    ? items
+    : items.filter(({ ref }) => {
+        const result = matches.get(refKey(ref));
+        return result && (noSources || result.included || (includePaid && result.paid) || result.checking);
+      });
+  const incomplete = availability.results?.items.some(item =>
+    item.unverified && !item.checking && !item.included && !(includePaid && item.paid));
+
+  return (
+    <>
+      {availableToWatch && items.length > 0 && (
+        <div className="discover-availability-status">
+          <button type="button" disabled={availability.checking} onClick={availability.refresh}>
+            Refresh availability
+          </button>
+          {availability.checking && <Loading label="Checking availability…" />}
+          {noSources && <p className="hint">Set up a streaming provider in Settings to filter by availability.</p>}
+          {availability.failed && <Notice message="Availability could not be checked. Try refreshing availability." />}
+          {!availability.failed && incomplete && <p className="hint">Some titles could not be verified.</p>}
+        </div>
+      )}
+      {visible.length ? <DiscoverGrid items={visible} /> : (
+        <Empty icon="search" title="No matching titles">
+          {next ? "No matches on this page. Try the next page or adjust your filters."
+            : "Try a different search or adjust your filters."}
+        </Empty>
+      )}
+      <Credit source={availability.results?.attribution} />
+    </>
+  );
+}
 export default function Discover({ configured, ageFilterAvailable = false, preferred }: {
   configured?: boolean;
   ageFilterAvailable?: boolean;
@@ -141,6 +186,8 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
     selectedCertification ? `${region} · ${selectedCertification} or lower` : "",
     ageFilterAvailable && filters.age ? `Common Sense age ${filters.age} or lower` : "",
     filters.score ? `Minimum ${filters.source === "imdb" ? "IMDb" : filters.source === "rotten_tomatoes_critic" ? "RT critics" : "RT audience"} score ${filters.score}` : "",
+    filters.availableToWatch ? "Available to watch" : "",
+    filters.availableToWatch && filters.includePaid ? "Rentals and purchases included" : "",
   ].filter(Boolean);
   return (
     <section className="discover-page">
@@ -214,6 +261,34 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
             </select>
           </label>
         </div>
+        {configured && (
+          <div className="discover-availability-controls">
+            <label>
+              <input
+                type="checkbox"
+                checked={filters.availableToWatch}
+                onChange={e => {
+                  const availableToWatch = e.target.checked;
+                  setBrowse(old => ({ ...old, filters: { ...old.filters, availableToWatch } }));
+                }}
+              />
+              Available to watch
+            </label>
+            {filters.availableToWatch && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={filters.includePaid}
+                  onChange={e => {
+                    const includePaid = e.target.checked;
+                    setBrowse(old => ({ ...old, filters: { ...old.filters, includePaid } }));
+                  }}
+                />
+                Include rentals and purchases
+              </label>
+            )}
+          </div>
+        )}
         <details className="more-filters" open={moreFiltersOpen} onToggle={e => {
           const open = e.currentTarget.open;
           setBrowse(old => old.moreFiltersOpen === open ? old
@@ -337,15 +412,13 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
       <Notice message={list.error} retry={list.reload} />
       {list.data && (
         <>
-          {list.data.items.length ? (
-            <DiscoverGrid items={list.data.items} />
-          ) : (
-            <Empty icon="search" title="No matching titles">
-              {page < Math.min(500, list.data.total_pages)
-                ? "No matches on this page. Try the next page or adjust your filters."
-                : "Try a different search or adjust your filters."}
-            </Empty>
-          )}
+          <DiscoverResults
+            key={query.toString() + ":" + filters.availableToWatch}
+            items={list.data.items}
+            next={page < Math.min(500, list.data.total_pages)}
+            availableToWatch={filters.availableToWatch}
+            includePaid={filters.includePaid}
+          />
           {list.data.limitations.map((note) => (
             <p className="hint" key={note}>
               {note}

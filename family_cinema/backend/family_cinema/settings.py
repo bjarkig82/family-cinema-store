@@ -88,6 +88,8 @@ class PublicSettings(BaseModel):
     theme: Theme = "auto"
     region: str = Field(default="IS", pattern=r"^[A-Z]{2}$")
     availability_cache_hours: int = Field(default=24, ge=1, le=720, strict=True)
+    availability_warming_enabled: bool = True
+    availability_warming_interval_minutes: int = Field(default=30, ge=5, le=1440, strict=True)
     completion_threshold: int = Field(default=95, ge=50, le=100, strict=True)
     retention_kind: RetentionKind = "keep"
     retention_grace_seconds: int = Field(default=86400, ge=0, le=365*86400, strict=True)
@@ -105,6 +107,8 @@ class SettingsPatch(BaseModel):
     theme: Theme | None = None
     region: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
     availability_cache_hours: int | None = Field(default=None, ge=1, le=720, strict=True)
+    availability_warming_enabled: bool | None = Field(default=None, strict=True)
+    availability_warming_interval_minutes: int | None = Field(default=None, ge=5, le=1440, strict=True)
     completion_threshold: int | None = Field(default=None, ge=50, le=100, strict=True)
     retention_kind: RetentionKind | None = None
     retention_grace_seconds: int | None = Field(default=None, ge=0, le=365*86400, strict=True)

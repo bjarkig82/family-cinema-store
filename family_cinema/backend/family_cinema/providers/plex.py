@@ -317,8 +317,8 @@ class PlexClient:
         raise PlexCastUnsupported
 
     def lookup(self, client_id: str, token: SecretStr, detail: TitleDetail,
-               episode: EpisodeRef | None) -> tuple[list[PlexMatch], bool]:
-        budget = ProviderBudget()
+               episode: EpisodeRef | None, *, budget: ProviderBudget | None = None) -> tuple[list[PlexMatch], bool]:
+        budget = budget or ProviderBudget()
         matches = []
         incomplete = False
         for server in self._resources(client_id, token, budget):

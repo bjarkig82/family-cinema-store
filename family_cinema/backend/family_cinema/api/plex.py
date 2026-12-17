@@ -10,13 +10,13 @@ from sqlalchemy import text, update
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
-from ..catalogue import ProviderError
+from ..catalogue import CatalogueService, ProviderError
 from ..identity import Admin, account
 from ..models import EpisodeRef, TitleKind, TitleRef
 from ..plex_account import (
     PlexAccount, PlexCredentialError, PlexStatus, expire_plex_token, plex_client_id, read_plex_token, save_plex_token,
 )
-from ..providers.budget import QUEUE_SECONDS
+from ..providers.budget import ProviderBudget, QUEUE_SECONDS
 from ..providers.plex import PlexAuthorizationExpired, PlexMatch, PlexPin, PlexUnauthorized, PlexUnavailable
 from .catalogue import AgePolicy, Service, TMDBID
 
@@ -188,8 +188,8 @@ async def _apply_settings(request: Request, admin: bool, cast: bool):
     return result
 
 
-def _lookup(request: Request, service: Service, ref: TitleRef, episode: EpisodeRef | None = None) -> PlexLookup:
-    state = request.app.state
+def lookup_plex(state, service: CatalogueService, ref: TitleRef, episode: EpisodeRef | None = None, *,
+                budget: ProviderBudget | None = None) -> PlexLookup:
     try:
         with state.session_factory() as session:
             row = session.get(PlexAccount, 1)
@@ -198,7 +198,7 @@ def _lookup(request: Request, service: Service, ref: TitleRef, episode: EpisodeR
             token = read_plex_token(row, state.settings.data_dir)
         detail = service.get_cached_detail(ref) or service.detail(ref)
         try:
-            matches, incomplete = state.plex.lookup(row.client_id, token, detail, episode)
+            matches, incomplete = state.plex.lookup(row.client_id, token, detail, episode, budget=budget)
         except PlexUnauthorized:
             with state.session_factory.begin() as session:
                 expire_plex_token(session, row.token_ciphertext)
@@ -218,11 +218,11 @@ def _lookup(request: Request, service: Service, ref: TitleRef, episode: EpisodeR
 def title(request: Request, kind: TitleKind, tmdb_id: TMDBID, service: Service, age: AgePolicy):
     ref = TitleRef(kind=kind, tmdb_id=tmdb_id)
     age.require(ref)
-    return _lookup(request, service, ref)
+    return lookup_plex(request.app.state, service, ref)
 
 
 @router.get("/plex/title/tv/{tmdb_id}/{season}/{episode}", response_model=PlexLookup)
 def episode_title(request: Request, tmdb_id: TMDBID, season: Season, episode: Episode, service: Service, age: AgePolicy):
     ref = TitleRef(kind="tv", tmdb_id=tmdb_id)
     age.require(ref)
-    return _lookup(request, service, ref, EpisodeRef(series=ref, season=season, episode=episode))
+    return lookup_plex(request.app.state, service, ref, EpisodeRef(series=ref, season=season, episode=episode))

@@ -64,6 +64,27 @@
 .discover-page .segmented button:first-child {
   border-radius: 6px 0 0 6px;
 }
+.discover-availability-controls,
+.discover-availability-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.discover-availability-controls {
+  min-height: 40px;
+}
+.discover-availability-controls label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.discover-availability-status {
+  margin-bottom: 16px;
+}
+.discover-availability-status p {
+  margin: 0;
+}
 .discover-page .more-filters {
   margin: 0;
 }

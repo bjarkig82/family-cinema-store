@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Add **Available to watch** to Discover browsing and search. Turn on **Include rentals and purchases** to count paid offers.
+- Show titles while availability checks run and keep **Next** available when a filtered page is empty.
+- Add **Refresh availability** and configurable background refresh for recently checked Plex and Flixtor titles. When either provider is configured, the default interval is 30 minutes.
+
 ## 0.2.0
 
 - Save the position reported by the TV during Flixtor movie casts to your personal Watch history and Continue watching.

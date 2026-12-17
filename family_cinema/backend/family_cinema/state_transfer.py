@@ -178,6 +178,10 @@ def export_state(session: Session, settings: Settings) -> bytes:
             if not state.settings.streaming.enabled_services and not state.settings.streaming.netflix_titles:
                 # Preserve compatibility with readers that predate streaming preferences.
                 del body["settings"]["streaming"]
+                defaults = PublicSettings()
+                for name in ("availability_warming_enabled", "availability_warming_interval_minutes"):
+                    if body["settings"][name] == getattr(defaults, name):
+                        del body["settings"][name]
             result = _canonical({"format": FORMAT, "version": VERSION, "state": body,
                                  "sha256": sha256(_canonical(body)).hexdigest()})
         except (TransferError, MediaTransferError):

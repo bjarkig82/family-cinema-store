@@ -70,6 +70,10 @@ Household service choices and saved Netflix title IDs are included in app state 
 
 In **Title Details**, choose **Watch on TV** to see the streaming services. Family Cinema checks regional availability if the listing is missing or stale. When a service supports TV launches, choose a playback target and request the title or app launch. **Check availability** in the separate viewing options rechecks listings. A subscription offer can carry an additional fee for your plan. Rental, purchase, free and ad-supported offers are shown separately. A season listing does not establish coverage of a specific episode. The regional watch page can help you find the provider's own link. [TMDB watch providers and JustWatch attribution](https://developer.themoviedb.org/reference/movie-watch-providers)
 
+In **Discover**, turn on **Available to watch** to filter the current browse or search page by your enabled streaming services, linked Plex library, and enabled Flixtor account. Titles stay visible while checks run. When checks finish, a title needs one provider match to stay visible. Turn on **Include rentals and purchases** to count paid offers as well. Use **Next** to keep browsing after a short or empty page, or **Refresh availability** to recheck the current page, including hidden titles.
+
+Family Cinema refreshes recently checked Plex and Flixtor titles in the background when either provider is configured. In **Settings → Appearance & discovery**, administrators can turn off background refresh or change the default 30-minute interval. The Plex and Flixtor cache is rebuilt after an app restart, and unfamiliar titles can take longer to check.
+
 ### Pair your TV in Home Assistant
 
 1. Turn on your Android TV or Google TV and connect it to your home network. Ensure Android TV Remote Service is available.

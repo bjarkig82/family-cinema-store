@@ -10,7 +10,7 @@ from family_cinema import state_transfer as transfer
 from family_cinema.db import create_database, make_session_factory, migrate
 from family_cinema.models import HouseholdProfile, TitleRef, TitleSummary, WatchlistRecord, WatchProgressRecord
 from family_cinema.providers.mock import GRANT
-from family_cinema.settings import ProviderKey, SettingRecord
+from family_cinema.settings import ProviderKey, SettingRecord, SettingsPatch, load_public_settings, patch_public_settings
 
 
 @pytest.fixture
@@ -89,6 +89,22 @@ def test_legacy_import_preserves_an_empty_personal_profile(pair):
         assert session.get(HouseholdProfile, profile_id) is not None
         assert session.get(WatchProgressRecord, (profile_id, "episode:3:0:4")) is None
         assert session.get(WatchProgressRecord, ("household", "episode:3:0:4")).status == "partial"
+
+
+def test_discover_warming_preferences_round_trip_with_legacy_defaults(pair):
+    src, dst, settings = pair
+    defaults = json.loads(dump(src, settings))["state"]["settings"]
+    assert "availability_warming_enabled" not in defaults
+    assert "availability_warming_interval_minutes" not in defaults
+    with src() as session:
+        patch_public_settings(session, SettingsPatch(
+            availability_warming_enabled=False, availability_warming_interval_minutes=90,
+        ))
+    apply(dst, settings, dump(src, settings))
+    with dst() as session:
+        public = load_public_settings(session)
+        assert public.availability_warming_enabled is False
+        assert public.availability_warming_interval_minutes == 90
 
 
 def test_credentials_name_only_and_matching_destination_authorization(pair):

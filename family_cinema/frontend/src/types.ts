@@ -197,6 +197,8 @@ export interface PublicSettings {
   theme: ThemeOverride;
   region: string;
   availability_cache_hours: number;
+  availability_warming_enabled: boolean;
+  availability_warming_interval_minutes: number;
   completion_threshold: number;
   media_root: string;
   storage_selection: string;

@@ -59,6 +59,19 @@ class StreamingCatalogue(CatalogueFixture):
         }}})
 
 
+class DiscoverAvailabilityCatalogue(StreamingCatalogue):
+    def respond(self, request):
+        if request.url.path == "/3/movie/42/watch/providers":
+            return httpx.Response(200, json={"id": 42, "results": {"IS": {
+                "rent": [{"provider_id": 2, "provider_name": "Apple TV Store"}],
+            }}})
+        response = super().respond(request)
+        if request.url.path in ("/3/discover/movie", "/3/search/movie") and request.url.params["page"] == "2":
+            data = response.json()
+            return httpx.Response(200, json={**data, "results": data["results"][1:]})
+        return response
+
+
 class FlixtorReceiver(EventReceiver):
     def __init__(self):
         super().__init__()
@@ -217,6 +230,13 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
        screenwise_transport=no_screenwise())
     streaming.dependency_overrides[can_manage] = lambda: True
 
+    discovery_availability = create_app(Settings(
+        data_dir=root / "discover-availability-data", media_root=root / "discover-availability-media",
+        static_dir=embedded.state.settings.static_dir,
+    ), tmdb_transport=DiscoverAvailabilityCatalogue().transport(), screenwise_transport=no_screenwise())
+    discovery_availability.state.supervisor_version.supported = True
+    discovery_availability.state.supervisor_version.expires = float("inf")
+
     flixtor_receiver = FlixtorReceiver()
     flixtor_feed = PlaybackFeed()
     flixtor_feed.cors = None
@@ -282,6 +302,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
             guidance.router.lifespan_context(guidance),
             provider.router.lifespan_context(provider),
             streaming.router.lifespan_context(streaming),
+            discovery_availability.router.lifespan_context(discovery_availability),
             flixtor.router.lifespan_context(flixtor),
             source.router.lifespan_context(source),
             destination.router.lifespan_context(destination),
@@ -339,6 +360,8 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     app.mount("/api/hassio_ingress/guidance-fixture", guidance)
     app.mount("/api/hassio_ingress/provider-fixture", provider)
     app.mount("/api/hassio_ingress/streaming-fixture", streaming)
+    app.mount("/api/hassio_ingress/discover-availability-fixture",
+              simulated_ingress(discovery_availability, identity_headers()))
     app.mount("/api/hassio_ingress/flixtor-fixture", flixtor)
     app.mount("/api/hassio_ingress/transfer-source", source)
     app.mount("/api/hassio_ingress/transfer-destination", destination)

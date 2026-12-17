@@ -49,6 +49,8 @@ export const settings = {
   storage_reserve_bytes: 1000,
   library_cap_bytes: null,
   availability_cache_hours: 24,
+  availability_warming_enabled: true,
+  availability_warming_interval_minutes: 30,
   completion_threshold: 95,
   provider_keys: { tmdb: true },
 };

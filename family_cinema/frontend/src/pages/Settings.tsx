@@ -194,6 +194,7 @@ type Editable = Omit<
 >;
 type Numeric =
   | "availability_cache_hours"
+  | "availability_warming_interval_minutes"
   | "storage_warning_pct"
   | "storage_reserve_pct"
   | "storage_reserve_bytes"
@@ -331,6 +332,20 @@ function Editor({
                   720,
                 )}
               </div>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={current.availability_warming_enabled}
+                  onChange={e => change("availability_warming_enabled", e.target.checked)}
+                />
+                Keep Plex and Flixtor availability up to date
+              </label>
+              {current.availability_warming_enabled && number(
+                "availability_warming_interval_minutes",
+                "Plex and Flixtor refresh interval (minutes)",
+                5,
+                1440,
+              )}
               <label>
                 Preferred receiver
                 <select

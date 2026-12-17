@@ -338,15 +338,17 @@ class FlixtorService:
 
     def lookup(self, ref: TitleRef, imdb_id: str | None, credentials: FlixtorCredentials,
                on_signed_in: Callable[[], None] | None = None, *,
-               deadline: float | None = None) -> FlixtorLookup:
+               deadline: float | None = None, force_refresh: bool = False) -> FlixtorLookup:
         key = (ref.kind, ref.tmdb_id, credentials.revision)
         deadline = monotonic() + RESOLUTION_SECONDS if deadline is None else deadline
         if not imdb_id or not IMDB_ID.fullmatch(imdb_id):
             return FlixtorLookup(status="not_found")
-        with self._lock:
+        if not self._lock.acquire(timeout=max(0, deadline - monotonic())):
+            return FlixtorLookup(status="unavailable")
+        try:
             cached = self._cache.get(key)
             now = self._clock()
-            if cached is not None and cached[0] > now:
+            if cached is not None and cached[0] > now and (not force_refresh or cached[1].status == "unavailable"):
                 return cached[1]
             try:
                 try:
@@ -362,6 +364,8 @@ class FlixtorService:
                 return self._remember(key, FlixtorLookup(status="unavailable"), UNAVAILABLE_TTL)
             result = FlixtorLookup(status="found", url=url) if url else FlixtorLookup(status="not_found")
             return self._remember(key, result, FOUND_TTL if url else MISSING_TTL)
+        finally:
+            self._lock.release()
 
     def playback(self, ref: TitleRef, imdb_id: str | None, credentials: FlixtorCredentials,
                  on_signed_in: Callable[[], None] | None = None, *,

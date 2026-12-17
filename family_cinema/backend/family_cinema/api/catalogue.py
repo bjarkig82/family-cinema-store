@@ -17,14 +17,17 @@ from ..settings import get_provider_key, load_public_settings
 router = APIRouter(prefix="/api")
 
 
+def catalogue_for(state, session, budget: ProviderBudget) -> CatalogueService:
+    token = get_provider_key(session, "tmdb")
+    provider = TMDBProvider(token, transport=state.tmdb_transport, budget=budget,
+                            options_cache=state.tmdb_options_cache) if token else None
+    return CatalogueService(session, provider)
+
+
 def get_catalogue(request: Request):
     request.state.provider_budget = ProviderBudget()
     with request.app.state.session_factory() as session:
-        token = get_provider_key(session, "tmdb")
-        provider = TMDBProvider(token, transport=request.app.state.tmdb_transport,
-                                budget=request.state.provider_budget,
-                                options_cache=request.app.state.tmdb_options_cache) if token else None
-        yield CatalogueService(session, provider)
+        yield catalogue_for(request.app.state, session, request.state.provider_budget)
 
 
 def provider_http_error(error: ProviderError) -> HTTPException:

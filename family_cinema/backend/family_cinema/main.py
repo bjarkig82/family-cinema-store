@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from .api.age_limits import router as age_limits_router
 from .api.availability import router as availability_router
 from .api.connections import router as connections_router
+from .api.discover_availability import create_service as create_discover_availability, router as discover_router
 from .api.flixtor import router as flixtor_router
 from .api.flixtor_settings import router as flixtor_settings_router
 from .api.plex import PlexAuthorization, router as plex_router
@@ -113,6 +114,8 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                 [SyntheticAcquisitionSource(demo_provider), *(acquisition_sources or [])])
             app.state.job_service.reconcile()
             app.state.retention_service = RetentionService(app.state.session_factory, library_factory)
+            app.state.discover_availability = create_discover_availability(app.state)
+            availability_worker = asyncio.create_task(app.state.discover_availability.worker())
             retention_worker = asyncio.create_task(app.state.retention_service.worker())
             worker = asyncio.create_task(app.state.job_service.run_worker())
             monitor = (asyncio.create_task(app.state.playback_service.monitor())
@@ -125,6 +128,9 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
             try:
                 yield
             finally:
+                availability_worker.cancel()
+                await asyncio.gather(availability_worker, return_exceptions=True)
+                await app.state.discover_availability.close()
                 await asyncio.to_thread(app.state.imdb_cache.close)
                 if plex_worker is not None:
                     plex_worker.cancel()
@@ -256,7 +262,8 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
             return public
 
     def save_settings(patch: SettingsPatch):
-        independent = {"region", "theme", "availability_cache_hours", "preferred_receiver"}
+        independent = {"region", "theme", "availability_cache_hours", "preferred_receiver",
+                       "availability_warming_enabled", "availability_warming_interval_minutes"}
         guard = nullcontext() if patch.model_fields_set <= independent else STORAGE_LOCK
         with app.state.session_factory() as session:
             with guard:
@@ -296,6 +303,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     app.include_router(provider_checks_router)
     app.include_router(age_limits_router)
     app.include_router(catalogue_router)
+    app.include_router(discover_router)
     app.include_router(availability_router)
     app.include_router(connections_router)
     app.include_router(flixtor_router)
