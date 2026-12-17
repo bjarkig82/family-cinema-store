@@ -14,7 +14,8 @@ async function controls() {
 }
 
 it("keeps transfer controls unavailable to a viewer", async () => {
-  const calls = mount("/settings", path => path === "settings/providers" ? [{ ...admin, can_manage: false }] : undefined);
+  const calls = mount("/settings", path => path === "settings/providers"
+    ? [{ id: "fixture", name: "Fixture provider", status: "disconnected", can_manage: false }] : undefined);
   await screen.findByText("A Home Assistant administrator can manage this connection.");
   expect(screen.queryByRole("region", { name: "App state transfer" })).toBeNull();
   expect(calls.some(c => c.path.startsWith("state-transfer/"))).toBe(false);

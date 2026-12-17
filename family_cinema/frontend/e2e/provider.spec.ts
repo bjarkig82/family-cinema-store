@@ -12,11 +12,15 @@ test("an administrator saves the demo clip, disconnects, and casts the local cop
   await page.getByRole("button", { name: "Check availability" }).click();
   const source = page.getByRole("region", { name: "Demo provider" });
   await expect(source.getByText("Authorization required")).toBeVisible();
-  await source.getByRole("link", { name: "Settings" }).click();
-  await source.getByRole("button", { name: "Connect", exact: true }).click();
-  await expect(source.getByRole("status")).toHaveText("Connected");
-
   const nav = page.getByRole("navigation");
+  await nav.getByRole("link", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { name: "App state transfer" })).toBeVisible();
+  await expect(source).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Media providers" })).toHaveCount(0);
+  const connect = await request.post(base + "api/settings/providers/mock/connect");
+  expect(connect.ok()).toBe(true);
+  expect(await connect.json()).toMatchObject({ status: "connected" });
+
   await nav.getByRole("link", { name: "Discover" }).click();
   await page.getByRole("link", { name: "Shared Name (2001)" }).click();
   await page.getByText("Viewing options & download sources", { exact: true }).click();
@@ -25,9 +29,9 @@ test("an administrator saves the demo clip, disconnects, and casts the local cop
   await expect(page.getByRole("heading", { name: "Downloads", exact: true })).toBeVisible();
   await expect(page.getByText("completed", { exact: true })).toBeVisible({ timeout: 15000 });
 
-  await nav.getByRole("link", { name: "Settings" }).click();
-  await source.getByRole("button", { name: "Disconnect" }).click();
-  await expect(source.getByRole("status")).toHaveText("Disconnected");
+  const disconnect = await request.post(base + "api/settings/providers/mock/disconnect");
+  expect(disconnect.ok()).toBe(true);
+  expect(await disconnect.json()).toMatchObject({ status: "disconnected" });
   await nav.getByRole("link", { name: "Library" }).click();
   const file = page.getByRole("row").filter({ hasText: "Family Cinema demo.mp4" });
   await expect(file).toContainText("ready");

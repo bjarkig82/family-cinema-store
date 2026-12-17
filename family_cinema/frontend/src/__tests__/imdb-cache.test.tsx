@@ -48,7 +48,8 @@ it("requires an explicit administrator action to enable, refresh or disable the 
 });
 
 it("does not request the admin dataset endpoint for a viewer", async () => {
-  const calls = mount("/settings", url => url === "settings/providers" ? [{ ...admin, can_manage: false }] : undefined);
+  const calls = mount("/settings", url => url === "settings/providers"
+    ? [{ id: "fixture", name: "Fixture provider", status: "disconnected", can_manage: false }] : undefined);
   await screen.findByText("A Home Assistant administrator can manage this connection.");
   expect(screen.queryByRole("region", { name: "IMDb ratings cache" })).toBeNull();
   expect(calls.some(c => c.path.startsWith(path))).toBe(false);

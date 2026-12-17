@@ -139,7 +139,7 @@ export default function AvailabilityPanel({
             {r.status === "stale" && (
               <p>Last observation · {human(r.observed_status ?? "unknown")}</p>
             )}
-            {r.status === "auth_required" && <p>Manage the provider connection in <Link to="/settings">Settings</Link>.</p>}
+            {r.status === "auth_required" && r.provider !== "mock" && <p>Manage the provider connection in <Link to="/settings">Settings</Link>.</p>}
             {r.status === "ambiguous" && <p>Multiple provider listings match this selection.</p>}
             {r.offers?.length > 0 && (
               <p>

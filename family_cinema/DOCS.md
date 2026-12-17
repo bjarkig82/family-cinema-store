@@ -116,7 +116,7 @@ Flixtor title-page lookup is separate from this regional availability cache. A r
 
 ## Demo provider workflow
 
-Open **Settings → Media providers → Demo provider** as an administrator and choose **Connect**. The demo grants access locally for 24 hours and takes no account details. Choose **Reauthorize** when it expires or **Disconnect** to revoke access.
+For synthetic playback tests, send an administrator `POST` to `/api/settings/providers/mock/connect` relative to the app's Ingress mount. The demo grants access locally for 24 hours. Repeat the request to renew access or send a `POST` to `/api/settings/providers/mock/disconnect` to revoke it. Both requests take an empty body.
 
 With TMDB configured, search Discover for **Big Buck Bunny (2008)**. Open its details and choose **Check availability**. The demo offers an original two-second test pattern called **Family Cinema demo.mp4**. The film itself is not included. Choose **Save for later** to follow the transfer in Downloads. Once complete, open Library, choose a Cast receiver and cast the saved file. The local copy remains available after disconnecting. Use Library’s delete action to remove it.
 

@@ -3,18 +3,20 @@ import { expect, it } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
 import { mount, movie, openSourceDetails, ref, screen } from "./fixture";
 
-const connection = { id: "mock", name: "Demo provider", can_manage: true };
+const connection = { id: "fixture", name: "Fixture provider", can_manage: true };
+const demo = { id: "mock", name: "Demo provider", status: "connected", can_manage: true };
 const source = { provider: "mock", source_id: "mock", region: "US", status: "available", offers: [] };
 
-it("reauthorizes, disconnects and reconnects the demo provider without collecting credentials", async () => {
+it("manages other provider connections without showing Demo or collecting credentials", async () => {
   let status = "reauthorization_required";
   const calls = mount("/settings", path => {
-    if (path === "settings/providers/mock/connect") status = "connected";
-    if (path === "settings/providers/mock/disconnect") status = "disconnected";
-    if (path === "settings/providers") return [{ ...connection, status }];
-    if (path.startsWith("settings/providers/mock/")) return { ...connection, status };
+    if (path === "settings/providers/fixture/connect") status = "connected";
+    if (path === "settings/providers/fixture/disconnect") status = "disconnected";
+    if (path === "settings/providers") return [{ ...connection, status }, demo];
+    if (path.startsWith("settings/providers/fixture/")) return { ...connection, status };
   });
-  const card = within(await screen.findByRole("region", { name: "Demo provider" }));
+  const card = within(await screen.findByRole("region", { name: "Fixture provider" }));
+  expect(screen.queryByRole("region", { name: "Demo provider" })).toBeNull();
   expect(card.getByText("Reauthorization required")).toBeTruthy();
   expect(card.queryByLabelText(/key|password|token/i)).toBeNull();
   fireEvent.click(card.getByRole("button", { name: "Reauthorize" }));
@@ -24,16 +26,16 @@ it("reauthorizes, disconnects and reconnects the demo provider without collectin
   fireEvent.click(card.getByRole("button", { name: "Connect" }));
   await card.findByText("Connected");
   expect(calls.filter(c => c.init.method === "POST").map(c => [c.path, c.init.body])).toEqual([
-    ["settings/providers/mock/connect", undefined],
-    ["settings/providers/mock/disconnect", undefined],
-    ["settings/providers/mock/connect", undefined],
+    ["settings/providers/fixture/connect", undefined],
+    ["settings/providers/fixture/disconnect", undefined],
+    ["settings/providers/fixture/connect", undefined],
   ]);
 });
 
 it("shows provider connection status without controls for a household viewer", async () => {
   mount("/settings", path => path === "settings/providers"
     ? [{ ...connection, status: "connected", can_manage: false }] : undefined);
-  const card = within(await screen.findByRole("region", { name: "Demo provider" }));
+  const card = within(await screen.findByRole("region", { name: "Fixture provider" }));
   expect(card.getByText("Connected")).toBeTruthy();
   expect(card.queryByRole("button")).toBeNull();
 });
@@ -49,6 +51,7 @@ it.each([
   fireEvent.click(await screen.findByRole("button", { name: "Check availability" }));
   const row = within(await screen.findByRole("region", { name: "Demo provider" }));
   expect(row.getByText(label)).toBeTruthy();
+  expect(row.queryByRole("link", { name: "Settings" })).toBeNull();
   expect(row.queryByRole("button")).toBeNull();
   expect(calls.some(c => c.path === "jobs" && c.init.method === "POST")).toBe(false);
 });

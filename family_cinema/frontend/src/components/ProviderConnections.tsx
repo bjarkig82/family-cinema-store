@@ -36,9 +36,6 @@ function ConnectionCard({ connection, reload }: {
           {statusLabel[connection.status]}
         </span>
       </div>
-      {connection.id === "mock" && (
-        <p className="hint">Connect for 24 hours to try a synthetic clip. In Discover, open Big Buck Bunny (2008) and check availability. No account is required.</p>
-      )}
       {connection.can_manage ? (
         <div className="button-row">
           {connection.status !== "connected" && (
@@ -59,13 +56,16 @@ function ConnectionCard({ connection, reload }: {
 export default function ProviderConnections({ providers }: {
   providers: ReturnType<typeof useResource<ProviderConnection[]>>;
 }) {
+  const connections = providers.data?.filter(connection => connection.id !== "mock") ?? [];
+  if (!providers.loading && !providers.error && connections.length === 0) return null;
+
   return (
     <section className="panel provider-panel">
       <h2>Media providers</h2>
       {providers.loading && <Loading />}
       <Notice message={providers.error} retry={providers.reload} />
       <div className="provider-grid">
-        {providers.data?.map(connection => (
+        {connections.map(connection => (
           <ConnectionCard key={connection.id} connection={connection} reload={providers.reload} />
         ))}
       </div>

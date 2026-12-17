@@ -87,6 +87,7 @@ it("configures OMDb for both ratings without a dataset refresh", async () => {
   expect(screen.getByRole("link", {name:"Get an OMDb API key"})).toBeTruthy();
   expect(screen.queryByRole("button", {name:"Refresh IMDb ratings"})).toBeNull();
   await within(screen.getByRole("region", {name: "TMDB"})).findByRole("button", {name: "Test connection"});
+  expect(screen.queryByRole("heading", { name: "Media providers" })).toBeNull();
   fireEvent.change(omdb.getByLabelText("New provider key"), {target:{value:"synthetic-omdb"}});
   fireEvent.click(omdb.getByRole("button", {name:"Add key"}));
   await screen.findByText(/OMDb connection successful.*The Shawshank Redemption/);
