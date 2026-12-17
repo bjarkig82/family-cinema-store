@@ -5,12 +5,11 @@ import { useResource } from "../api/useResource";
 import { External, Loading, Notice, safeLink } from "./ui";
 import { CastSelector } from "./CastSelector";
 import FlixtorDirectCast from "./FlixtorDirectCast";
+import PlexDirectCast, { isPlexItem, type PlexMatch } from "./PlexDirectCast";
 import { refKey, titleOf, titlePath, type FlixtorLookup, type MediaRef, type ReceiverSelection, type TitleRef } from "../types";
 
 type Lookup = { kind: "movie" | "tv"; id: number; season?: number; episode?: number; region: string };
-type PlexMatch = { url: string; server: string };
 type PlexLookup = { status: "found" | "not_found" | "disconnected" | "unavailable"; matches: PlexMatch[] };
-const plexItem = /^https:\/\/app\.plex\.tv\/desktop\/#!\/server\/[a-zA-Z0-9_-]+\/details\?key=%2Flibrary%2Fmetadata%2F[1-9][0-9]*$/;
 const categories = { flatrate: "Subscription", free: "Free", ads: "Ad-supported", rent: "Rent", buy: "Buy" };
 
 function flixtorWatchUrl(value: string, kind: TitleRef["kind"]) {
@@ -143,8 +142,8 @@ function OfferDetails({ choice, lookup, admin, canUseReceiver, receiver, reload 
   );
 }
 
-function Listings({ lookup, fallback, flixtor, plex, title, selected, select, target, selectTarget, reload, preferred }: {
-  lookup: Lookup | null; fallback: ReactNode; flixtor?: string; plex: PlexMatch[]; title: TitleRef;
+function Listings({ lookup, fallback, flixtor, plex, media, title, selected, select, target, selectTarget, reload, preferred }: {
+  lookup: Lookup | null; fallback: ReactNode; flixtor?: string; plex: PlexMatch[]; media: MediaRef; title: TitleRef;
   selected: string; select: (value: string) => void; target: string; selectTarget: (id: string) => void; reload: () => void;
   preferred?: ReceiverSelection | null;
 }) {
@@ -187,6 +186,7 @@ function Listings({ lookup, fallback, flixtor, plex, title, selected, select, ta
         {title.kind === "tv" ? "Open series on Flixtor" : "Open on Flixtor"}
       </a></p>}
       {flixtorSelected && title.kind === "tv" && <p className="hint">Experimental Cast is available for movies.</p>}
+      {plexSelected && <PlexDirectCast key={refKey(media)} media={media} matches={plex} preferred={preferred} />}
       {plexSelected && plex.map(match => <p key={match.url}>
         <a href={match.url} target="_blank" rel="noopener noreferrer">
           Open in Plex{plex.length > 1 && " · " + match.server}
@@ -208,14 +208,14 @@ export default function StreamingChoices({ media, lookup, fallback, preferred }:
   const flixtor = url ? flixtorWatchUrl(url, title.kind) : undefined;
   const plexResult = useResource<PlexLookup>("plex/title/" + refKey(media));
   const plex = plexResult.data?.status === "found"
-    ? plexResult.data.matches.filter(match => plexItem.test(match.url))
+    ? plexResult.data.matches.filter(match => isPlexItem(match.url))
     : [];
   const [selected, select] = useState("");
   const [target, selectTarget] = useState("");
   const [revision, setRevision] = useState(0);
   return (
     <div className="streaming-choices">
-      <Listings key={revision} lookup={lookup} fallback={fallback} flixtor={flixtor} plex={plex} title={title}
+      <Listings key={revision} lookup={lookup} fallback={fallback} flixtor={flixtor} plex={plex} media={media} title={title}
         preferred={preferred} selected={selected} select={select} target={target} selectTarget={selectTarget}
         reload={() => setRevision(n => n + 1)} />
       {plexResult.loading && <p role="status">Checking Plex…</p>}

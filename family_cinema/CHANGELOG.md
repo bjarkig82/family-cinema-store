@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.37
+
+- Cast Plex movies and selected TV episodes to a Home Assistant Cast receiver from **Watch on TV → Plex**. Now Playing shows the controls supported by the receiver.
+- Set up the local Plex media relay and authorize casting once for your profile. Household members can still open shared matches in Plex.
+- Add Discover filters for multiple genres, original language, movie runtime, and regional age ratings.
+- Remove the demo provider from the app’s provider settings.
+
 ## 0.1.36
 
 - Add personal **Watch history** for movies and TV episodes, including saved positions and watched marks.

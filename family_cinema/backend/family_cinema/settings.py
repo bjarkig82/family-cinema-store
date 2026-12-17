@@ -24,6 +24,7 @@ class Settings(BaseModel):
     media_root: Path = Path("/media/family_cinema")
     supervisor_token: SecretStr | None = Field(default=None, exclude=True, repr=False)
     core_tls_hostname: str | None = None
+    plex_cast_url: str | None = None
     # Local development fallback only. Home Assistant uses the encrypted account
     # managed through Settings -> Flixtor account.
     flixtor_url: str = Field(default="https://flixtor.vip", max_length=255)

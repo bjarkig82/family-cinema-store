@@ -4,7 +4,7 @@ import { errorText } from "../api/client";
 import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
 import { Icon, Loading, Notice } from "../components/ui";
-import { refLabel, titlePath, type Detail, type TitleRef } from "../types";
+import { refLabel, titleOf, titlePath, type Detail, type MediaRef } from "../types";
 import "./now-playing.css";
 
 type Action = "play" | "pause" | "stop" | "seek" | "skip_back" | "skip_forward" |
@@ -13,7 +13,7 @@ type Status = "requested" | "playing" | "paused" | "buffering" | "unavailable" |
 
 interface Cast {
   id: string;
-  ref: TitleRef;
+  ref: MediaRef;
   receiver_name: string;
   status: Status;
   position: number | null;
@@ -23,6 +23,7 @@ interface Cast {
   controls: Action[];
   message: string | null;
 }
+type ProviderCast = Cast & { provider: "flixtor" | "plex" };
 
 const stateLabel: Record<Status, string> = {
   requested: "Connecting",
@@ -46,37 +47,46 @@ function formatTime(seconds: number | null) {
 
 export default function NowPlaying() {
   const sessions = useResource<Cast[]>("flixtor/now-playing", 2000);
+  const plex = useResource<Cast[]>("plex/now-playing", 2000);
   const [selected, setSelected] = useState("");
-  const session = sessions.data?.find(cast => cast.id === selected) ??
-    sessions.data?.find(cast => cast.status !== "ended") ?? sessions.data?.[0];
+  const all: ProviderCast[] = [
+    ...(sessions.data ?? []).map(cast => ({ ...cast, provider: "flixtor" as const })),
+    ...(plex.data ?? []).map(cast => ({ ...cast, provider: "plex" as const })),
+  ];
+  const session = all.find(cast => cast.id === selected) ??
+    all.find(cast => cast.status !== "ended") ?? all[0];
+  const loading = sessions.loading || plex.loading;
+  const providerResource = session?.provider === "plex" ? plex : sessions;
 
   return (
     <section className="now-playing" aria-labelledby="now-playing-heading">
       <h1 id="now-playing-heading">Now Playing</h1>
       <Notice message={sessions.error} retry={sessions.reload} />
-      {sessions.loading && <Loading label="Checking for a Flixtor cast…" />}
-      {!sessions.loading && !sessions.error && !session && (
-        <p>Start a Flixtor movie with Watch on TV to use the remote here.</p>
+      <Notice message={plex.error} retry={plex.reload} />
+      {loading && !session && <Loading label="Checking for a cast…" />}
+      {!loading && !session && (
+        <p>Start a Flixtor or Plex cast with Watch on TV to use the remote here.</p>
       )}
       {session && (
         <>
-          {(sessions.data?.length ?? 0) > 1 && (
+          {all.length > 1 && (
             <label className="now-playing-receiver">
               Playback target
               <select value={session.id} onChange={event => setSelected(event.target.value)}>
-                {sessions.data?.map(cast => <option key={cast.id} value={cast.id}>{cast.receiver_name}</option>)}
+                {all.map(cast => <option key={cast.id} value={cast.id}>{cast.receiver_name}</option>)}
               </select>
             </label>
           )}
-          <Remote key={session.id} session={session} offline={!!sessions.error} reload={sessions.reload} />
+          <Remote key={session.id} session={session} offline={!!providerResource.error} reload={providerResource.reload} />
         </>
       )}
     </section>
   );
 }
 
-function Remote({ session, offline, reload }: { session: Cast; offline: boolean; reload: () => void }) {
-  const path = titlePath(session.ref);
+function Remote({ session, offline, reload }: { session: ProviderCast; offline: boolean; reload: () => void }) {
+  const path = titlePath(titleOf(session.ref));
+  const episode = "series" in session.ref ? session.ref : null;
   const title = useResource<Detail>("titles/" + path);
   const [draft, setDraft] = useState<number | null>(null);
   const [pending, setPending] = useState(false);
@@ -91,7 +101,7 @@ function Remote({ session, offline, reload }: { session: Cast; offline: boolean;
     setPending(true);
     setError("");
     try {
-      await streamingAction<void>("flixtor/now-playing/" + session.id + "/control", "POST", {
+      await streamingAction<void>(session.provider + "/now-playing/" + session.id + "/control", "POST", {
         action, ...(seek === undefined ? {} : { position: seek }),
       });
     } catch (cause) {
@@ -116,7 +126,8 @@ function Remote({ session, offline, reload }: { session: Cast; offline: boolean;
         <div>
           <Link to={"/title/" + path}>
             {title.data?.title ?? refLabel(session.ref)}
-            {title.data?.year && " (" + title.data.year + ")"} <Icon name="external" />
+            {title.data?.year && " (" + title.data.year + ")"}
+            {episode && title.data && ` · S${episode.season} E${episode.episode}`} <Icon name="external" />
           </Link>
           <p role="status">{session.receiver_name} · {offline ? "Connection lost" : stateLabel[session.status]}</p>
         </div>

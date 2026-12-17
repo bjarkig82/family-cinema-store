@@ -1,5 +1,5 @@
 """Plex-hosted authorization and read-only lookups of library items."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import monotonic
 import re
 from urllib.parse import quote, urlencode
@@ -18,6 +18,7 @@ PAGE_SIZE = 50
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 ACCESS_VALUE = re.compile(r"[a-zA-Z0-9_-]{1,256}")
 RATING_KEY = re.compile(r"[1-9][0-9]{0,19}")
+PART_KEY = re.compile(r"/library/parts/[1-9][0-9]*/[0-9]+/[A-Za-z0-9_.-]+")
 EXTERNAL_GUID = re.compile(
     r"(imdb|tmdb|tvdb|com\.plexapp\.agents\.(?:imdb|themoviedb|thetvdb))://(tt[0-9]+|[0-9]+)(?:\?.*)?"
 )
@@ -38,6 +39,22 @@ class PlexUnauthorized(PlexUnavailable):
 
 class PlexAuthorizationExpired(PlexUnavailable):
     """Plex no longer recognizes this PIN."""
+
+
+class PlexCastUnsupported(PlexUnavailable):
+    """The matched item has no compatible direct-play media."""
+
+
+@dataclass(frozen=True)
+class PlexStream:
+    url: str = field(repr=False)
+    client_id: str = field(repr=False)
+    token: SecretStr = field(repr=False)
+    mime: str
+
+    def headers(self):
+        return {"X-Plex-Client-Identifier": self.client_id, "X-Plex-Product": "Family Cinema",
+                "X-Plex-Token": self.token.get_secret_value()}
 
 
 @dataclass(frozen=True)
@@ -264,16 +281,47 @@ class PlexClient:
                 incomplete = True
         return episodes, incomplete
 
-    def lookup(self, client_id: str, token: SecretStr, detail: TitleDetail,
-               episode: EpisodeRef | None) -> tuple[list[PlexMatch], bool]:
-        budget = ProviderBudget()
+    def _resources(self, client_id: str, token: SecretStr, budget: ProviderBudget) -> list[PlexServer]:
         payload = self._json("GET", RESOURCES, client_id, budget, token=token,
                              params={"includeHttps": 1, "includeRelay": 1, "includeIPv6": 1})
         if not isinstance(payload, list):
             raise PlexUnavailable
+        return _servers(payload)
+
+    def cast_stream(self, client_id: str, token: SecretStr, detail: TitleDetail, episode: EpisodeRef | None,
+                    server_id: str, rating_key: str, native_player: bool) -> PlexStream:
+        budget = ProviderBudget()
+        server = next((server for server in self._resources(client_id, token, budget) if server.id == server_id), None)
+        if server is None:
+            raise PlexCastUnsupported
+        keys, incomplete = self._server_matches(server, client_id, budget, detail, episode)
+        if rating_key not in keys:
+            raise PlexUnavailable if incomplete else PlexCastUnsupported
+        origin, _ = self._sections(server, client_id, budget)
+        items = _entries(_container(self._json("GET", f"{origin}/library/metadata/{rating_key}", client_id, budget,
+                                              token=server.token)), "Metadata")
+        if len(items) != 1 or _rating_key(items[0].get("ratingKey")) != rating_key:
+            raise PlexCastUnsupported
+        item = items[0]
+        if episode is None:
+            if item.get("type") != "movie":
+                raise PlexCastUnsupported
+        elif (item.get("type") != "episode" or item.get("parentIndex") != episode.season
+              or item.get("index") != episode.episode):
+            raise PlexCastUnsupported
+        for variant in _entries(item, "Media"):
+            mime = _cast_mime(variant, native_player)
+            parts = _entries(variant, "Part")
+            if mime and len(parts) == 1 and _matches(key := parts[0].get("key"), PART_KEY):
+                return PlexStream(origin + key, client_id, server.token, mime)
+        raise PlexCastUnsupported
+
+    def lookup(self, client_id: str, token: SecretStr, detail: TitleDetail,
+               episode: EpisodeRef | None) -> tuple[list[PlexMatch], bool]:
+        budget = ProviderBudget()
         matches = []
         incomplete = False
-        for server in _servers(payload):
+        for server in self._resources(client_id, token, budget):
             try:
                 keys, partial = self._server_matches(server, client_id, budget, detail, episode)
                 for key in sorted(keys):
@@ -285,3 +333,15 @@ class PlexClient:
             except PlexUnavailable:
                 incomplete = True
         return matches, incomplete
+
+
+def _cast_mime(variant: dict, native_player: bool) -> str | None:
+    container = variant.get("container")
+    video, audio = variant.get("videoCodec"), variant.get("audioCodec")
+    if container == "mp4" and (native_player or (video == "h264" and audio in (None, "aac", "mp3"))):
+        return "video/mp4"
+    if container == "webm" and (native_player or (video in ("vp8", "vp9") and audio in (None, "vorbis", "opus"))):
+        return "video/webm"
+    if native_player and container == "mkv":
+        return "video/x-matroska"
+    return None

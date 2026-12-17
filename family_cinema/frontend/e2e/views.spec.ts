@@ -123,7 +123,11 @@ async function mockApi(page: Page) {
       else if (endpoint === "settings/imdb-cache")
         body = { enabled: false, status: "disabled", rows: 0, can_manage: true };
       else if (endpoint === "settings/providers")
-        body = [{ id: "mock", name: "Demo provider", status: "disconnected", can_manage: true }];
+        body = [];
+      else if (endpoint === "catalogue/certifications")
+        body = { region: "US", options: [] };
+      else if (endpoint === "catalogue/languages")
+        body = [];
       else if (endpoint === "catalogue")
       body = {
         items: titles,

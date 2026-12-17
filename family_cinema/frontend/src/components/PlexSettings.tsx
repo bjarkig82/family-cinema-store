@@ -10,6 +10,71 @@ type PlexConnection = {
 };
 
 const path = "settings/plex";
+const castPath = path + "/cast";
+
+type CastSettings = {
+  configured: boolean;
+  enabled: boolean;
+  assigned: boolean;
+  authorization_url: string | null;
+};
+
+function CastSetup() {
+  const resource = useResource<CastSettings>(castPath);
+  const [updated, setUpdated] = useState<CastSettings>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const settings = updated ?? resource.data;
+
+  async function change(method: "POST" | "PUT" | "DELETE") {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const next = await apiFetch<CastSettings>("api/" + castPath, {
+        method, headers: { "X-Family-Cinema-Plex": "1" },
+      });
+      setUpdated(next);
+      if (method === "PUT" && !next.enabled) {
+        setMessage(next.authorization_url ? "Complete sign-in on Plex, then check again."
+          : "Plex sign-in expired. Enable casting again.");
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const url = settings?.authorization_url;
+  return (
+    <div>
+      {settings?.configured === false && <p className="hint">
+        Configure the Plex Cast media relay in the Home Assistant app settings to enable casting here.
+      </p>}
+      {settings?.configured && (
+        <>
+          {settings.enabled ? <>
+            <p role="status">Plex casting is enabled for this profile.</p>
+            <button type="button" disabled={busy} onClick={() => void change("DELETE")}>Disable Plex casting</button>
+          </> : url?.startsWith("https://app.plex.tv/auth#?") ? <div className="button-row">
+            <a href={url} target="_blank" rel="noopener noreferrer">Authorize Plex casting</a>
+            <button type="button" disabled={busy} onClick={() => void change("PUT")}>Check Cast authorization</button>
+            <button type="button" disabled={busy} onClick={() => void change("DELETE")}>Cancel Cast setup</button>
+          </div> : settings.assigned ? <p>Plex casting is assigned to another profile.</p> : (
+            <button type="button" disabled={busy} onClick={() => void change("POST")}>
+              Enable Plex casting for this profile
+            </button>
+          )}
+        </>
+      )}
+      {message && <p role="status">{message}</p>}
+      <Notice message={resource.error} retry={resource.reload} />
+      <Notice message={error} />
+    </div>
+  );
+}
 
 function AccountControls({ initial }: { initial: PlexConnection }) {
   const [connection, setConnection] = useState(initial);
@@ -65,6 +130,7 @@ function AccountControls({ initial }: { initial: PlexConnection }) {
       )}
       {message && <p role="status">{message}</p>}
       <Notice message={error} />
+      {connection.status === "connected" && <CastSetup />}
     </>
   );
 }

@@ -1,14 +1,14 @@
-"""Receiver-confirmed snapshots for Flixtor casts started in Family Cinema."""
+"""Receiver-confirmed snapshots for provider casts started in Family Cinema."""
 import asyncio
 from datetime import UTC, datetime
 from time import monotonic
-from typing import Literal
+from typing import Callable, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .ha import ACTIVE_STATES, FEATURES, HAAdapter, HAError
-from .models import TitleRef
+from .models import EpisodeRef, TitleRef
 from .remote_media import RemoteCastIdentity
 
 
@@ -16,14 +16,27 @@ RemoteAction = Literal[
     "play", "pause", "stop", "seek", "skip_back", "skip_forward", "volume_down", "volume_up", "mute",
 ]
 RemoteStatus = Literal["requested", "playing", "paused", "buffering", "unavailable", "ended"]
+RemoteProvider = Literal["flixtor", "plex"]
 START_TIMEOUT = 45
 END_VISIBLE_SECONDS = 90
 OBSERVATION_INTERVAL = 1.5
 
 
+class RemoteControl(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
+    action: RemoteAction
+    position: float | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def seek_position(self):
+        if (self.position is not None) != (self.action == "seek"):
+            raise ValueError("A position is required only for seek")
+        return self
+
+
 class RemoteCastView(BaseModel):
     id: str
-    ref: TitleRef
+    ref: TitleRef | EpisodeRef
     receiver_name: str
     status: RemoteStatus
     position: float | None = None
@@ -37,10 +50,13 @@ class RemoteCastView(BaseModel):
 class RemoteCast:
     """An in-memory claim. Receiver state and controls carry no temporary media URL."""
 
-    def __init__(self, owner: str, ref: TitleRef, receiver_id: str, identity: RemoteCastIdentity):
+    def __init__(self, owner: str, ref: TitleRef | EpisodeRef, receiver_id: str, identity: RemoteCastIdentity,
+                 provider: RemoteProvider = "flixtor", revoke: Callable[[], None] | None = None):
         self.owner = owner
         self.receiver_id = receiver_id
         self.identity = identity
+        self.provider = provider
+        self.revoke = revoke
         self.view = RemoteCastView(id=uuid4().hex, ref=ref, receiver_name=receiver_id, status="requested",
                                    message="Waiting for the TV to confirm playback.")
         self._started = monotonic()
@@ -58,6 +74,12 @@ class RemoteCast:
                                    status=status, message=message)
         if status == "ended":
             self._ended = monotonic()
+            self.release_media()
+
+    def release_media(self) -> None:
+        if self.revoke is not None:
+            self.revoke()
+            self.revoke = None
 
     async def refresh(self, ha: HAAdapter) -> RemoteCastView:
         async with self._observation:
@@ -115,7 +137,7 @@ class RemoteCast:
                 else:
                     self._status("ended", "The TV is no longer playing this cast.")
             elif monotonic() - self._started >= START_TIMEOUT:
-                self._status("ended", "The TV did not confirm this movie. Check the TV.")
+                self._status("ended", "The TV did not confirm this cast. Check the TV.")
             return self.view
 
     async def command_result(self, message: str, *, sent_at: datetime | None = None) -> None:

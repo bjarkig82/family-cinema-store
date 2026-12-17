@@ -1,0 +1,153 @@
+"""Start and control Plex Cast playback for the explicitly bound profile."""
+from contextlib import contextmanager
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
+
+from ..catalogue import ProviderError
+from ..ha import HACommandUncertain, HAError
+from ..identity import account
+from ..models import EpisodeRef, TitleRef
+from ..playback import PlaybackError
+from ..plex_account import PlexAccount, PlexCredentialError, expire_plex_token, read_plex_token
+from ..plex_relay import PlexRelayError
+from ..providers.plex import PlexCastUnsupported, PlexUnauthorized, PlexUnavailable
+from ..remote_cast import RemoteCastView, RemoteControl
+from .catalogue import get_catalogue
+from .playback import ItemId, ReceiverId
+from .streaming import LaunchBody, _parse
+
+
+router = APIRouter(prefix="/api/plex")
+
+
+class PlexCast(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    ref: TitleRef | EpisodeRef
+    server_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
+    rating_key: str = Field(pattern=r"^[1-9][0-9]{0,19}$")
+    receiver_id: ReceiverId
+    registry_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
+    native_player: bool = False
+    replace_playback: bool = False
+
+    @model_validator(mode="after")
+    def exact_item(self):
+        if isinstance(self.ref, TitleRef) and self.ref.kind != "movie":
+            raise ValueError("Select an exact episode before casting a series.")
+        return self
+
+
+def _allows(row: PlexAccount | None, owner: str) -> bool:
+    return bool(row and row.cast_profile_id == owner and row.status == "connected")
+
+
+def _can_cast(state, owner: str) -> bool:
+    if not state.plex_relay.origin:
+        return False
+    try:
+        with state.session_factory() as session:
+            return _allows(session.get(PlexAccount, 1), owner)
+    except SQLAlchemyError:
+        return False
+
+
+@router.get("/cast-access")
+def cast_access(request: Request):
+    return {"can_cast": _can_cast(request.app.state, account(request).id)}
+
+
+def _resolve(request: Request, owner: str, selection: PlexCast):
+    state = request.app.state
+    if not state.plex_relay.origin:
+        raise HTTPException(409, "Configure the Plex Cast relay in the Home Assistant app settings.")
+    with state.session_factory() as session:
+        row = session.get(PlexAccount, 1)
+        if not _allows(row, owner):
+            raise HTTPException(403, "Plex casting is unavailable for this profile.")
+        client_id, ciphertext = row.client_id, row.token_ciphertext
+        token = read_plex_token(row, state.settings.data_dir)
+
+    def valid():
+        try:
+            with state.session_factory() as session:
+                current = session.get(PlexAccount, 1)
+                return _allows(current, owner) and current.token_ciphertext == ciphertext
+        except SQLAlchemyError:
+            return False
+
+    episode = selection.ref if isinstance(selection.ref, EpisodeRef) else None
+    title = episode.series if episode else selection.ref
+    with contextmanager(get_catalogue)(request) as service:
+        detail = service.get_cached_detail(title) or service.detail(title)
+    try:
+        source = state.plex.cast_stream(client_id, token, detail, episode, selection.server_id,
+                                        selection.rating_key, selection.native_player)
+    except PlexUnauthorized:
+        with state.session_factory.begin() as session:
+            expire_plex_token(session, ciphertext)
+        raise
+    return source, valid
+
+
+@router.post("/cast")
+async def cast(request: Request, body: LaunchBody):
+    selection = _parse(PlexCast, body)
+    state, owner = request.app.state, account(request).id
+    try:
+        source, valid = await run_in_threadpool(_resolve, request, owner, selection)
+        media, revoke = await state.plex_relay.issue(source, selection.native_player, valid)
+    except PlexCastUnsupported:
+        raise HTTPException(409, "Plex has no compatible direct-play file for this receiver. Use Open in Plex.") from None
+    except PlexUnauthorized:
+        await state.plex_relay.revoke_invalid()
+        raise HTTPException(409, "Plex needs to be reconnected before casting.") from None
+    except PlexRelayError as error:
+        raise HTTPException(409, str(error)) from None
+    except (PlexUnavailable, PlexCredentialError, ProviderError, SQLAlchemyError):
+        raise HTTPException(503, "Could not prepare this Plex item. Use Open in Plex or try again.") from None
+
+    def before_send():
+        if not valid():
+            raise HTTPException(409, "The Plex connection changed. Choose the receiver again.")
+
+    keep_lease = False
+    try:
+        await state.playback_service.request_remote(
+            selection.receiver_id, selection.registry_id, media, owner=owner, ref=selection.ref,
+            provider="plex", replace_playback=selection.replace_playback, before_send=before_send, revoke=revoke,
+        )
+        keep_lease = True
+    except HACommandUncertain:
+        # The receiver may already have received the command.
+        keep_lease = True
+        raise HTTPException(502, "Home Assistant could not confirm the request. Check the TV before retrying.") from None
+    except (HAError, PlaybackError) as error:
+        raise HTTPException(409, str(error)) from None
+    finally:
+        if not keep_lease:
+            revoke()
+    return {"status": "requested"}
+
+
+@router.get("/now-playing", response_model=list[RemoteCastView])
+async def now_playing(request: Request):
+    state, owner = request.app.state, account(request).id
+    if not await run_in_threadpool(_can_cast, state, owner):
+        return []
+    return await state.playback_service.remote_casts(owner, provider="plex")
+
+
+@router.post("/now-playing/{session_id}/control", status_code=204)
+async def control_cast(session_id: ItemId, request: Request, body: LaunchBody):
+    command = _parse(RemoteControl, body)
+    state, owner = request.app.state, account(request).id
+    if not await run_in_threadpool(_can_cast, state, owner):
+        raise HTTPException(403, "Plex casting is unavailable for this profile.")
+    try:
+        await state.playback_service.control_remote(owner, session_id, command.action, command.position, provider="plex")
+    except PlaybackError as error:
+        raise HTTPException(409, str(error)) from None
+    return Response(status_code=204)

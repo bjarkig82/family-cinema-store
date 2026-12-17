@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from cryptography.exceptions import InvalidTag
 from pydantic import SecretStr
-from sqlalchemy import CheckConstraint, LargeBinary, String, false, text
+from sqlalchemy import CheckConstraint, LargeBinary, String, false, text, update
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .credentials import credential_cipher
@@ -23,6 +23,7 @@ class PlexAccount(Base):
     client_id: Mapped[str] = mapped_column(String(32))
     token_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
     reauthorization_required: Mapped[bool] = mapped_column(server_default=false())
+    cast_profile_id: Mapped[str | None] = mapped_column(String(64))
 
     @property
     def status(self) -> PlexStatus:
@@ -69,3 +70,9 @@ def save_plex_token(session: Session, data_dir: Path, row: PlexAccount, token: S
         row.reauthorization_required = False
     except (OSError, ValueError):
         raise PlexCredentialError from None
+
+
+def expire_plex_token(session: Session, ciphertext: bytes) -> None:
+    session.execute(update(PlexAccount).where(PlexAccount.token_ciphertext == ciphertext).values(
+        token_ciphertext=None, reauthorization_required=True, cast_profile_id=None,
+    ))

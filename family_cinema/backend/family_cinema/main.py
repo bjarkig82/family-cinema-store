@@ -19,6 +19,7 @@ from .api.connections import router as connections_router
 from .api.flixtor import router as flixtor_router
 from .api.flixtor_settings import router as flixtor_settings_router
 from .api.plex import PlexAuthorization, router as plex_router
+from .api.plex_cast import router as plex_cast_router
 from .api.provider_checks import router as provider_checks_router
 from .api.imdb_cache import router as imdb_cache_router
 from .api.state_transfer import router as state_transfer_router
@@ -39,6 +40,7 @@ from .api.playback import router as playback_router
 from .ha import HAAdapter, HAError
 from .identity import Account, SUPERVISOR_PEER, SupervisorVersion, account, ingress_account, require_admin
 from .playback import PlaybackService
+from .plex_relay import CAST_PORT, PlexRelay
 from .progress import HOUSEHOLD
 from .retention import RetentionService
 from .api.progress import router as progress_router
@@ -67,12 +69,15 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                screenwise_transport: httpx.BaseTransport | None = None,
                common_sense_transport: httpx.AsyncBaseTransport | None = None,
                flixtor_transport: httpx.BaseTransport | None = None,
-               plex_transport: httpx.BaseTransport | None = None) -> FastAPI:
+               plex_transport: httpx.BaseTransport | None = None,
+               plex_relay_port: int | None = CAST_PORT) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.flixtor = FlixtorService(settings.flixtor_url, transport=flixtor_transport)
         app.state.plex = PlexClient(plex_transport)
         app.state.plex_authorization = PlexAuthorization()
+        app.state.plex_relay = PlexRelay(settings.plex_cast_url,
+            plex_transport if isinstance(plex_transport, httpx.AsyncBaseTransport) else None)
         engine = create_database(settings.data_dir)
         try:
             migrate(engine)
@@ -98,6 +103,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                 ha_adapter or HAAdapter(settings.supervisor_token, core_tls_hostname=settings.core_tls_hostname))
             app.state.library_is_active = app.state.playback_service.is_active
             app.state.playback_service.recover()
+            await app.state.plex_relay.start(plex_relay_port)
             demo_provider = MockProvider(app.state.session_factory, availability_clock)
             app.state.connected_providers = {demo_provider.provider: demo_provider}
             app.state.job_service = JobService(app.state.session_factory, library_factory,
@@ -110,11 +116,19 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                        if monitor_playback and (settings.supervisor_token or ha_adapter) else None)
             sync = asyncio.create_task(app.state.playback_service.sync_worker()) if monitor is not None else None
             common_sense_worker = asyncio.create_task(app.state.common_sense.worker())
+            plex_worker = (asyncio.create_task(app.state.plex_relay.monitor(app.state.playback_service))
+                           if app.state.plex_relay.origin else None)
             app.state.imdb_cache.start()
             try:
                 yield
             finally:
                 await asyncio.to_thread(app.state.imdb_cache.close)
+                if plex_worker is not None:
+                    plex_worker.cancel()
+                    try:
+                        await plex_worker
+                    except asyncio.CancelledError:
+                        pass
                 common_sense_worker.cancel()
                 try:
                     await common_sense_worker
@@ -143,6 +157,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                 except asyncio.CancelledError:
                     pass
         finally:
+            await app.state.plex_relay.close()
             app.state.flixtor.close()
             app.state.plex.close()
             engine.dispose()
@@ -274,6 +289,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     app.include_router(flixtor_router)
     app.include_router(flixtor_settings_router)
     app.include_router(plex_router)
+    app.include_router(plex_cast_router)
     app.include_router(imdb_cache_router)
     app.include_router(state_transfer_router)
     app.include_router(streaming_router)
@@ -299,6 +315,7 @@ def production_app() -> FastAPI:
     return create_app(Settings(
         supervisor_token=os.environ.get("SUPERVISOR_TOKEN"),
         core_tls_hostname=options.get("core_tls_hostname"),
+        plex_cast_url=options.get("plex_cast_url"),
         flixtor_email=os.environ.get("FLIXTOR_EMAIL"),
         flixtor_password=os.environ.get("FLIXTOR_PASSWORD"),
         flixtor_url=os.environ.get("FLIXTOR_URL") or "https://flixtor.vip",

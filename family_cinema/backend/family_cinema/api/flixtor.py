@@ -5,7 +5,7 @@ from time import monotonic
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..catalogue import CatalogueService, ProviderError
@@ -17,7 +17,7 @@ from ..playback import PlaybackError
 from ..providers.budget import ProviderBudget
 from ..providers.flixtor import FlixtorLookup, FlixtorUnavailable, RESOLUTION_SECONDS, load_credentials
 from ..providers.tmdb import TMDBProvider
-from ..remote_cast import RemoteAction, RemoteCastView
+from ..remote_cast import RemoteCastView, RemoteControl
 from ..settings import get_provider_key
 from .playback import ItemId, ReceiverId
 from .streaming import LaunchBody, _parse
@@ -37,18 +37,6 @@ class FlixtorCast(BaseModel):
 
     def ref(self) -> TitleRef:
         return TitleRef(kind=self.kind, tmdb_id=self.id)
-
-
-class FlixtorControl(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
-    action: RemoteAction
-    position: float | None = Field(default=None, ge=0)
-
-    @model_validator(mode="after")
-    def seek_position(self):
-        if (self.position is not None) != (self.action == "seek"):
-            raise ValueError("A position is required only for seek")
-        return self
 
 
 def _imdb_id(request: Request, session, ref: TitleRef, *, deadline: float | None = None,
@@ -158,7 +146,7 @@ async def now_playing(request: Request):
 
 @router.post("/now-playing/{session_id}/control", status_code=204)
 async def control_cast(session_id: ItemId, request: Request, body: LaunchBody):
-    command = _parse(FlixtorControl, body)
+    command = _parse(RemoteControl, body)
     try:
         await request.app.state.playback_service.control_remote(account(request).id, session_id,
                                                                 command.action, command.position)

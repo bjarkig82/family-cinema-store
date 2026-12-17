@@ -28,7 +28,8 @@ from test_catalogue import fixture
 from test_ha import FEATURES, state
 from test_flixtor_lookup import EMAIL, PASSWORD
 from test_flixtor_playback import MEDIA_URL, PlaybackFeed
-from test_plex import PlexFixture, store_titles as store_plex_titles
+from test_plex import store_titles as store_plex_titles
+from test_plex_cast import PlexMediaFixture
 from test_ratings import omdb_fixture
 
 def no_screenwise():
@@ -249,12 +250,15 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
        ha_adapter=profiles_receiver.adapter(), monitor_playback=True)
     profiles.state.supervisor_version.supported = True
     profiles.state.supervisor_version.expires = float("inf")
-    plex_feed = PlexFixture()
+    plex_feed = PlexMediaFixture()
     plex_feed.approved = True
+    plex_receiver = FlixtorReceiver()
+    plex_receiver.states[0] = state()
     plex = create_app(Settings(
         data_dir=root / "plex-data", static_dir=embedded.state.settings.static_dir,
-        media_root=root / "plex-media" / "family_cinema",
+        media_root=root / "plex-media" / "family_cinema", plex_cast_url="http://127.0.0.1:8100",
     ), plex_transport=httpx.MockTransport(plex_feed), screenwise_transport=no_screenwise(),
+       ha_adapter=plex_receiver.adapter(), plex_relay_port=None,
        tmdb_transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"id": 42, "results": {}})))
     plex.state.supervisor_version.supported = True
     plex.state.supervisor_version.expires = float("inf")

@@ -1,5 +1,5 @@
 name: Family Cinema
-version: "0.1.36"
+version: "0.1.37"
 slug: family_cinema
 description: Household movie and series discovery and authorized local media companion
 url: https://github.com/bjarkig82/family-cinema-store
@@ -16,12 +16,17 @@ panel_icon: mdi:movie-open
 # The backend verifies Supervisor >=2026.11.0 and authorizes administrators.
 panel_admin: false
 homeassistant_api: true
+ports:
+  8100/tcp: null
+ports_description:
+  8100/tcp: Plex Cast media relay (local network)
 map:
   - type: media
     read_only: false
 options: {}
 schema:
   core_tls_hostname: str?
+  plex_cast_url: str?
 backup: cold
 backup_exclude:
   - "imdb-cache"

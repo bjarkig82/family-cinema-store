@@ -101,7 +101,7 @@ it("uses the selected Plex episode and never falls back to the series for a miss
   const series = {kind: "tv", tmdb_id: 9};
   const seriesUrl = "https://app.plex.tv/desktop/#!/server/shared/details?key=%2Flibrary%2Fmetadata%2F502";
   const episodeUrl = seriesUrl.replace("502", "503");
-  mount("/title/tv/9", path => {
+  const calls = mount("/title/tv/9", path => {
     if (path === "titles/tv/9") return {...movie, ref: series, seasons: [{season: 1, name: "Season 1"}]};
     if (path === "titles/tv/9/seasons/1") return [
       {ref: {series, season: 1, episode: 2}, title: "Episode two"},
@@ -112,6 +112,9 @@ it("uses the selected Plex episode and never falls back to the series for a miss
       status: "found", matches: [{server: "Shared Plex", url: path.endsWith("/2") ? episodeUrl : seriesUrl}],
     };
     if (path === "plex/title/tv/9/1/3") return {status: "not_found", matches: []};
+    if (path === "plex/cast-access") return {can_cast: true};
+    if (path === "receivers") return [cast];
+    if (path === "plex/cast") return {status: "requested"};
   });
 
   async function openPlex() {
@@ -126,6 +129,14 @@ it("uses the selected Plex episode and never falls back to the series for a miss
   await screen.findByRole("option", {name: /Episode two/});
   choose(screen.getByLabelText("Episode"), "2");
   expect(await openPlex()).toBe(episodeUrl);
+  choose(await screen.findByLabelText("Playback target"), "cast");
+  fireEvent.click(screen.getByRole("button", {name: "Cast episode"}));
+  await screen.findByRole("link", {name: "Open Now Playing"});
+  const request = calls.find(call => call.path === "plex/cast");
+  expect(JSON.parse(String(request?.init.body))).toEqual({
+    ref: {series, season: 1, episode: 2}, server_id: "shared", rating_key: "503",
+    receiver_id: "media_player.cast", registry_id: "cast",
+  });
   choose(screen.getByLabelText("Episode"), "3");
   fireEvent.click(screen.getByRole("button", {name: "Watch on TV"}));
   await waitFor(() => expect(screen.queryByText("Checking Plex…")).toBeNull());

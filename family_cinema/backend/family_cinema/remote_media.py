@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from hashlib import sha256
+from ipaddress import IPv4Address, IPv4Network
 import re
 from typing import Literal
 from urllib.parse import urlsplit
@@ -11,6 +12,7 @@ RemoteMime = Literal["video/mp4", "video/webm", "application/x-mpegURL"]
 MIMES: dict[str, RemoteMime] = {".mp4": "video/mp4", ".webm": "video/webm"}
 HLS: RemoteMime = "application/x-mpegURL"
 HOST = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$")
+LAN_NETWORKS = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")))
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,43 @@ class RemoteMedia:
         suffix = next((extension for extension in MIMES if parsed.path.lower().endswith(extension)), None)
         if suffix is None or self.media_type != MIMES[suffix]:
             raise invalid
+
+
+def plex_relay_origin(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    try:
+        parts = urlsplit(raw)
+        host = IPv4Address(parts.hostname or "")
+        if (parts.scheme == "http" and any(host in network for network in LAN_NETWORKS)
+                and parts.netloc == f"{host}:{parts.port}" and parts.port
+                and parts.path in ("", "/") and not parts.query and not parts.fragment):
+            return f"http://{parts.netloc}"
+    except ValueError:
+        pass
+    return None
+
+
+@dataclass(frozen=True)
+class PlexRelayMedia:
+    """An item capability issued by this app's dedicated LAN relay."""
+
+    url: str = field(repr=False)
+    media_type: Literal["video/mp4", "video/webm", "video/x-matroska"]
+    native_player: bool = False
+
+    def validate(self) -> None:
+        parts = urlsplit(self.url)
+        if (plex_relay_origin(f"{parts.scheme}://{parts.netloc}") is None
+                or not re.fullmatch(r"/plex-media/[A-Za-z0-9_-]{43}", parts.path)
+                or parts.query or parts.fragment or parts.username or parts.password
+                or self.media_type not in ("video/mp4", "video/webm", "video/x-matroska")
+                or (self.media_type == "video/x-matroska" and not self.native_player)):
+            raise ValueError("Unsupported Plex relay media target")
+
+    @property
+    def cast_content_type(self) -> str:
+        return "video" if self.native_player else self.media_type
 
 
 def media_digest(media_id: str) -> bytes:

@@ -14,6 +14,17 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
   movieId: number;
   preferred?: ReceiverSelection | null;
 }) {
+  return <ProviderCastControls active={active} provider="flixtor"
+    selection={{kind: "movie", id: movieId}} label="Cast movie (experimental)" preferred={preferred} />;
+}
+
+export function ProviderCastControls({ active, provider, selection, label, preferred }: {
+  active: boolean;
+  provider: "flixtor" | "plex";
+  selection: Record<string, unknown>;
+  label: string;
+  preferred?: ReceiverSelection | null;
+}) {
   const receivers = useResource<Receiver[]>(active ? "receivers" : null, 30000);
   const [choice, setChoice] = useState<ReceiverSelection | null>();
   const identity = choice === undefined ? preferred : choice;
@@ -35,8 +46,8 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
     setBusy(true);
     setError("");
     try {
-      const result = await streamingAction<{ status: string }>("flixtor/cast", "POST", {
-        kind: "movie", id: movieId,
+      const result = await streamingAction<{ status: string }>(provider + "/cast", "POST", {
+        ...selection,
         receiver_id: selected.entity_id, registry_id: selected.registry_id,
         ...(nativePlayer ? { native_player: true } : {}),
         ...(canReplace ? { replace_playback: true } : {}),
@@ -54,7 +65,7 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
   if (!active) return null;
 
   return (
-    <div className="flixtor-direct-cast">
+    <div className={provider + "-direct-cast"}>
       <CastSelector label="Playback target" devices={receivers.data ?? []}
         value={selected?.registry_id ?? ""}
         preferredId={receivers.data?.find(receiver => receiver.entity_id === preferred?.entity_id
@@ -77,7 +88,7 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
       )}
       <div className="button-row">
         <button type="button" className="primary" disabled={!canCast} onClick={() => void cast()}>
-          {busy ? "Preparing Cast…" : canReplace ? "Stop playback and cast" : "Cast movie (experimental)"}
+          {busy ? "Preparing Cast…" : canReplace ? "Stop playback and cast" : label}
         </button>
       </div>
       {requested && <>

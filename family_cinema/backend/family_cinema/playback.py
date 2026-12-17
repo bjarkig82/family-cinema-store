@@ -20,9 +20,9 @@ from .ha import (HAAdapter, HAError, HACommandUncertain, PlayerState, ACTIVE_STA
 from .library import REF
 from .media_reference import MediaBinding
 from .progress import HOUSEHOLD, ProgressService, position_stamp, valid_sample
-from .models import CastSession, CastSessionRecord, DownloadJobRecord, LibraryRecord, TitleRef
-from .remote_cast import RemoteAction, RemoteCast, RemoteCastView
-from .remote_media import RemoteCastIdentity, RemoteMedia, media_digest
+from .models import CastSession, CastSessionRecord, DownloadJobRecord, EpisodeRef, LibraryRecord, TitleRef
+from .remote_cast import RemoteAction, RemoteCast, RemoteCastView, RemoteProvider
+from .remote_media import PlexRelayMedia, RemoteCastIdentity, RemoteMedia, media_digest
 from .settings import load_public_settings
 from .storage import STORAGE_LOCK, StorageError
 
@@ -320,17 +320,22 @@ class PlaybackService:
             self._resume_confirmation.pop(row.id, None)
             session.commit()
 
-    async def request_remote(self, receiver_id: str, registry_id: str, media: RemoteMedia, *,
-                             owner: str, ref: TitleRef,
+    async def request_remote(self, receiver_id: str, registry_id: str, media: RemoteMedia | PlexRelayMedia, *,
+                             owner: str, ref: TitleRef | EpisodeRef, provider: RemoteProvider = "flixtor",
                              replace_playback: bool = False,
-                             before_send: Callable[[], None] | None = None) -> None:
-        """Serialize a Flixtor start with managed starts and keep the claim in memory."""
+                             before_send: Callable[[], None] | None = None,
+                             revoke: Callable[[], None] | None = None) -> None:
+        """Serialize a provider start with managed starts and keep the claim in memory."""
         with self._reserve_start(receiver_id):
             async with self._commands:
+                if not isinstance(media, RemoteMedia if provider == "flixtor" else PlexRelayMedia):
+                    raise PlaybackError('Unsupported remote media target')
+                try:
+                    media.validate()
+                except ValueError:
+                    raise PlaybackError('Unsupported remote media target') from None
                 allow_active = False
                 if replace_playback:
-                    if not isinstance(media, RemoteMedia):
-                        raise PlaybackError('Unsupported remote media target')
                     self._validate_remote_session(receiver_id, registry_id)
                     current = await self.ha.stop_for_remote_cast(receiver_id, registry_id, before_send=before_send)
                     if current is not None:
@@ -347,23 +352,36 @@ class PlaybackService:
                 requested_at = await self.ha.play_remote_media(receiver_id, registry_id, media,
                                                                allow_active=allow_active, before_send=revalidate)
                 identity = RemoteCastIdentity(registry_id, media_digest(media.url), requested_at)
-                self._remote_casts[receiver_id] = RemoteCast(owner, ref, receiver_id, identity)
+                previous = self._remote_casts.get(receiver_id)
+                if previous is not None:
+                    previous.release_media()
+                self._remote_casts[receiver_id] = RemoteCast(owner, ref, receiver_id, identity, provider, revoke)
 
-    async def remote_casts(self, owner: str) -> list[RemoteCastView]:
+    async def remote_casts(self, owner: str, provider: RemoteProvider = "flixtor") -> list[RemoteCastView]:
         casts = []
         for receiver, cast in list(self._remote_casts.items()):
             if cast.expired():
                 del self._remote_casts[receiver]
-            elif cast.owner == owner:
+            elif cast.owner == owner and cast.provider == provider:
                 casts.append(cast)
         await asyncio.gather(*(cast.refresh(self.ha) for cast in casts))
         return [cast.view for cast in casts if self._remote_casts.get(cast.receiver_id) is cast]
 
+    async def observe_plex_casts(self) -> None:
+        for receiver, cast in list(self._remote_casts.items()):
+            if cast.provider != "plex":
+                continue
+            if cast.expired():
+                del self._remote_casts[receiver]
+            else:
+                await cast.refresh(self.ha)
+
     async def control_remote(self, owner: str, session_id: str, action: RemoteAction,
-                             position: float | None) -> None:
+                             position: float | None, *, provider: RemoteProvider = "flixtor") -> None:
         async with self._commands:
             cast = next((cast for cast in self._remote_casts.values()
-                         if cast.owner == owner and cast.view.id == session_id and not cast.expired()), None)
+                         if cast.owner == owner and cast.provider == provider and cast.view.id == session_id
+                         and not cast.expired()), None)
             if cast is None:
                 raise PlaybackError("Cast session not found")
             view = await cast.refresh(self.ha)
