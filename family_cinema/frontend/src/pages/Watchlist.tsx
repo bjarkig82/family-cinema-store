@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useAvailabilityExpiry } from "../api/useAvailabilityExpiry";
 import { useResource } from "../api/useResource";
+import { useRestoreBrowsePosition } from "../browseHistory";
 import { errorText, send } from "../api/client";
 import { availabilityPath } from "../components/AvailabilityPanel";
 import PosterCard from "../components/PosterCard";
@@ -46,6 +47,7 @@ function Saved({ title, reload }: { title: Title; reload: () => void }) {
 }
 export default function Watchlist() {
   const list = useResource<Title[]>("watchlist");
+  useRestoreBrowsePosition(!list.loading);
   return (
     <section>
       <Heading

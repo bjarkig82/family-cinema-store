@@ -9,6 +9,7 @@ import {
 } from "react-router-dom";
 import { ImportMonitor, useImportOperation } from "./api/useImportOperation";
 import { useResource } from "./api/useResource";
+import { BrowseHistory, useResetScroll } from "./browseHistory";
 import { resolveTheme, embeddingTheme, type Theme } from "./theme";
 import { syncTitleRoute } from "./titleLinks";
 import type { PublicSettings } from "./types";
@@ -39,6 +40,7 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope }: {
   const [pollSync, setPollSync] = useState(false);
   const settings = useResource<PublicSettings>("settings", pollSync ? 4000 : 0);
   const location = useLocation();
+  useResetScroll();
   const commonSense = settings.data?.common_sense_media;
   useEffect(() => {
     setPollSync(commonSense?.status === "pending" ||
@@ -80,7 +82,6 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope }: {
     );
   }, [settings.data?.theme, host, system]);
   useEffect(() => {
-    document.documentElement.scrollTop = 0;
     syncTitleRoute(location.pathname);
   }, [location.pathname]);
   return (
@@ -144,6 +145,7 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope }: {
             path="/"
             element={
               <Discover
+                key={location.key}
                 configured={settings.data?.provider_keys.tmdb}
                 ageFilterAvailable={commonSense?.has_editorial_ages}
                 preferred={settings.data?.preferred_receiver}
@@ -160,9 +162,9 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope }: {
               />
             }
           />
-          <Route path="/watchlist" element={<Watchlist />} />
-          <Route path="/history" element={<WatchHistory preferred={settings.data?.preferred_receiver} />} />
-          <Route path="/now-playing" element={<NowPlaying />} />
+          <Route path="/watchlist" element={<Watchlist key={location.key} />} />
+          <Route path="/history" element={<WatchHistory key={location.key} preferred={settings.data?.preferred_receiver} />} />
+          <Route path="/now-playing" element={<NowPlaying key={location.key} />} />
           <Route
             path="/downloads"
             element={
@@ -177,6 +179,7 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope }: {
             path="/library"
             element={
               <Library
+                key={location.key}
                 isAdmin={isAdmin}
                 publishedVersion={importOperation.publishedVersion}
                 preferred={settings.data?.preferred_receiver}
@@ -220,9 +223,12 @@ function SignedInShell() {
     </main>;
   }
   const profileScope = `${profile.data.id}:${profile.data.is_admin}:${profile.data.age_limit ?? ""}`;
-  return <Shell key={profileScope} profileScope={profileScope}
-    isAdmin={profile.data.is_admin}
-    canManageAgeLimits={profile.data.is_admin && profile.data.can_manage_age_limits !== false} />;
+  return (
+    <BrowseHistory key={profileScope}>
+      <Shell profileScope={profileScope} isAdmin={profile.data.is_admin}
+        canManageAgeLimits={profile.data.is_admin && profile.data.can_manage_age_limits !== false} />
+    </BrowseHistory>
+  );
 }
 export default function App() {
   return (

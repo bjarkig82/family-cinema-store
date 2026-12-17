@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import { useResource } from "../api/useResource";
+import { TitleBackLink } from "../browseHistory";
 import { errorText, send } from "../api/client";
 import {
   type Detail,
@@ -165,10 +166,7 @@ export default function TitleDetails({
   const guidance = (refreshedSeries ?? ratings.data)?.find((r) => r.kind === "age_guidance");
   return (
     <section>
-      <Link className="back" to="/">
-        <Icon name="back" />
-        Back to Discover
-      </Link>
+      <TitleBackLink />
       {!valid && <Heading title="Invalid title" />}
       {detail.error && !title && <Heading title="Title details" />}
       <Notice message={detail.error} retry={detail.reload} />

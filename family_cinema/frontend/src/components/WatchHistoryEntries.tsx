@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useResource } from "../api/useResource";
+import { BrowseTitleLink } from "../browseHistory";
 import { refKey, refLabel, titleOf, titlePath } from "../types";
-import type { LibraryItem, ReceiverSelection, WatchHistoryEntry, WatchHistoryPage } from "../types";
+import type { LibraryItem, ReceiverSelection, WatchHistoryEntry } from "../types";
 import { ReceiverPicker, useCast } from "./ReceiverPicker";
 import { dateTime, Icon, Loading, Notice, time } from "./ui";
 import "./watch-history.css";
@@ -112,7 +113,8 @@ export function WatchHistoryEntries({ entries, preferred }: {
             <li key={refKey(entry.ref)}>
               <span className="file-icon"><Icon name={"series" in entry.ref ? "tv" : "film"} /></span>
               <div className="history-entry">
-                <Link className="history-title" to={"/title/" + titlePath(titleOf(entry.ref))}>{label(entry)}</Link>
+                <BrowseTitleLink className="history-title" to={"/title/" + titlePath(titleOf(entry.ref))}
+                  item={"history:" + refKey(entry.ref)}>{label(entry)}</BrowseTitleLink>
                 <small>
                   {status}{resumable && ` · ${time(position)} / ${time(duration)}`} · {" "}
                   <time dateTime={entry.updated_at}>{dateTime(entry.updated_at)}</time>
@@ -133,16 +135,17 @@ export function WatchHistoryEntries({ entries, preferred }: {
   );
 }
 
-export function ContinueWatching({ preferred }: { preferred?: ReceiverSelection | null }) {
-  const { data } = useResource<WatchHistoryPage>("progress/history?status=partial&limit=6");
-  if (!data?.items?.length) return null;
+export function ContinueWatching({ entries, preferred }: {
+  entries: WatchHistoryEntry[];
+  preferred?: ReceiverSelection | null;
+}) {
   return (
     <section className="continue-watching" aria-labelledby="continue-watching-title">
       <div className="history-heading">
         <h2 id="continue-watching-title"><Icon name="history" /> Continue watching</h2>
         <Link to="/history">View watch history</Link>
       </div>
-      <WatchHistoryEntries entries={data.items} preferred={preferred} />
+      <WatchHistoryEntries entries={entries} preferred={preferred} />
     </section>
   );
 }

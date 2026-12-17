@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.41
+
+- The title page’s Back link and browser Back now return you to the view you came from, with your page, search, filters, sort order, and scroll position restored.
+
 ## 0.1.40
 
 - Use native-player mode automatically when casting from Flixtor or Plex. The receiver checkbox is gone.

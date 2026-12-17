@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { BrowseTitleLink } from "../browseHistory";
 import { type Rating, type Title, titlePath } from "../types";
 import { useResource } from "../api/useResource";
 import RatingBadges from "./RatingBadges";
@@ -56,7 +56,7 @@ export default function PosterCard({
   const ratings = useResource<Rating[]>("titles/" + path + "/ratings");
   return (
     <article className="poster">
-      <Link
+      <BrowseTitleLink
         to={"/title/" + path}
         aria-label={title.title + (title.year ? " (" + title.year + ")" : "")}
       >
@@ -65,7 +65,7 @@ export default function PosterCard({
           <h3>{title.title}</h3>
           <span>{title.year}</span>
         </div>
-      </Link>
+      </BrowseTitleLink>
       <RatingBadges compact ratings={ratings.data} />
       {children}
     </article>

@@ -180,7 +180,7 @@ test("Discover falls back to readable single-column cards at 320px", async ({ pa
   await expectNoHorizontalOverflow(page);
 });
 
-test("Discover search still filters titles and a poster opens the same title's details", async ({ page }) => {
+test("Discover restores search results with app Back and browser Back", async ({ page }) => {
   await page.setViewportSize({ width: 1665, height: 1080 });
   const catalogueRequests = await openDiscover(page);
   await page.getByRole("searchbox", { name: "Search titles" }).fill("Sky");
@@ -189,6 +189,79 @@ test("Discover search still filters titles and a poster opens the same title's d
   await page.getByRole("link", { name: "Sky Crest (2024)", exact: true }).click();
   await expect(page).toHaveURL(/#\/title\/movie\/103$/);
   await expect(page.getByRole("heading", { name: "Sky Crest", exact: true, level: 1 })).toBeVisible();
+
+  await page.goBack();
+  await expect(page.getByRole("searchbox", { name: "Search titles" })).toHaveValue("Sky");
+  await expect(page.locator(".discover-card")).toHaveCount(1);
+  await expect(page.getByRole("link", { name: "Sky Crest (2024)", exact: true })).toBeFocused();
+
+  await page.goForward();
+  await expect(page.getByRole("heading", { name: "Sky Crest", exact: true, level: 1 })).toBeVisible();
+  await page.getByRole("link", { name: "Back to Discover" }).click();
+  await expect(page.getByRole("searchbox", { name: "Search titles" })).toHaveValue("Sky");
+  await expect(page.locator(".discover-card")).toHaveCount(1);
+
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Discover" }).click();
+  await expect(page.getByRole("searchbox", { name: "Search titles" })).toHaveValue("");
+  await expect(page.locator(".discover-card")).toHaveCount(titles.length);
+});
+
+test("Back restores a later sorted and filtered page after the catalogue loads", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  const catalogueRequests = await openDiscover(page);
+  const rating = page.getByRole("combobox", { name: "Maximum content rating (US)" });
+  const sort = page.getByRole("combobox", { name: "Sort" });
+  const language = page.getByRole("combobox", { name: "Original language" });
+  await rating.selectOption("PG");
+  await sort.selectOption("release_date.asc");
+  await page.getByText("More filters", { exact: true }).click();
+  await language.selectOption("is");
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  const card = page.getByRole("link", { name: "Meadowbrook Summer (2024)", exact: true });
+  await card.scrollIntoViewIfNeeded();
+  const top = await card.evaluate(link => link.getBoundingClientRect().top);
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  await card.click();
+  await expect(page.getByRole("heading", { name: "Meadowbrook Summer", level: 1 })).toBeVisible();
+
+  const requestCount = catalogueRequests.length;
+  const ratingsReady = Promise.withResolvers<void>();
+  const resultsReady = Promise.withResolvers<void>();
+  await page.route("**/api/catalogue/certifications?**", async route => {
+    await ratingsReady.promise;
+    await route.fallback();
+  });
+  await page.route("**/api/catalogue?**", async route => {
+    await resultsReady.promise;
+    await route.fallback();
+  });
+  try {
+    const waitForRatings = page.waitForRequest(request => request.url().includes("/api/catalogue/certifications?"));
+    await page.getByRole("link", { name: "Back to Discover" }).click();
+    await waitForRatings;
+    await expect(sort).toHaveValue("release_date.asc");
+    await expect(page.getByText("Loading catalogue…")).toBeVisible();
+    const waitForResults = page.waitForRequest(request => request.url().includes("/api/catalogue?"));
+    ratingsReady.resolve();
+    const restored = new URL((await waitForResults).url()).searchParams;
+    expect(Object.fromEntries(restored)).toMatchObject({
+      page: "2", sort: "release_date.asc", max_certification: "PG", original_language: "is",
+    });
+    await expect(card).toHaveCount(0);
+    resultsReady.resolve();
+    await expect(page.getByText("Page 2 of 2")).toBeVisible();
+    await expect(rating).toHaveValue("PG");
+    await expect(language).toHaveValue("is");
+    await expect(card).toBeInViewport({ ratio: 0.5 });
+    await expect(card).toBeFocused();
+    await expect.poll(() => card.evaluate((link, previousTop) =>
+      Math.abs(link.getBoundingClientRect().top - previousTop), top)).toBeLessThan(5);
+    expect(catalogueRequests.slice(requestCount)).toEqual(["?" + restored.toString()]);
+  } finally {
+    ratingsReady.resolve();
+    resultsReady.resolve();
+  }
 });
 
 for (const width of [1665, 390]) {

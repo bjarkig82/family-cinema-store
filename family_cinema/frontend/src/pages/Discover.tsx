@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Link } from "react-router-dom";
 import { useResource } from "../api/useResource";
-import { type Catalogue, type CertificationOptions, type Kind, type LanguageOption, type ReceiverSelection } from "../types";
+import { useBrowseState, useRestoreBrowsePosition } from "../browseHistory";
+import { type Catalogue, type CertificationOptions, type Kind, type LanguageOption, type ReceiverSelection, type WatchHistoryPage } from "../types";
 import DiscoverGrid from "../components/DiscoverGrid";
 import { ContinueWatching } from "../components/WatchHistoryEntries";
 import "./discover.css";
@@ -68,24 +69,21 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
   ageFilterAvailable?: boolean;
   preferred?: ReceiverSelection | null;
 }) {
-  const [kind, setKind] = useState<Kind>("movie");
-  const [filters, setFilters] = useState(initial);
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
-  const [loadLanguages, setLoadLanguages] = useState(false);
+  const [{ kind, filters, search, page, moreFiltersOpen, loadLanguages }, setBrowse] = useBrowseState({
+    kind: "movie" as Kind, filters: initial, search: "", page: 1, moreFiltersOpen: false, loadLanguages: false,
+  });
   const change = (values: Partial<typeof initial>) => {
-    setFilters((old) => ({ ...old, ...values }));
-    setPage(1);
+    setBrowse(old => ({ ...old, filters: { ...old.filters, ...values }, page: 1 }));
   };
   const textQuery = search.trim();
   useEffect(() => {
     if (filters.q === textQuery) return;
     const timer = setTimeout(() => {
-      setFilters((old) => ({ ...old, q: textQuery }));
-      setPage(1);
+      setBrowse(old => ({ ...old, filters: { ...old.filters, q: textQuery }, page: 1 }));
     }, 250);
     return () => clearTimeout(timer);
-  }, [filters.q, textQuery]);
+  }, [filters.q, setBrowse, textQuery]);
+  const continueWatching = useResource<WatchHistoryPage>(textQuery ? null : "progress/history?status=partial&limit=6");
   const certifications = useResource<CertificationOptions>(configured ? "catalogue/certifications?kind=" + kind : null);
   const languages = useResource<LanguageOption[]>(configured && loadLanguages ? "catalogue/languages" : null);
   const choices = [...commonGenres, ...genres[kind]].sort((a, b) => a[1].localeCompare(b[1]));
@@ -122,9 +120,10 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
     : reversedYears ? "The start year must be at or before the end year."
     : invalidRuntime ? "Enter a valid runtime in whole minutes."
     : invalidScore ? "Enter a score within the selected source’s scale." : "";
-  const list = useResource<Catalogue>(
-    configured === true && !validation ? "catalogue?" + query : null,
-  );
+  const waitingForRating = Boolean(filters.certification) && certifications.loading;
+  const list = useResource<Catalogue>(configured === true && !validation && !waitingForRating ? "catalogue?" + query : null);
+  useRestoreBrowsePosition(!list.loading && !continueWatching.loading && !certifications.loading &&
+    (!moreFiltersOpen || !languages.loading));
   const title = filters.q
     ? "Search results"
     : sort.startsWith("release_date")
@@ -158,11 +157,14 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
             placeholder="Search movies and TV shows…"
             maxLength={200}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              const search = e.target.value;
+              setBrowse(old => ({ ...old, search }));
+            }}
           />
         </div>
       </div>
-      {!textQuery && <ContinueWatching preferred={preferred} />}
+      {!!continueWatching.data?.items.length && <ContinueWatching entries={continueWatching.data.items} preferred={preferred} />}
       <div className="browse-toolbar">
         <div className="segmented">
           {(["movie", "tv"] as const).map((k) => (
@@ -172,8 +174,10 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
               aria-pressed={k === kind}
               onClick={() => {
                 if (k === kind) return;
-                setKind(k);
-                change({ genres: [], certification: "", runtime: "" });
+                setBrowse(old => ({
+                  ...old, kind: k, page: 1,
+                  filters: { ...old.filters, genres: [], certification: "", runtime: "" },
+                }));
               }}
             >
               <Icon name={k === "movie" ? "film" : "tv"} />
@@ -210,7 +214,11 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
             </select>
           </label>
         </div>
-        <details className="more-filters" onToggle={(e) => { if (e.currentTarget.open) setLoadLanguages(true); }}>
+        <details className="more-filters" open={moreFiltersOpen} onToggle={e => {
+          const open = e.currentTarget.open;
+          setBrowse(old => old.moreFiltersOpen === open ? old
+            : { ...old, moreFiltersOpen: open, loadLanguages: old.loadLanguages || open });
+        }}>
           <summary>
             <Icon name="sliders" />
             More filters
@@ -307,7 +315,7 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
               {activeFilters.map((filter) => <li key={filter}>{filter}</li>)}
             </ul>
           )}
-          <button type="button" onClick={() => { setSearch(""); setFilters(initial); setPage(1); }}>
+          <button type="button" onClick={() => setBrowse(old => ({ ...old, search: "", filters: initial, page: 1 }))}>
             Clear all
           </button>
         </div>
@@ -322,7 +330,7 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
           browse movies and series.
         </Empty>
       ) : null}
-      {(configured === undefined || list.loading) && (
+      {(configured === undefined || waitingForRating || list.loading) && (
         <Loading label="Loading catalogue…" />
       )}
       <Notice message={validation} />
@@ -345,7 +353,7 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
           ))}
           {(list.data.total_pages > 1 || page > 1) && (
             <div className="pagination">
-              <button disabled={page === 1} onClick={() => setPage(page - 1)}>
+              <button disabled={page === 1} onClick={() => setBrowse(old => ({ ...old, page: old.page - 1 }))}>
                 Previous
               </button>
               <span>
@@ -353,7 +361,7 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
               </span>
               <button
                 disabled={page >= Math.min(500, list.data.total_pages)}
-                onClick={() => setPage(page + 1)}
+                onClick={() => setBrowse(old => ({ ...old, page: old.page + 1 }))}
               >
                 Next
               </button>

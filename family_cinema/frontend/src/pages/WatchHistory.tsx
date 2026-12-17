@@ -1,14 +1,15 @@
-import { useState } from "react";
 import { useResource } from "../api/useResource";
+import { useBrowseState, useRestoreBrowsePosition } from "../browseHistory";
 import { WatchHistoryEntries } from "../components/WatchHistoryEntries";
 import { Empty, Heading, Loading, Notice } from "../components/ui";
 import type { ReceiverSelection, WatchHistoryPage } from "../types";
 
 export default function WatchHistory({ preferred }: { preferred?: ReceiverSelection | null }) {
-  const [cursors, setCursors] = useState<string[]>([]);
+  const [cursors, setCursors] = useBrowseState<string[]>([]);
   const cursor = cursors.at(-1);
   const path = cursor ? `progress/history?${new URLSearchParams({ cursor })}` : "progress/history";
   const { data, loading, error, reload } = useResource<WatchHistoryPage>(path);
+  useRestoreBrowsePosition(!loading);
   const next = data?.next_cursor;
   return (
     <section>

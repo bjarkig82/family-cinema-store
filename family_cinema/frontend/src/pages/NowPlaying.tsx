@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { errorText } from "../api/client";
 import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
+import { BrowseTitleLink, useBrowseState, useRestoreBrowsePosition } from "../browseHistory";
 import { Icon, Loading, Notice } from "../components/ui";
 import { refLabel, titleOf, titlePath, type Detail, type MediaRef } from "../types";
 import "./now-playing.css";
@@ -48,7 +48,7 @@ function formatTime(seconds: number | null) {
 export default function NowPlaying() {
   const sessions = useResource<Cast[]>("flixtor/now-playing", 2000);
   const plex = useResource<Cast[]>("plex/now-playing", 2000);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useBrowseState("");
   const all: ProviderCast[] = [
     ...(sessions.data ?? []).map(cast => ({ ...cast, provider: "flixtor" as const })),
     ...(plex.data ?? []).map(cast => ({ ...cast, provider: "plex" as const })),
@@ -56,6 +56,7 @@ export default function NowPlaying() {
   const session = all.find(cast => cast.id === selected) ??
     all.find(cast => cast.status !== "ended") ?? all[0];
   const loading = sessions.loading || plex.loading;
+  useRestoreBrowsePosition(!loading);
   const providerResource = session?.provider === "plex" ? plex : sessions;
 
   return (
@@ -124,11 +125,11 @@ function Remote({ session, offline, reload }: { session: ProviderCast; offline: 
           <div className="now-playing-poster" aria-hidden="true"><Icon name="film" /></div>
         )}
         <div>
-          <Link to={"/title/" + path}>
+          <BrowseTitleLink to={"/title/" + path} item={session.id}>
             {title.data?.title ?? refLabel(session.ref)}
             {title.data?.year && " (" + title.data.year + ")"}
             {episode && title.data && ` · S${episode.season} E${episode.episode}`} <Icon name="external" />
-          </Link>
+          </BrowseTitleLink>
           <p role="status">{session.receiver_name} · {offline ? "Connection lost" : stateLabel[session.status]}</p>
         </div>
       </div>

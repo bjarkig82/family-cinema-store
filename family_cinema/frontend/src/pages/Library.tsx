@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useResource } from "../api/useResource";
+import { BrowseTitleLink, useBrowseState, useRestoreBrowsePosition } from "../browseHistory";
 import { errorText, send } from "../api/client";
 import {
   type LibraryItem,
@@ -89,9 +90,9 @@ function Row({
           <div>
             <strong>{item.name}</strong>
             <small>
-              <Link to={"/title/" + titlePath(titleOf(item.ref))}>
+              <BrowseTitleLink to={"/title/" + titlePath(titleOf(item.ref))} item={item.id}>
                 {refLabel(item.ref)}
-              </Link>{" "}
+              </BrowseTitleLink>{" "}
               · {item.state}
             </small>
           </div>
@@ -172,9 +173,8 @@ export default function Library({
   const [selected, setSelected] = useState<string[]>([]);
   const [snapshot, setSnapshot] = useState<LibraryItem[]>();
   const [message, setMessage] = useState("");
-  const [query, setQuery] = useState("");
-  const [kind, setKind] = useState("");
-  const [sort, setSort] = useState("date");
+  const [{ query, kind, sort }, setBrowse] = useBrowseState({ query: "", kind: "", sort: "date" });
+  useRestoreBrowsePosition(!library.loading && !storage.loading);
   const canDelete = (item: LibraryItem) =>
     isAdmin && item.state === "ready" &&
     !item.read_only &&
@@ -220,14 +220,14 @@ export default function Library({
                 type="search"
                 aria-label="Search library"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => setBrowse({ query: e.target.value, kind, sort })}
                 placeholder="Search your library…"
               />
             </div>
             <div className="filters">
               <label>
                 Type
-                <select value={kind} onChange={(e) => setKind(e.target.value)}>
+                <select value={kind} onChange={(e) => setBrowse({ query, kind: e.target.value, sort })}>
                   <option value="">All</option>
                   <option value="movie">Movies</option>
                   <option value="tv">TV</option>
@@ -235,7 +235,7 @@ export default function Library({
               </label>
               <label>
                 Sort
-                <select value={sort} onChange={(e) => setSort(e.target.value)}>
+                <select value={sort} onChange={(e) => setBrowse({ query, kind, sort: e.target.value })}>
                   <option value="date">Recently added</option>
                   <option value="name">Name</option>
                   <option value="size">Size</option>

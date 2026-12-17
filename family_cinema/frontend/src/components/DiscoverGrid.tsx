@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { useResource } from "../api/useResource";
+import { BrowseTitleLink } from "../browseHistory";
 import { type Rating, type Title, titlePath } from "../types";
 import { Artwork } from "./PosterCard";
 import { safeLink } from "./ui";
@@ -30,12 +30,12 @@ function DiscoverCard({ title, reportDataset }: { title: Title; reportDataset: D
 
   return (
     <article className="discover-card">
-      <Link to={"/title/" + key} className="discover-title-link"
+      <BrowseTitleLink to={"/title/" + key} className="discover-title-link"
         aria-label={title.title + (title.year ? " (" + title.year + ")" : "")}>
         <Artwork title={title} portrait />
         <h3 title={title.title}>{title.title}</h3>
         <span className="discover-year">{title.year ?? "—"}</span>
-      </Link>
+      </BrowseTitleLink>
       <div className="discover-ratings">
         {scores.map(({ source, label, short, scale, rating }) => {
           const value = rating?.value;
