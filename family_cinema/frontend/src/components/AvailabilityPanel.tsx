@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import QueueSource from "./QueueSource";
 import StreamingChoices from "./StreamingChoices";
+import { usePlexAvailability, type PlexCache } from "./PlexDirectCast";
 import { useAvailabilityExpiry } from "../api/useAvailabilityExpiry";
 import { useResource } from "../api/useResource";
 import { errorText, send } from "../api/client";
@@ -32,10 +33,12 @@ export function availabilityPath(ref: MediaRef) {
 }
 export default function AvailabilityPanel({
   media,
+  plexCache,
   children,
   preferred,
 }: {
   media: MediaRef;
+  plexCache: PlexCache;
   children?: ReactNode;
   preferred?: ReceiverSelection | null;
 }) {
@@ -43,6 +46,7 @@ export default function AvailabilityPanel({
   const checkOnOpen = useRef(false);
   const [watchOpen, setWatchOpen] = useState(false);
   const result = useResource<Availability[]>(availabilityPath(media));
+  const plex = usePlexAvailability(media, plexCache);
   const [updated, setUpdated] = useState<Availability[]>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -94,6 +98,7 @@ export default function AvailabilityPanel({
         <section className="watch-tv-panel" id={watchPanelId} aria-label="Watch on TV">
           <StreamingChoices
             media={media}
+            plexAvailability={plex}
             preferred={preferred}
             lookup={canChoose && !busy && !result.loading && !error
               ? { ...availabilityArgs(media), region: regional.region } : null}

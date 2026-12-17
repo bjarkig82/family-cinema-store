@@ -24,6 +24,7 @@ import {
   Notice,
 } from "../components/ui";
 import AvailabilityPanel from "../components/AvailabilityPanel";
+import type { PlexCache } from "../components/PlexDirectCast";
 import { isTitlePath, titleLink } from "../titleLinks";
 
 function CopyTitleLink({ path }: { path: string }) {
@@ -115,8 +116,10 @@ function DetailsRatings({ heading, path, ratings, onUpdated }: {
 }
 
 export default function TitleDetails({
+  plexCache,
   preferred,
 }: {
+  plexCache: PlexCache;
   preferred?: ReceiverSelection | null;
 }) {
   const { kind, id } = useParams();
@@ -238,7 +241,7 @@ export default function TitleDetails({
                   <p>{selected.overview}</p>
                 </div>
               )}
-              <AvailabilityPanel key={refKey(media)} media={media} preferred={preferred}>
+              <AvailabilityPanel key={refKey(media)} media={media} plexCache={plexCache} preferred={preferred}>
                 <button onClick={toggle} disabled={busy || !watchlist.data}>
                   <Icon name="watchlist" />
                   {saved ? "Remove from Watchlist" : "Add to Watchlist"}

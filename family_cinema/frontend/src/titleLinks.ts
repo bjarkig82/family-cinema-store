@@ -16,6 +16,12 @@ function homeAssistantPanel() {
   }
 }
 
+export function appStoragePath() {
+  const { pathname } = window.location;
+  return homeAssistantPanel()?.url.pathname
+    ?? (pathname.startsWith("/api/hassio_ingress/") ? "/api/hassio_ingress/" : pathname);
+}
+
 export function restoreTitleRoute() {
   if (window.location.hash) return;
   const path = homeAssistantPanel()?.url.searchParams.get(titleParam);

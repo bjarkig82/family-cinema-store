@@ -635,7 +635,8 @@ dialog {
   color: var(--muted);
   margin: 14px 0;
 }
-.loading::before {
+.loading::before,
+.streaming-service-select[data-plex-loading]::after {
   content: "";
   display: inline-block;
   width: 0.7rem;
@@ -643,8 +644,10 @@ dialog {
   border: 2px solid var(--line);
   border-top-color: var(--accent);
   border-radius: 50%;
-  margin-right: 0.5rem;
   animation: turn 0.9s linear infinite;
+}
+.loading::before {
+  margin-right: 0.5rem;
 }
 @keyframes turn {
   to {
@@ -652,7 +655,8 @@ dialog {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .loading::before {
+  .loading::before,
+  .streaming-service-select[data-plex-loading]::after {
     animation: none;
   }
 }
@@ -937,6 +941,22 @@ td button {
   gap: 12px;
 }
 .watch-tv-selectors > label { min-width: 0; }
+.streaming-service-select {
+  position: relative;
+}
+.streaming-service-select select {
+  font-weight: 450;
+  font-size: 0.91rem;
+}
+.streaming-service-select[data-plex-loading] select {
+  padding-inline-end: 2.75rem;
+}
+.streaming-service-select[data-plex-loading]::after {
+  position: absolute;
+  inset-inline-end: 1.65rem;
+  top: calc(50% - 0.35rem - 2px);
+  pointer-events: none;
+}
 .flixtor-direct-cast {
   display: grid;
   align-content: start;

@@ -5,11 +5,10 @@ import { useResource } from "../api/useResource";
 import { External, Loading, Notice, safeLink } from "./ui";
 import { CastSelector } from "./CastSelector";
 import FlixtorDirectCast from "./FlixtorDirectCast";
-import PlexDirectCast, { isPlexItem, type PlexMatch } from "./PlexDirectCast";
+import PlexDirectCast, { type PlexMatch, type usePlexAvailability } from "./PlexDirectCast";
 import { refKey, titleOf, titlePath, type FlixtorLookup, type MediaRef, type ReceiverSelection, type TitleRef } from "../types";
 
 type Lookup = { kind: "movie" | "tv"; id: number; season?: number; episode?: number; region: string };
-type PlexLookup = { status: "found" | "not_found" | "disconnected" | "unavailable"; matches: PlexMatch[] };
 const categories = { flatrate: "Subscription", free: "Free", ads: "Ad-supported", rent: "Rent", buy: "Buy" };
 
 function flixtorWatchUrl(value: string, kind: TitleRef["kind"]) {
@@ -142,8 +141,8 @@ function OfferDetails({ choice, lookup, admin, canUseReceiver, receiver, reload 
   );
 }
 
-function Listings({ lookup, fallback, flixtor, plex, media, title, selected, select, target, selectTarget, reload, preferred }: {
-  lookup: Lookup | null; fallback: ReactNode; flixtor?: string; plex: PlexMatch[]; media: MediaRef; title: TitleRef;
+function Listings({ lookup, fallback, flixtor, plex, plexLoading, media, title, selected, select, target, selectTarget, reload, preferred }: {
+  lookup: Lookup | null; fallback: ReactNode; flixtor?: string; plex: PlexMatch[]; plexLoading: boolean; media: MediaRef; title: TitleRef;
   selected: string; select: (value: string) => void; target: string; selectTarget: (id: string) => void; reload: () => void;
   preferred?: ReceiverSelection | null;
 }) {
@@ -156,26 +155,29 @@ function Listings({ lookup, fallback, flixtor, plex, media, title, selected, sel
   const canUseReceiver = regional?.can_use_receiver ?? regional?.can_manage ?? false;
   const eligible = canUseReceiver && choices.length > 0 && !flixtorSelected && !plexSelected;
   const receivers = useResource<StreamingReceiver[]>(eligible ? "streaming/receivers" : null, 30000);
-  if (!flixtor && plex.length === 0 && choices.length === 0) {
-    if (!lookup) return fallback;
-    if (options.loading) return <Loading />;
-    if (options.error) return <Notice message={options.error} retry={options.reload} />;
-    return <p>No current service choices for this selection in {lookup.region}.</p>;
-  }
+  const empty = !flixtor && plex.length === 0 && choices.length === 0;
+  const optionsError = options.error && <Notice message={options.error} retry={options.reload} />;
+  const emptyMessage = !lookup ? fallback : options.loading ? <Loading />
+    : optionsError || <p>No current service choices for this selection in {lookup.region}.</p>;
+  if (empty && !plexLoading) return emptyMessage;
   const choice = choices.find(c => String(c.provider_id) === selected);
   const receiver = !receivers.error ? receivers.data?.find(r => r.registry_id === target && !["unknown", "unavailable", "disconnected", "standby"].includes(r.state)) : undefined;
   const sorted = [...choices].sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name));
   return (
     <>
       <div className="watch-tv-selectors"><label>Streaming service
-        <select value={choice || flixtorSelected || plexSelected ? selected : ""} onChange={event => select(event.target.value)}>
-          <option value="">Choose a service</option>
-          {flixtor && <option value="flixtor">Flixtor</option>}
-          {plex.length > 0 && <option value="plex">Plex</option>}
-          {sorted.map(c => <option key={c.provider_id} value={c.provider_id}>
-            {c.name} · {c.offer_types.map(type => categories[type]).join(" / ")}{c.configured && " · Household service"}
-          </option>)}
-        </select>
+        <span className="streaming-service-select" data-plex-loading={plexLoading || undefined}>
+          <select value={choice || flixtorSelected || plexSelected ? selected : ""} onChange={event => select(event.target.value)}>
+            <option value="">Choose a service</option>
+            {flixtor && <option value="flixtor">Flixtor</option>}
+            {(plex.length > 0 || plexLoading) && <option value="plex" disabled={plexLoading}>
+              {plexLoading ? "Plex · Checking…" : "Plex"}
+            </option>}
+            {sorted.map(c => <option key={c.provider_id} value={c.provider_id}>
+              {c.name} · {c.offer_types.map(type => categories[type]).join(" / ")}{c.configured && " · Household service"}
+            </option>)}
+          </select>
+        </span>
       </label>
       {eligible && <PlaybackTargets receivers={receivers} value={receiver?.registry_id ?? ""} onChange={selectTarget} preferred={preferred} />}
       {flixtor && title.kind === "movie" && (
@@ -194,32 +196,29 @@ function Listings({ lookup, fallback, flixtor, plex, media, title, selected, sel
       </p>)}
       {choice && lookup && regional && <OfferDetails key={lookup.region + ":" + choice.provider_id} choice={choice} lookup={lookup}
         admin={regional.can_manage} canUseReceiver={canUseReceiver} receiver={receiver} reload={reload} />}
-      {options.error && <Notice message={options.error} retry={options.reload} />}
+      {empty ? emptyMessage : optionsError}
     </>
   );
 }
 
-export default function StreamingChoices({ media, lookup, fallback, preferred }: {
+export default function StreamingChoices({ media, lookup, fallback, preferred, plexAvailability }: {
   media: MediaRef; lookup: Lookup | null; fallback: ReactNode; preferred?: ReceiverSelection | null;
+  plexAvailability: ReturnType<typeof usePlexAvailability>;
 }) {
   const title = titleOf(media);
   const result = useResource<FlixtorLookup>("flixtor/title/" + titlePath(title));
   const url = result.data?.status === "found" ? result.data.url : undefined;
   const flixtor = url ? flixtorWatchUrl(url, title.kind) : undefined;
-  const plexResult = useResource<PlexLookup>("plex/title/" + refKey(media));
-  const plex = plexResult.data?.status === "found"
-    ? plexResult.data.matches.filter(match => isPlexItem(match.url))
-    : [];
   const [selected, select] = useState("");
   const [target, selectTarget] = useState("");
   const [revision, setRevision] = useState(0);
   return (
     <div className="streaming-choices">
-      <Listings key={revision} lookup={lookup} fallback={fallback} flixtor={flixtor} plex={plex} media={media} title={title}
+      <Listings key={revision} lookup={lookup} fallback={fallback} flixtor={flixtor} media={media} title={title}
+        plex={plexAvailability.matches} plexLoading={plexAvailability.loading}
         preferred={preferred} selected={selected} select={select} target={target} selectTarget={selectTarget}
         reload={() => setRevision(n => n + 1)} />
-      {plexResult.loading && <p role="status">Checking Plex…</p>}
-      {plexResult.data?.status === "unavailable" && <p className="hint">Plex couldn’t finish checking its libraries.</p>}
+      {plexAvailability.unavailable && <p className="hint">Plex couldn’t finish checking its libraries.</p>}
     </div>
   );
 }

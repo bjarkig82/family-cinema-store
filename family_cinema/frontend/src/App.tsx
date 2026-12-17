@@ -13,6 +13,7 @@ import { resolveTheme, embeddingTheme, type Theme } from "./theme";
 import { syncTitleRoute } from "./titleLinks";
 import type { PublicSettings } from "./types";
 import { Icon, Loading, Notice, type IconName } from "./components/ui";
+import { createPlexCache } from "./components/PlexDirectCast";
 import Discover from "./pages/Discover";
 import TitleDetails from "./pages/TitleDetails";
 import Watchlist from "./pages/Watchlist";
@@ -31,7 +32,10 @@ const nav: [string, string, IconName][] = [
   ["/now-playing", "Now Playing", "cast"],
   ["/settings", "Settings", "settings"],
 ];
-function Shell({ isAdmin, canManageAgeLimits }: { isAdmin: boolean; canManageAgeLimits: boolean }) {
+function Shell({ isAdmin, canManageAgeLimits, profileScope }: {
+  isAdmin: boolean; canManageAgeLimits: boolean; profileScope: string;
+}) {
+  const [plexCache] = useState(() => createPlexCache(profileScope));
   const [pollSync, setPollSync] = useState(false);
   const settings = useResource<PublicSettings>("settings", pollSync ? 4000 : 0);
   const location = useLocation();
@@ -151,6 +155,7 @@ function Shell({ isAdmin, canManageAgeLimits }: { isAdmin: boolean; canManageAge
             element={
               <TitleDetails
                 key={location.pathname}
+                plexCache={plexCache}
                 preferred={settings.data?.preferred_receiver}
               />
             }
@@ -214,7 +219,8 @@ function SignedInShell() {
       {profile.error ? <Notice message={profile.error} retry={profile.reload} /> : <Loading />}
     </main>;
   }
-  return <Shell key={`${profile.data.id}:${profile.data.is_admin}:${profile.data.age_limit ?? ""}`}
+  const profileScope = `${profile.data.id}:${profile.data.is_admin}:${profile.data.age_limit ?? ""}`;
+  return <Shell key={profileScope} profileScope={profileScope}
     isAdmin={profile.data.is_admin}
     canManageAgeLimits={profile.data.is_admin && profile.data.can_manage_age_limits !== false} />;
 }

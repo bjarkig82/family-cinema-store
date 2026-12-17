@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.39
+
+- Show a disabled **Plex · Checking…** option and a spinner in the **Watch on TV** dropdown while Plex looks for a match.
+- Remember confirmed Plex matches across page reloads in the same tab and refresh them when a title or episode loads.
+
 ## 0.1.38
 
 - Add **Settings → Age limits** so Home Assistant administrators can set one limit for movies and TV per account before the account’s first visit.

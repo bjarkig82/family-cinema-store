@@ -28,8 +28,9 @@ async function openStreaming(admin = true, custom: Handler = () => undefined) {
     if (path === "streaming/receivers") return [cast, receiver, {...receiver, registry_id: "offline", state: "off", can_launch: false}];
   });
   fireEvent.click(await screen.findByRole("button", {name: "Watch on TV"}));
-  const select = await screen.findByLabelText("Streaming service");
-  return {calls, select, panel: within(screen.getByRole("region", {name: "Watch on TV"}))};
+  const panel = within(screen.getByRole("region", {name: "Watch on TV"}));
+  await panel.findByRole("option", {name: /^Netflix/});
+  return {calls, select: panel.getByLabelText("Streaming service"), panel};
 }
 const choose = (element: HTMLElement, value: string) => fireEvent.change(element, {target: {value}});
 
@@ -43,7 +44,9 @@ it("adds a matched Flixtor movie alongside regional services without delaying th
   });
 
   choose(select, "337");
-  choose(await panel.findByLabelText("Playback target"), "tv");
+  const target = await panel.findByLabelText("Playback target");
+  await within(target).findByRole("option", {name: "TV - Android TV - on"});
+  choose(target, "tv");
   expect(panel.getByRole("button", {name: "Open app on TV"})).toBeTruthy();
   expect(panel.queryByRole("option", {name: "Flixtor"})).toBeNull();
   finishLookup({status: "found", url: flixtorMovie});
@@ -79,7 +82,8 @@ it("uses the series link on the overview and on a selected episode even without 
   async function checkSeriesLink() {
     fireEvent.click(screen.getByRole("button", {name: "Watch on TV"}));
     const panel = within(screen.getByRole("region", {name: "Watch on TV"}));
-    const select = await panel.findByLabelText("Streaming service");
+    await panel.findByRole("option", {name: "Flixtor"});
+    const select = panel.getByLabelText("Streaming service");
     expect(within(select).getAllByRole("option").map(o => o.textContent)).toEqual(["Choose a service", "Flixtor"]);
     choose(select, "flixtor");
     expect(panel.getByRole("link", {name: "Open series on Flixtor"}).getAttribute("href")).toBe(url);
@@ -119,8 +123,8 @@ it("uses the selected Plex episode and never falls back to the series for a miss
 
   async function openPlex() {
     fireEvent.click(await screen.findByRole("button", {name: "Watch on TV"}));
-    const select = await screen.findByLabelText("Streaming service");
-    choose(select, "plex");
+    await screen.findByRole("option", {name: "Plex"});
+    choose(screen.getByLabelText("Streaming service"), "plex");
     return screen.getByRole("link", {name: "Open in Plex"}).getAttribute("href");
   }
 
@@ -139,7 +143,7 @@ it("uses the selected Plex episode and never falls back to the series for a miss
   });
   choose(screen.getByLabelText("Episode"), "3");
   fireEvent.click(screen.getByRole("button", {name: "Watch on TV"}));
-  await waitFor(() => expect(screen.queryByText("Checking Plex…")).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("option", {name: /Plex/})).toBeNull());
   expect(screen.queryByRole("option", {name: "Plex"})).toBeNull();
   expect(screen.queryByRole("link", {name: "Open in Plex"})).toBeNull();
 });
@@ -263,7 +267,8 @@ it("preserves the exact episode selection but labels a season-only listing", asy
   choose(await screen.findByLabelText("Season"), "0");
   choose(await screen.findByLabelText("Episode"), "2");
   fireEvent.click(screen.getByRole("button", {name: "Watch on TV"}));
-  choose(await screen.findByLabelText("Streaming service"), "8");
+  await screen.findByRole("option", {name: /^Netflix/});
+  choose(screen.getByLabelText("Streaming service"), "8");
   await screen.findByText(/season listing does not confirm availability of the selected episode/i);
   expect(screen.queryByLabelText("Netflix title URL")).toBeNull();
   expect(calls.some(c => c.path === "streaming/options?kind=tv&id=9&season=0&episode=2&region=US")).toBe(true);
