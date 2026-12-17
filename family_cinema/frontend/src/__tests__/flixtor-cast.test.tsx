@@ -34,6 +34,7 @@ it("lets a regular user request a movie cast without opening administrator setti
   expect(button.disabled).toBe(true);
   fireEvent.change(select, { target: { value: receiver.registry_id } });
   await waitFor(() => expect(button.disabled).toBe(false));
+  expect(card.queryByRole("checkbox", { name: /uses a native player/ })).toBeNull();
   expect(calls.some(call => call.path === "flixtor/cast")).toBe(false);
   expect(window.location.hash).toBe("#/title/movie/42");
 
@@ -42,6 +43,7 @@ it("lets a regular user request a movie cast without opening administrator setti
   const request = calls.find(call => call.path === "flixtor/cast")!;
   expect(JSON.parse(String(request.init.body))).toEqual({
     kind: "movie", id: 42, receiver_id: receiver.entity_id, registry_id: receiver.registry_id,
+    native_player: true,
   });
   expect(new Headers(request.init.headers).get("X-Family-Cinema-Streaming")).toBe("1");
   expect(calls.some(call => call.path === "settings/flixtor")).toBe(false);
@@ -55,27 +57,13 @@ it("uses the preferred receiver without auto-starting", async () => {
       ...appSettings,
       preferred_receiver: { entity_id: receiver.entity_id, registry_id: receiver.registry_id },
     };
+    if (path === "flixtor/cast") return { status: "requested" };
   });
   const button = card.getByRole("button", { name: "Cast movie (experimental)" }) as HTMLButtonElement;
   await waitFor(() => expect(button.disabled).toBe(false));
   expect(calls.some(call => call.path === "flixtor/cast")).toBe(false);
-});
 
-it("opts in to native playback only for the current receiver selection", async () => {
-  const other = { ...receiver, entity_id: "media_player.other", registry_id: "other-registry" };
-  const { calls, card, select } = await openCast(path => {
-    if (path === "receivers") return [receiver, other];
-    if (path === "flixtor/cast") return { status: "requested" };
-  });
-  const label = "Receiver uses a native player (mpv or VLC)";
-  fireEvent.change(select, { target: { value: receiver.registry_id } });
-  fireEvent.click(card.getByLabelText(label));
-  fireEvent.change(select, { target: { value: other.registry_id } });
-  expect((card.getByLabelText(label) as HTMLInputElement).checked).toBe(false);
-
-  fireEvent.change(select, { target: { value: receiver.registry_id } });
-  fireEvent.click(card.getByLabelText(label));
-  fireEvent.click(card.getByRole("button", { name: "Cast movie (experimental)" }));
+  fireEvent.click(button);
   await card.findByRole("status");
   const request = calls.find(call => call.path === "flixtor/cast")!;
   expect(JSON.parse(String(request.init.body))).toMatchObject({
@@ -96,7 +84,8 @@ it.each(["playing", "paused", "buffering"])("explicitly replaces %s playback", a
   await card.findByText("Cast requested. Check the TV for playback.");
   const request = calls.find(call => call.path === "flixtor/cast")!;
   expect(JSON.parse(String(request.init.body))).toEqual({
-    kind: "movie", id: 42, receiver_id: receiver.entity_id, registry_id: receiver.registry_id, replace_playback: true,
+    kind: "movie", id: 42, receiver_id: receiver.entity_id, registry_id: receiver.registry_id,
+    native_player: true, replace_playback: true,
   });
 });
 

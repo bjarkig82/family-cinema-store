@@ -139,7 +139,7 @@ it("uses the selected Plex episode and never falls back to the series for a miss
   const request = calls.find(call => call.path === "plex/cast");
   expect(JSON.parse(String(request?.init.body))).toEqual({
     ref: {series, season: 1, episode: 2}, server_id: "shared", rating_key: "503",
-    receiver_id: "media_player.cast", registry_id: "cast",
+    receiver_id: "media_player.cast", registry_id: "cast", native_player: true,
   });
   choose(screen.getByLabelText("Episode"), "3");
   fireEvent.click(screen.getByRole("button", {name: "Watch on TV"}));

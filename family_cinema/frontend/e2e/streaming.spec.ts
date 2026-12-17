@@ -29,7 +29,7 @@ test("takes over when an external Cast app acknowledges Stop but stays paused", 
   await expect(panel.getByRole("button", {name: "Cast movie (experimental)"})).toBeDisabled();
   await expect(target.getByRole("option", {name: /paused/})).toBeAttached();
   await target.selectOption("cast-registry");
-  await panel.getByRole("checkbox", {name: /uses a native player/}).check();
+  await expect(panel.getByRole("checkbox", {name: /uses a native player/})).toHaveCount(0);
   const cast = panel.getByRole("button", {name: "Stop playback and cast"});
   await expect(cast).toBeEnabled();
   expect((await receiverHistory()).service_calls).toEqual([]);

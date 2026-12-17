@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.40
+
+- Use native-player mode automatically when casting from Flixtor or Plex. The receiver checkbox is gone.
+
 ## 0.1.39
 
 - Show a disabled **Plex · Checking…** option and a spinner in the **Watch on TV** dropdown while Plex looks for a match.

@@ -31,7 +31,7 @@ Flixtor passwords are write-only and encrypted in the app database with AES-256-
 
 ### Experimental Flixtor movie Cast
 
-Once a Home Assistant administrator enables the household Flixtor account, any signed-in Family Cinema user can cast a matched movie. Choose **Watch on TV → Flixtor**, select a Cast device under **Playback target**, and choose **Cast movie (experimental)**. For an OpenChromecast receiver using mpv or VLC, select **Receiver uses a native player (mpv or VLC)** before casting.
+Once a Home Assistant administrator enables the household Flixtor account, any signed-in Family Cinema user can cast a matched movie. Choose **Watch on TV → Flixtor**, select a Cast device under **Playback target**, and choose **Cast movie (experimental)**. Family Cinema uses native-player mode for receivers such as OpenChromecast running mpv or VLC.
 
 If the receiver is already playing, paused, or buffering and supports Stop, choose **Stop playback and cast**. Family Cinema prepares the movie stream first, then requests Stop. If an external Cast app still reports playback after acknowledging Stop, Family Cinema uses the movie Cast request to switch apps on that receiver.
 
@@ -55,12 +55,12 @@ Family Cinema encrypts the linked account token in its private app database usin
 
 1. In the Home Assistant **Family Cinema app configuration**, enable the **Plex Cast media relay** network port. Use host port 8100 or another available port. Set `plex_cast_url` to the Home Assistant machine’s private IPv4 address and that host port, such as `http://192.168.1.20:8100`. Restart Family Cinema. The receiver must be able to reach that address over the local network.
 2. In Family Cinema, open **Settings → Plex account → Enable Plex casting for this profile**. Authorize your Plex account once and choose **Check Cast authorization**. Use the Plex account with access to the shared library. Only this Home Assistant profile can cast using the linked account.
-3. Choose a matched movie or select an exact TV episode. Open **Watch on TV → Plex**, choose a copy if shown, choose a **Playback target**, and press **Cast movie** or **Cast episode**. For a PC running OpenChromecast with mpv or VLC, enable **Receiver uses a native player (mpv or VLC)**. If the receiver is busy, the replacement button explicitly requests that it stop its current playback.
+3. Choose a matched movie or select an exact TV episode. Open **Watch on TV → Plex**, choose a copy if shown, choose a **Playback target**, and press **Cast movie** or **Cast episode**. If the receiver is busy, the replacement button explicitly requests that it stop its current playback.
 4. Open **Now Playing** for receiver-confirmed status and supported controls. The same play, pause, stop, seek, skip, volume, and mute controls appear when the receiver reports support for them. The controls follow the active item and receiver.
 
 The relay provides the receiver with a temporary URL for the selected item. Plex credentials stay in Family Cinema, and the relay port serves only media for active Cast requests. Keep this port on your local network. **Disable Plex casting** revokes casting for the profile. Disconnecting Plex also revokes casting.
 
-Plex Cast uses a seekable direct-play stream. A standard Google Cast receiver needs compatible MP4 or WebM audio and video. A native player can also play compatible MKV files. Use **Open in Plex** for media that requires conversion or a format the receiver cannot play. Plex’s server reachability and playback permissions apply. [Google Cast media support](https://developers.google.com/cast/docs/media) · [Plex Media Server API](https://developer.plex.tv/pms/)
+Plex Cast uses a seekable direct-play stream in native-player mode. The selected receiver must be able to play the file’s container and codecs. Native players such as mpv and VLC can also play compatible MKV files. Use **Open in Plex** for media that requires conversion or a format the receiver cannot play. Plex’s server reachability and playback permissions apply. [Plex Media Server API](https://developer.plex.tv/pms/)
 
 ## Household streaming services
 
