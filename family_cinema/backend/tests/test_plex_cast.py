@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
+from family_cinema.ha import PlayerState
 from family_cinema.main import create_app
 from ingress_identity import identity_headers, ingress_client
 from test_ha import state
@@ -68,9 +69,9 @@ def test_plex_cast_profile_exact_item_and_lease(settings, monkeypatch, ref, key)
     with ingress_client(app, headers=HEADERS) as client:
         store_titles(app)
         connect(client, feed)
-        assert client.post("/api/plex/cast", headers=CAST_HEADERS, json=body).status_code == 403
         access_path = "/api/plex/cast-access"
         assert client.get(access_path).json() == {"can_cast": False, "reason": "authorization_required"}
+        assert client.post("/api/plex/cast", headers=CAST_HEADERS, json=body).status_code == 403
         assert client.post(CAST_SETTINGS, headers=VIEWER).status_code == 403
         assert client.post(CAST_SETTINGS).json()["authorization_url"].startswith("https://app.plex.tv/auth#?")
         assert client.get(CAST_SETTINGS, headers=another_admin).json()["authorization_url"] is None
@@ -101,6 +102,11 @@ def test_plex_cast_profile_exact_item_and_lease(settings, monkeypatch, ref, key)
 
         ha.states[0] = state(status="playing", content=media_url, media_position=25, media_duration=120,
                              supported_features=512 | 1 | 2 | 4 | 8 | 4096, volume_level=0.4, is_volume_muted=False)
+        client.portal.call(app.state.playback_service.observe,
+                           PlayerState.from_ha(ha.states[0], "cast-registry"))
+        saved, = client.get("/api/progress/history").json()["items"]
+        assert (saved["ref"], saved["position"], saved["source"]) == (ref, 25, "plex")
+        assert client.get("/api/progress/history", headers=VIEWER).json()["items"] == []
         session, = client.get("/api/plex/now-playing").json()
         assert session["status"] == "playing" and session["ref"] == ref
         assert {"pause", "stop", "seek", "skip_forward", "volume_up", "mute"} <= set(session["controls"])
@@ -110,6 +116,17 @@ def test_plex_cast_profile_exact_item_and_lease(settings, monkeypatch, ref, key)
         assert client.post(path.replace("/plex/", "/flixtor/"), headers=CAST_HEADERS,
                            json={"action": "stop"}).status_code == 409
         assert client.post(path, headers=CAST_HEADERS, json={"action": "seek", "position": 30}).status_code == 204
+        ha.states[0] = state()
+        assert client.post("/api/plex/cast", headers=CAST_HEADERS, json={**body, "resume": True}).is_success
+        resumed_url = ha.posts()[-1][2]["media_content_id"]
+        ha.states[0] = state(status="playing", content=resumed_url, media_position=0, media_duration=120,
+                             supported_features=512 | 2)
+        client.portal.call(app.state.playback_service.observe,
+                           PlayerState.from_ha(ha.states[0], "cast-registry"))
+        assert ha.posts()[-1] == ("POST", "/core/api/services/media_player/media_seek", {
+            "entity_id": body["receiver_id"], "seek_position": 25,
+        })
+        assert client.get("/api/progress/history").json()["items"] == [saved]
         if "series" in ref:
             feed.token_expired = True
             expired = client.post("/api/plex/cast", headers=CAST_HEADERS, json=body)
@@ -120,7 +137,7 @@ def test_plex_cast_profile_exact_item_and_lease(settings, monkeypatch, ref, key)
             assert client.delete(CAST_SETTINGS).json()["enabled"] is False
             assert client.get(SETTINGS).json()["status"] == "connected"
             assert client.get(access_path).json() == {"can_cast": False, "reason": "authorization_required"}
-        assert client.portal.call(relay_read, "GET", media_url).status_code == 404
+        assert client.portal.call(relay_read, "GET", resumed_url).status_code == 404
 
 
 def test_plex_cast_access_reports_relay_unavailable_to_administrator(settings):

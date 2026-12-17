@@ -59,7 +59,7 @@ export default function ProgressStatus({
             Mark unwatched
           </button>
         )}
-        {children?.(p?.status === "partial" && p.position != null)}
+        {children?.(p?.status === "partial" && p.position != null && (p.source == null || p.source === "local"))}
       </div>
       <Notice
         message={error || progress.error}

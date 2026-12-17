@@ -411,6 +411,9 @@ class CastSessionRecord(Base):
     loss_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+PlaybackSource = Literal["local", "flixtor", "plex"]
+
+
 class WatchProgress(BaseModel):
     profile_id: str
     ref: MediaRef
@@ -418,6 +421,7 @@ class WatchProgress(BaseModel):
     duration: float | None = None
     status: Literal["unknown", "unwatched", "partial", "watched"] = "unknown"
     updated_at: datetime | None = None
+    source: PlaybackSource | None = Field(default=None, exclude_if=lambda source: source is None)
 
 
 class WatchProgressRecord(Base):
@@ -434,3 +438,4 @@ class WatchProgressRecord(Base):
     legacy_protection_cleared: Mapped[bool] = mapped_column(server_default=false())
     # The HA event timestamp, distinct from local durable checkpoint time.
     observed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    source: Mapped[str | None] = mapped_column(String(12))

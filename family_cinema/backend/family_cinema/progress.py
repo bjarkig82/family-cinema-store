@@ -5,13 +5,16 @@ import re
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_, select
 
 from .catalogue import CatalogueService
 from .ha import ACTIVE_STATES, PlayerState, matches_media
 from .library import REF
-from .models import CastSession, CastSessionRecord, EpisodeRef, HouseholdProfile, MediaRef, TitleRef, WatchProgress, WatchProgressRecord
+from .models import (
+    CastSession, CastSessionRecord, EpisodeRef, HouseholdProfile, MediaRef, PlaybackSource, TitleRef,
+    WatchProgress, WatchProgressRecord,
+)
 from .settings import load_public_settings
 from .storage import STORAGE_LOCK
 
@@ -30,6 +33,7 @@ class WatchHistoryEntry(BaseModel):
     updated_at: datetime
     manual: bool
     title: str | None
+    source: PlaybackSource | None = Field(default=None, exclude_if=lambda source: source is None)
 
 
 class WatchHistoryPage(BaseModel):
@@ -88,12 +92,19 @@ class ProgressService:
         return self.session.get(WatchProgressRecord, (profile_id, ref_key(ref)), populate_existing=True)
 
     def _public(self, profile_id, ref, row):
-        fields = ({key: getattr(row, key) for key in ("position", "duration", "status", "updated_at")}
+        fields = ({key: getattr(row, key) for key in ("position", "duration", "status", "updated_at", "source")}
                   if row else {})
         return WatchProgress(profile_id=profile_id, ref=ref, **fields)
 
     def get(self, profile_id, ref):
         return self._public(profile_id, ref, self.record(profile_id, ref))
+
+    def resume_checkpoint(self, profile_id: str, ref: MediaRef, source: PlaybackSource) -> WatchProgress | None:
+        saved = self.get(profile_id, ref)
+        if (saved.status == "partial" and saved.source in (None, source) and
+                valid_sample(saved.position, saved.duration) and 0 < saved.position < saved.duration):
+            return saved
+        return None
 
     def history(self, profile_id: str, *, partial_only: bool, limit: int, cursor: str | None) -> WatchHistoryPage:
         progress = WatchProgressRecord
@@ -122,6 +133,7 @@ class ProgressService:
                 ref=ref, status=row.status, position=row.position, duration=row.duration,
                 updated_at=row.updated_at.replace(tzinfo=UTC), manual=row.manual,
                 title=detail.title if detail is not None else None,
+                source=row.source,
             ))
         next_cursor = None
         if len(rows) > limit:
@@ -134,7 +146,7 @@ class ProgressService:
         self.session.add(row)
         return row
 
-    def _checkpoint(self, profile_id, ref, stamp, position, duration, status):
+    def _checkpoint(self, profile_id, ref, stamp, position, duration, status, source):
         row = self.record(profile_id, ref) or self._make(profile_id, ref)
         if row.observed_at is not None and stamp <= row.observed_at:
             return
@@ -142,6 +154,7 @@ class ProgressService:
         row.updated_at = clock()
         row.manual = False
         row.position, row.duration = position, duration
+        row.source = source
         if status != "watched":
             row.watched_at = None
         elif row.status != "watched" or row.watched_at is None:
@@ -152,11 +165,11 @@ class ProgressService:
         threshold = load_public_settings(self.session).completion_threshold / 100
         return "watched" if position / duration >= threshold else "partial" if position > 0 else "unwatched"
 
-    def observe_remote(self, profile_id: str, ref: TitleRef, event: PlayerState):
+    def observe_remote(self, profile_id: str, ref: MediaRef, event: PlayerState, source: PlaybackSource):
         """Save a position sample already matched to a tracked provider cast."""
         with STORAGE_LOCK:
             self._checkpoint(profile_id, ref, utc_naive(event.position_updated_at), event.position, event.duration,
-                             self._watch_status(event.position, event.duration))
+                             self._watch_status(event.position, event.duration), source)
             self.session.commit()
 
     def manual_mark(self, profile_id, ref, watched):
@@ -171,6 +184,7 @@ class ProgressService:
             row.watched_at = row.updated_at if watched else None
             if not watched:
                 row.position = row.duration = None
+                row.source = None
             self.session.commit()
             return self._public(profile_id, ref, row)
 
@@ -213,7 +227,7 @@ class ProgressService:
             # another receiver's newer position must not hide partial/unknown.
             profile_id = actual.profile_id
             if update_checkpoint and valid and profile_id is not None:
-                self._checkpoint(profile_id, cast.ref, stamp, position, duration, actual.watch_status)
+                self._checkpoint(profile_id, cast.ref, stamp, position, duration, actual.watch_status, "local")
             # Invalid or undated samples preserve the last valid profile checkpoint.
             if commit:
                 self.session.commit()

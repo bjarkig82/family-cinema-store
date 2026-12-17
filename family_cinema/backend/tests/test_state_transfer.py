@@ -36,7 +36,7 @@ def sample(session):
                         payload=summary.model_dump_json(), saved_at=STAMP),
         WatchProgressRecord(profile_id="household", ref_key="episode:3:0:4", position=21.4,
                             duration=47.0, status="partial", updated_at=STAMP, manual=False,
-                            observed_at=STAMP),
+                            observed_at=STAMP, source="plex"),
     ])
     session.commit()
 
@@ -72,6 +72,7 @@ def test_roundtrip_preserves_all_fields_and_preview_is_read_only(pair):
     with dst() as session:
         checkpoint = session.get(WatchProgressRecord, ("household", "episode:3:0:4"))
         assert (checkpoint.observed_at, checkpoint.position, checkpoint.duration) == (STAMP, 21.4, 47)
+        assert checkpoint.source == "plex"
         assert session.get(WatchlistRecord, ("household", "movie", 12)).saved_at == STAMP
     with pytest.raises(transfer.TransferError):
         apply(dst, settings, blob)

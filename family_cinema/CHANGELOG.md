@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Resume directly from the saved position in **Watch history** or **Continue watching** using the original playback source.
+- Save watch progress and resume movies and episodes cast through Family Cinema from Plex.
+- Keep existing saved positions. Older movie entries can resume on Flixtor when a matching stream is available. If a local copy is also available, choose the source you watched.
+
 ## 0.3.1
 
 - Explain when Plex casting needs setup or profile authorization under **Watch on TV**. Retry failed access checks from the title page.

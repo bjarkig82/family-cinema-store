@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..catalogue import ProviderError
 from ..ha import HACommandUncertain, HAError
-from ..identity import Admin, account
+from ..identity import Admin, CurrentProfile, account
 from ..models import EpisodeRef, TitleRef
 from ..playback import PlaybackError
 from ..plex_account import PlexAccount, PlexCredentialError, expire_plex_token, read_plex_token
@@ -32,6 +32,7 @@ class PlexCast(BaseModel):
     registry_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
     native_player: bool = False
     replace_playback: bool = False
+    resume: bool = False
 
     @model_validator(mode="after")
     def exact_item(self):
@@ -110,10 +111,10 @@ def _resolve(request: Request, owner: str, selection: PlexCast):
 
 
 @router.post("/cast")
-async def cast(request: Request, body: LaunchBody, age: AgePolicy):
+async def cast(request: Request, body: LaunchBody, age: AgePolicy, owner: CurrentProfile):
     selection = _parse(PlexCast, body)
     await run_in_threadpool(age.require, selection.ref)
-    state, owner = request.app.state, account(request).id
+    state = request.app.state
     try:
         source, valid = await run_in_threadpool(_resolve, request, owner, selection)
         media, revoke = await state.plex_relay.issue(source, selection.native_player, valid)
@@ -136,7 +137,8 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy):
     try:
         await state.playback_service.request_remote(
             selection.receiver_id, selection.registry_id, media, owner=owner, ref=selection.ref,
-            provider="plex", replace_playback=selection.replace_playback, before_send=before_send, revoke=revoke,
+            provider="plex", replace_playback=selection.replace_playback, resume=selection.resume,
+            before_send=before_send, revoke=revoke,
         )
         keep_lease = True
     except HACommandUncertain:
@@ -145,6 +147,8 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy):
         raise HTTPException(502, "Home Assistant could not confirm the request. Check the TV before retrying.") from None
     except (HAError, PlaybackError) as error:
         raise HTTPException(409, str(error)) from None
+    except SQLAlchemyError:
+        raise HTTPException(503, "Could not read Plex watch progress. Try again.") from None
     finally:
         if not keep_lease:
             revoke()

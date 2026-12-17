@@ -3,8 +3,10 @@ import { Link } from "react-router-dom";
 import { useResource } from "../api/useResource";
 import { BrowseTitleLink } from "../browseHistory";
 import { refKey, refLabel, titleOf, titlePath } from "../types";
-import type { LibraryItem, ReceiverSelection, WatchHistoryEntry } from "../types";
-import { ReceiverPicker, useCast } from "./ReceiverPicker";
+import type { FlixtorLookup, LibraryItem, ReceiverSelection, WatchHistoryEntry } from "../types";
+import { ProviderCastControls } from "./FlixtorDirectCast";
+import PlexDirectCast, { usePlexAvailability } from "./PlexDirectCast";
+import { ReceiverPicker, useCast, type Cast } from "./ReceiverPicker";
 import { dateTime, Icon, Loading, Notice, time } from "./ui";
 import "./watch-history.css";
 
@@ -14,20 +16,12 @@ function label(entry: WatchHistoryEntry) {
   return entry.title;
 }
 
-function ResumeDialog({ entry, preferred, close }: {
-  entry: WatchHistoryEntry;
-  preferred?: ReceiverSelection | null;
-  close: () => void;
+function LocalResumeControls({ candidates, cast, libraryError }: {
+  candidates: LibraryItem[];
+  cast: Cast;
+  libraryError?: string;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const heading = useId();
-  const library = useResource<LibraryItem[]>("library");
-  const cast = useCast(preferred);
   const [choice, setChoice] = useState("");
-  const key = refKey(entry.ref);
-  const candidates = library.data?.filter(item =>
-    item.state === "ready" && item.cast_candidate && refKey(item.ref) === key,
-  ) ?? [];
   const item = candidates.length === 1 ? candidates[0] : candidates.find(item => item.id === choice);
   const seekSupported = !!(Number(cast.selected?.supported_features) & 2);
   const session = cast.snapshot;
@@ -44,6 +38,80 @@ function ResumeDialog({ entry, preferred, close }: {
     cast.sessions.reload();
   }
 
+  return (
+    <>
+      {candidates.length > 1 && (
+        <label>Local file
+          <select disabled={!!cast.command} value={item?.id ?? ""} onChange={event => setChoice(event.target.value)}>
+            <option value="">Choose a file</option>
+            {candidates.map(file => <option key={file.id} value={file.id}>{file.name}</option>)}
+          </select>
+        </label>
+      )}
+      <ReceiverPicker cast={cast} />
+      {unavailable && <Notice message={unavailable} retry={refreshReceiver} />}
+      <Notice message={cast.sessions.error} retry={cast.sessions.reload} />
+      <Notice message={cast.statusError} retry={cast.checkStatus} />
+      <Notice message={cast.error} />
+      {cast.command && <Loading label={cast.command} />}
+      {session && !cast.statusError && (
+        <p role="status">{session.reason ?? "Waiting for the receiver to confirm the saved position."}</p>
+      )}
+      <div className="button-row">
+        {session?.active && <Link to="/now-playing">Open Now Playing</Link>}
+        {!session?.active && (
+          <button type="button" className="primary"
+            disabled={!item || !seekSupported || !cast.canStart || Boolean(libraryError)}
+            onClick={() => item && void cast.start(item.id, true)}>
+            Resume on TV
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
+function PlexResume({ entry, preferred, onBusyChange }: {
+  entry: WatchHistoryEntry;
+  preferred?: ReceiverSelection | null;
+  onBusyChange: (busy: boolean) => void;
+}) {
+  const plex = usePlexAvailability(entry.ref);
+  if (plex.loading) return <Loading label="Checking Plex…" />;
+  if (plex.error || plex.unavailable || plex.matches.length === 0) {
+    return <Notice message={plex.error ?? "A matching Plex stream is currently unavailable."} retry={plex.reload} />;
+  }
+  return <PlexDirectCast media={entry.ref} matches={plex.matches} preferred={preferred}
+    requireResume onBusyChange={onBusyChange} />;
+}
+
+function ResumeDialog({ entry, preferred, close }: {
+  entry: WatchHistoryEntry;
+  preferred?: ReceiverSelection | null;
+  close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  const [choice, setChoice] = useState("");
+  const [providerBusy, setProviderBusy] = useState(false);
+  const key = refKey(entry.ref);
+  const title = titleOf(entry.ref);
+  const legacyMovie = entry.source == null && title.kind === "movie";
+  const checkLocal = entry.source == null || entry.source === "local";
+  const library = useResource<LibraryItem[]>(checkLocal ? "library" : null);
+  const flixtor = useResource<FlixtorLookup>(legacyMovie ? "flixtor/title/" + titlePath(title) : null);
+  const candidates = library.data?.filter(item =>
+    item.state === "ready" && item.cast_candidate && refKey(item.ref) === key,
+  ) ?? [];
+  const flixtorFound = !flixtor.error && flixtor.data?.status === "found";
+  const checking = library.loading || flixtor.loading;
+  const chooseSource = flixtorFound && candidates.length > 0 && !library.error;
+  const source = entry.source ?? (chooseSource ? choice : flixtorFound ? "flixtor" : "local");
+  const showLocal = source === "local" && !checking && candidates.length > 0;
+  const cast = useCast(preferred, showLocal);
+  const busy = !!cast.command || providerBusy;
+  const noSource = checkLocal && !checking && !library.error && candidates.length === 0 && !flixtorFound;
+
   useEffect(() => {
     const element = dialog.current;
     if (element?.showModal) element.showModal();
@@ -54,47 +122,35 @@ function ResumeDialog({ entry, preferred, close }: {
   return (
     <dialog ref={dialog} className="resume-dialog" aria-labelledby={heading} onCancel={event => {
       event.preventDefault();
-      if (!cast.command) close();
+      if (!busy) close();
     }}>
       <h2 id={heading}>Resume {label(entry)}</h2>
       {entry.position !== null && <p className="hint">Saved position · {time(entry.position)}</p>}
-      {library.loading && <Loading label="Checking local files…" />}
+      {checking && <Loading label="Checking playback sources…" />}
       <Notice message={library.error} retry={library.reload} />
-      {library.data && !library.error && candidates.length === 0 && (
-        <Notice message="No Cast-compatible local file is available. Your saved position is still in Watch history."
-          retry={library.reload} />
-      )}
-      {candidates.length > 1 && (
-        <label>Local file
-          <select disabled={!!cast.command} value={item?.id ?? ""} onChange={event => setChoice(event.target.value)}>
-            <option value="">Choose a file</option>
-            {candidates.map(file => <option key={file.id} value={file.id}>{file.name}</option>)}
-          </select>
-        </label>
-      )}
-      {candidates.length > 0 && <ReceiverPicker cast={cast} />}
-      {unavailable && candidates.length > 0 && <Notice message={unavailable} retry={refreshReceiver} />}
-      <Notice message={cast.sessions.error} retry={cast.sessions.reload} />
-      <Notice message={cast.statusError} retry={cast.checkStatus} />
-      <Notice message={cast.error} />
-      {cast.command && <Loading label={cast.command} />}
-      {session && !cast.statusError && (
-        <p role="status">{session.reason ?? "Waiting for the receiver to confirm the saved position."}</p>
-      )}
+      <Notice message={flixtor.error} retry={flixtor.reload} />
+      {chooseSource && !checking && <label>Playback source
+        <select value={choice} disabled={busy} onChange={event => setChoice(event.target.value)}>
+          <option value="">Choose the source you watched</option>
+          <option value="flixtor">Flixtor</option>
+          <option value="local">Local library</option>
+        </select>
+      </label>}
+      {showLocal && <LocalResumeControls candidates={candidates} cast={cast} libraryError={library.error} />}
+      {!checking && source === "flixtor" && <ProviderCastControls active provider="flixtor"
+        selection={{kind: "movie", id: title.tmdb_id}} label="Resume on Flixtor" preferred={preferred}
+        requireResume onBusyChange={setProviderBusy} />}
+      {source === "plex" && <PlexResume entry={entry} preferred={preferred} onBusyChange={setProviderBusy} />}
+      {noSource && <Notice message={legacyMovie
+        ? "No source is currently available for this saved position."
+        : "No Cast-compatible local file is available. Your saved position is still in Watch history."}
+        retry={() => { library.reload(); flixtor.reload(); }} />}
       <div className="button-row">
-        <button type="button" onClick={close} disabled={!!cast.command}>Close</button>
-        {library.data && !library.error && candidates.length === 0 && !("series" in entry.ref) && (
-          <BrowseTitleLink to={"/title/" + titlePath(entry.ref)} item={"history:" + key}>
+        <button type="button" onClick={close} disabled={busy}>Close</button>
+        {noSource && title.kind === "movie" && (
+          <BrowseTitleLink to={"/title/" + titlePath(title)} item={"history:" + key}>
             View streaming options
           </BrowseTitleLink>
-        )}
-        {session?.active && <Link to="/now-playing">Open Now Playing</Link>}
-        {candidates.length > 0 && !session?.active && (
-          <button type="button" className="primary"
-            disabled={!item || !seekSupported || !cast.canStart || Boolean(library.error)}
-            onClick={() => item && void cast.start(item.id, true)}>
-            Resume on TV
-          </button>
         )}
       </div>
     </dialog>

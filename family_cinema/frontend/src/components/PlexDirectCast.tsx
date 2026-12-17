@@ -55,32 +55,34 @@ export function createPlexCache(profileScope: string) {
 
 export type PlexCache = ReturnType<typeof createPlexCache>;
 
-export function usePlexAvailability(media: MediaRef, cache: PlexCache) {
+export function usePlexAvailability(media: MediaRef, cache?: PlexCache) {
   const key = refKey(media);
-  const [cached] = useState(() => cache.get(key));
-  const { data, loading, error } = useResource<PlexLookup>("plex/title/" + key);
+  const [cached] = useState(() => cache?.get(key));
+  const { data, loading, error, reload } = useResource<PlexLookup>("plex/title/" + key);
   const status = data?.status;
   const freshMatches = useMemo(() => data?.status === "found"
     ? data.matches.filter(match => itemUrl.test(match.url)) : undefined, [data]);
   useEffect(() => {
     if (freshMatches?.length) {
-      cache.set(key, freshMatches);
+      cache?.set(key, freshMatches);
     } else if (freshMatches || status === "not_found" || status === "disconnected" || error) {
-      cache.delete(key);
+      cache?.delete(key);
     }
   }, [cache, error, freshMatches, key, status]);
   const unavailable = status === "unavailable";
   const matches = freshMatches ?? ((loading || unavailable) ? cached ?? [] : []);
-  return { matches, loading: loading && matches.length === 0, unavailable };
+  return { matches, loading: loading && matches.length === 0, unavailable, error, reload };
 }
 
-export default function PlexDirectCast({ media, matches, preferred }: {
+export default function PlexDirectCast({ media, matches, preferred, requireResume, onBusyChange }: {
   media: MediaRef; matches: PlexMatch[]; preferred?: ReceiverSelection | null;
+  requireResume?: boolean; onBusyChange?: (busy: boolean) => void;
 }) {
   const episode = "series" in media;
   const canSelectItem = episode || media.kind === "movie";
   const access = useResource<CastAccess>(canSelectItem ? "plex/cast-access" : null);
   const [selected, setSelected] = useState("");
+  const [busy, setBusy] = useState(false);
   const match = matches.find(item => item.url === selected) ?? matches[0];
   const item = match && itemUrl.exec(match.url);
   if (!item) return null;
@@ -106,14 +108,15 @@ export default function PlexDirectCast({ media, matches, preferred }: {
     <>
       {matches.length > 1 && <label>
         Plex copy
-        <select value={match.url} onChange={event => setSelected(event.target.value)}>
+        <select value={match.url} disabled={busy} onChange={event => setSelected(event.target.value)}>
           {matches.map((copy, index) => (
             <option key={copy.url} value={copy.url}>{copy.server} · Copy {index + 1}</option>
           ))}
         </select>
       </label>}
       <ProviderCastControls key={match.url} active provider="plex" preferred={preferred}
-        label={episode ? "Cast episode" : "Cast movie"}
+        label={requireResume ? "Resume on Plex" : episode ? "Cast episode" : "Cast movie"}
+        requireResume={requireResume} onBusyChange={value => { setBusy(value); onBusyChange?.(value); }}
         selection={{ref: media, server_id: item[1], rating_key: item[2]}} />
     </>
   );

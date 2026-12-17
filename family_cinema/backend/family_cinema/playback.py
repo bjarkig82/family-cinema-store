@@ -325,7 +325,7 @@ class PlaybackService:
 
     async def request_remote(self, receiver_id: str, registry_id: str, media: RemoteMedia | PlexRelayMedia, *,
                              owner: str, ref: TitleRef | EpisodeRef, provider: RemoteProvider = "flixtor",
-                             replace_playback: bool = False, resume: bool = False,
+                             replace_playback: bool = False, resume: bool | None = False,
                              before_send: Callable[[], None] | None = None,
                              revoke: Callable[[], None] | None = None) -> None:
         """Serialize a provider start with managed starts and keep the claim in memory."""
@@ -337,6 +337,11 @@ class PlaybackService:
                     media.validate()
                 except ValueError:
                     raise PlaybackError('Unsupported remote media target') from None
+                checkpoint = None
+                if resume is not False:
+                    checkpoint = await self._ordered_write(self._resume_remote_checkpoint, owner, ref, provider)
+                    if resume is True and checkpoint is None:
+                        raise PlaybackError("No saved position is available for this streaming service. Reopen Watch history.")
                 allow_active = False
                 if replace_playback:
                     self._validate_remote_session(receiver_id, registry_id)
@@ -346,12 +351,6 @@ class PlaybackService:
                         if not allow_active:
                             await self._ordered_write(self._finish_replaced_session, current)
                 self._validate_remote_session(receiver_id)
-                checkpoint = None
-                if provider == "flixtor" and resume:
-                    saved = await self._ordered_write(self._remote_checkpoint, owner, ref)
-                    if saved.status == "partial" and valid_sample(saved.position, saved.duration):
-                        checkpoint = saved
-
                 def revalidate():
                     self._validate_remote_session(receiver_id)
                     if before_send is not None:
@@ -370,14 +369,18 @@ class PlaybackService:
         with self.session_factory() as session:
             return ProgressService(session).get(owner, ref)
 
-    def _save_remote_checkpoint(self, owner, ref, event):
+    def _resume_remote_checkpoint(self, owner, ref, provider):
         with self.session_factory() as session:
-            ProgressService(session).observe_remote(owner, ref, event)
+            return ProgressService(session).resume_checkpoint(owner, ref, provider)
 
-    async def _observe_flixtor(self, event: PlayerState) -> None:
+    def _save_remote_checkpoint(self, owner, ref, event, provider):
+        with self.session_factory() as session:
+            ProgressService(session).observe_remote(owner, ref, event, provider)
+
+    async def _observe_remote(self, event: PlayerState) -> None:
         cast = self._remote_casts.get(event.entity_id)
         stamp = event.updated_at
-        if (cast is None or cast.provider != "flixtor" or cast.progress_ended or stamp is None or
+        if (cast is None or cast.progress_ended or stamp is None or
                 stamp <= cast.identity.requested_at or
                 (cast.progress_observed_at is not None and stamp <= cast.progress_observed_at)):
             return
@@ -424,7 +427,7 @@ class PlaybackService:
                 return
             cast.checkpoint = None
             cast.resume_message = None
-        await self._ordered_write(self._save_remote_checkpoint, cast.owner, cast.view.ref, event)
+        await self._ordered_write(self._save_remote_checkpoint, cast.owner, cast.view.ref, event, cast.provider)
 
     async def remote_casts(self, owner: str, provider: RemoteProvider = "flixtor") -> list[RemoteCastView]:
         casts = []
@@ -486,8 +489,8 @@ class PlaybackService:
         # only side-effecting command. If deletion won the lock, never cast.
         with STORAGE_LOCK,self.session_factory() as session:
             item,media_id,mime,fingerprint = self._ready(self.library_factory(session),item_id)
-            checkpoint = ProgressService(session).get(profile_id,item.ref) if resume else None
-            if resume and (checkpoint.status != "partial" or not checkpoint.position or not checkpoint.duration):
+            checkpoint = ProgressService(session).resume_checkpoint(profile_id, item.ref, "local") if resume else None
+            if resume and checkpoint is None:
                 raise PlaybackError("No valid partial checkpoint to resume")
             if job_id and (item.ref != REF.validate_json(job_ref) or item.root_id != job_root):
                 raise PlaybackError('Acquisition item identity mismatch')
@@ -799,7 +802,7 @@ class PlaybackService:
         no position or duration can be attributed after continuity is lost.
         """
         async with self._commands:
-            await self._observe_flixtor(event)
+            await self._observe_remote(event)
             recorded = await self._ordered_write(self._record_event, event)
             if recorded is None:
                 return None

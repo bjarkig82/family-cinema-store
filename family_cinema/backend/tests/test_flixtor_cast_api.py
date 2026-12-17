@@ -11,7 +11,7 @@ from family_cinema.api.connections import can_manage
 from family_cinema.flixtor_account import FlixtorUpdate, save_flixtor_settings
 from family_cinema.ha import PlayerState
 from family_cinema.main import create_app
-from family_cinema.models import CastSessionRecord
+from family_cinema.models import CastSessionRecord, WatchProgressRecord
 from ingress_identity import VIEWER_ID, identity_headers, ingress_client
 from test_flixtor_lookup import EMAIL, PASSWORD, tmdb_detail
 from test_flixtor_playback import MEDIA_URL, PlaybackFeed
@@ -128,8 +128,8 @@ def test_regular_ingress_user_can_cast_and_control_their_own_movie(settings, mon
         assert ended["controls"] == []
 
 
-@pytest.mark.parametrize("resume_duration", [120, 140])
-def test_flixtor_checkpoint_survives_restart_and_resumes_only_matching_duration(settings, resume_duration):
+@pytest.mark.parametrize(("resume_duration", "legacy"), [(120, False), (140, False), (120, True)])
+def test_flixtor_checkpoint_survives_restart_and_resumes_only_matching_duration(settings, resume_duration, legacy):
     settings = settings.model_copy(update={"ingress_only": True})
     viewer = identity_headers(VIEWER_ID, admin=False)
     ref = {"kind": "movie", "tmdb_id": 42}
@@ -158,13 +158,18 @@ def test_flixtor_checkpoint_survives_restart_and_resumes_only_matching_duration(
         observe(client, fixture, app, state())
         saved, = client.get(history, headers=viewer).json()["items"]
         assert (saved["ref"], saved["status"], saved["position"], saved["duration"]) == (ref, "partial", 60, 120)
+        assert saved["source"] == "flixtor"
         assert client.get(history).json()["items"] == []
+        if legacy:
+            with app.state.session_factory.begin() as db:
+                db.query(WatchProgressRecord).filter_by(ref_key="movie:42").one().source = None
+            del saved["source"]
 
     receiver = ReplacingFixture(status="idle")
     restarted, _ = fixture_app(settings, receiver.adapter())
     restarted.dependency_overrides.clear()
     with ingress_client(restarted) as client:
-        assert client.post("/api/flixtor/cast", json=BODY, headers={**viewer, **HEADERS}).is_success
+        assert client.post("/api/flixtor/cast", json={**BODY, "resume": True}, headers={**viewer, **HEADERS}).is_success
         observe(client, receiver, restarted, state(status="playing", content=MEDIA_URL,
                                                    media_position=0, media_duration=resume_duration))
         assert client.get(history, headers=viewer).json()["items"] == [saved]
@@ -173,7 +178,8 @@ def test_flixtor_checkpoint_survives_restart_and_resumes_only_matching_duration(
             assert seek_calls == [{"entity_id": BODY["receiver_id"], "seek_position": 60}]
             observe(client, receiver, restarted, state(status="playing", content=MEDIA_URL,
                                                        media_position=61, media_duration=120))
-            assert client.get(history, headers=viewer).json()["items"][0]["position"] == 61
+            resumed, = client.get(history, headers=viewer).json()["items"]
+            assert (resumed["position"], resumed["source"]) == (61, "flixtor")
         else:
             assert seek_calls == []
 

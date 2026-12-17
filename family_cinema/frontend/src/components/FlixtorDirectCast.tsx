@@ -18,16 +18,21 @@ export default function FlixtorDirectCast({ active, movieId, preferred }: {
   const { data: progress } = useResource<Progress>(active ? "progress?" + new URLSearchParams({ ref }) : null);
   return <ProviderCastControls active={active} provider="flixtor"
     selection={{kind: "movie", id: movieId}} label="Cast movie (experimental)" preferred={preferred}
-    savedPosition={progress?.status === "partial" ? progress.position : null} />;
+    savedPosition={progress?.status === "partial" && (progress.source == null || progress.source === "flixtor")
+      ? progress.position : null} />;
 }
 
-export function ProviderCastControls({ active, provider, selection, label, preferred, savedPosition }: {
+export function ProviderCastControls({
+  active, provider, selection, label, preferred, savedPosition, requireResume, onBusyChange,
+}: {
   active: boolean;
   provider: "flixtor" | "plex";
   selection: Record<string, unknown>;
   label: string;
   preferred?: ReceiverSelection | null;
   savedPosition?: number | null;
+  requireResume?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const receivers = useResource<Receiver[]>(active ? "receivers" : null, 30000);
   const [choice, setChoice] = useState<ReceiverSelection | null>();
@@ -46,6 +51,7 @@ export function ProviderCastControls({ active, provider, selection, label, prefe
   async function cast() {
     if (!canCast || !selected) return;
     setBusy(true);
+    onBusyChange?.(true);
     setError("");
     try {
       const result = await streamingAction<{ status: string }>(provider + "/cast", "POST", {
@@ -53,7 +59,7 @@ export function ProviderCastControls({ active, provider, selection, label, prefe
         receiver_id: selected.entity_id, registry_id: selected.registry_id,
         native_player: true,
         ...(canReplace ? { replace_playback: true } : {}),
-        ...(savedPosition != null && !resume ? { resume: false } : {}),
+        ...(requireResume ? { resume: true } : savedPosition != null && !resume ? { resume: false } : {}),
       });
       if (result.status !== "requested") throw new Error("Unexpected Cast response.");
       setRequested(true);
@@ -62,6 +68,7 @@ export function ProviderCastControls({ active, provider, selection, label, prefe
       setError(errorText(cause));
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   }
 
@@ -85,7 +92,7 @@ export function ProviderCastControls({ active, provider, selection, label, prefe
       )}
       <div className="button-row">
         <button type="button" className="primary" disabled={!canCast} onClick={() => void cast()}>
-          {busy ? "Preparing Cast…" : canReplace ? "Stop playback and cast" : label}
+          {busy ? "Preparing Cast…" : canReplace ? (requireResume ? "Stop playback and resume" : "Stop playback and cast") : label}
         </button>
       </div>
       {requested && <>

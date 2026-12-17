@@ -5,9 +5,9 @@ import { type Receiver, type ReceiverSelection, type CastSession } from "../type
 import { Icon, Loading, Notice, human, time } from "./ui";
 import { CastSelector, isSelectableCastDevice } from "./CastSelector";
 
-export function useCast(preferred?: ReceiverSelection | null) {
-  const receivers = useResource<Receiver[]>("receivers", 30000);
-  const sessions = useResource<CastSession[]>("playback", 5000);
+export function useCast(preferred?: ReceiverSelection | null, enabled = true) {
+  const receivers = useResource<Receiver[]>(enabled ? "receivers" : null, 30000);
+  const sessions = useResource<CastSession[]>(enabled ? "playback" : null, 5000);
   const [choice, setChoice] = useState<ReceiverSelection | null>();
   const identity = choice === undefined ? preferred : choice;
   const selected = receivers.data?.find(

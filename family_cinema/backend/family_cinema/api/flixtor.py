@@ -35,7 +35,9 @@ class FlixtorCast(BaseModel):
     registry_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,128}$")
     native_player: bool = False
     replace_playback: bool = False
-    resume: bool = True
+    # Omission keeps ordinary Cast's automatic resume when a checkpoint exists.
+    # An explicit resume request must have a checkpoint for this source.
+    resume: bool | None = None
 
     def ref(self) -> TitleRef:
         return TitleRef(kind=self.kind, tmdb_id=self.id)

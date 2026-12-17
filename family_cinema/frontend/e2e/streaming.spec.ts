@@ -108,18 +108,19 @@ test("takes over when an external Cast app acknowledges Stop but stays paused", 
   const savedPosition = Number(await progress.getAttribute("value"));
   expect(savedPosition).toBeGreaterThan(4000);
   await page.getByRole("button", { name: "Resume Shared Name" }).click();
-  await page.getByRole("link", { name: "View streaming options" }).click();
-  await expect(page.getByRole("heading", { name: "Shared Name" })).toBeVisible();
-  await page.getByRole("button", { name: "Watch on TV", exact: true }).click();
-  await services.selectOption({ label: "Flixtor" });
-  await target.selectOption("cast-registry");
-  await expect(panel.getByRole("checkbox", { name: /^Resume from/ })).toBeChecked();
-  await panel.getByRole("button", { name: "Cast movie (experimental)" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(/Saved position/)).toBeVisible();
+  await dialog.getByRole("combobox", { name: "Playback target" }).selectOption("cast-registry");
+  const resumeResponse = page.waitForResponse(response => response.url().endsWith(base + "api/flixtor/cast"));
+  await dialog.getByRole("button", { name: "Resume on Flixtor" }).click();
+  const resumed = await resumeResponse;
+  expect(resumed.status()).toBe(200);
+  expect(resumed.request().postDataJSON()).toMatchObject({ kind: "movie", id: 41, resume: true });
   await expect.poll(async () => (await receiverHistory()).service_calls.at(-1)).toEqual({
     path: "/core/api/services/media_player/media_seek",
     body: { entity_id: "media_player.screen", seek_position: savedPosition },
   });
-  await panel.getByRole("link", { name: "Open Now Playing" }).click();
+  await dialog.getByRole("link", { name: "Open Now Playing" }).click();
   await expect.poll(async () => Number(await page.getByRole("slider", { name: "Playback position" }).inputValue()))
     .toBeGreaterThanOrEqual(savedPosition);
 

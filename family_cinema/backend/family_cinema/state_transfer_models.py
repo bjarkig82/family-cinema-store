@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .media_transfer import MediaManifest
-from .models import EpisodeRef, TitleRef
+from .models import EpisodeRef, PlaybackSource, TitleRef
 from .settings import ReceiverSelection, RetentionKind, StreamingPreferences, Theme
 from .storage import SELECTION_PATTERN
 
@@ -83,11 +83,14 @@ class Checkpoint(TransferModel):
     watched_at: Timestamp | None
     manual: bool
     observed_at: Timestamp | None
+    source: PlaybackSource | None = Field(default=None, exclude_if=lambda source: source is None)
 
     @model_validator(mode="after")
     def valid_checkpoint(self):
         if isinstance(self.ref, TitleRef) and self.ref.kind != "movie":
             raise ValueError("Progress requires a movie or episode")
+        if self.source == "flixtor" and isinstance(self.ref, EpisodeRef):
+            raise ValueError("Flixtor checkpoints require a movie")
         if ((self.position is None) != (self.duration is None)
                 or self.position is not None and self.position > self.duration):
             raise ValueError("Invalid playback sample")

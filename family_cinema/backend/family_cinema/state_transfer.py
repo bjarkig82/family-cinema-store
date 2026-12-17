@@ -86,7 +86,7 @@ def _locked(session: Session):
                 session.execute(text("BEGIN IMMEDIATE"))
                 if set(inspect(session.connection()).get_table_names()) != SUPPORTED_TABLES or list(
                     session.scalars(text("SELECT version_num FROM alembic_version LIMIT 2"))
-                ) != ["0017_profile_age_limit"]:
+                ) != ["0018_progress_source"]:
                     raise TransferError("The database schema is unsupported by this transfer version.", 409)
                 yield
         except OperationalError:
@@ -160,7 +160,7 @@ def _checkpoints(session):
     for row in session.scalars(select(WatchProgressRecord).where(household).order_by(WatchProgressRecord.ref_key)):
         progress.append(Checkpoint(
             ref=parse_progress_ref(row.ref_key), position=row.position, duration=row.duration,
-            status=row.status, updated_at=row.updated_at.isoformat(), manual=row.manual,
+            status=row.status, updated_at=row.updated_at.isoformat(), manual=row.manual, source=row.source,
             watched_at=row.watched_at.isoformat() if row.watched_at else None,
             observed_at=row.observed_at.isoformat() if row.observed_at else None,
         ))
@@ -233,7 +233,7 @@ def import_state(session: Session, settings: Settings, raw: bytes, *, preview: b
         for row in state.progress:
             session.add(WatchProgressRecord(
                 profile_id=HOUSEHOLD, ref_key=ref_key(row.ref), position=row.position,
-                duration=row.duration, status=row.status, manual=row.manual,
+                duration=row.duration, status=row.status, manual=row.manual, source=row.source,
                 updated_at=datetime.fromisoformat(row.updated_at),
                 watched_at=datetime.fromisoformat(row.watched_at) if row.watched_at else None,
                 observed_at=datetime.fromisoformat(row.observed_at) if row.observed_at else None,

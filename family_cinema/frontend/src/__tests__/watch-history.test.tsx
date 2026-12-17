@@ -56,3 +56,66 @@ it("asks which compatible copy to play and uses the eligible preferred receiver"
   });
   expect(await dialog.findByText(/Waiting for the receiver/)).toBeTruthy();
 });
+
+it("resumes a Flixtor checkpoint without checking the local library", async () => {
+  const calls = mount("/history", path => {
+    if (path === "progress/history") return { items: [{ ...partial, source: "flixtor" }], next_cursor: null };
+    if (path === "settings") return { ...settings, preferred_receiver: receiver };
+    if (path === "flixtor/cast") return { status: "requested" };
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Resume Fixture movie" }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText("Saved position · 1:00")).toBeTruthy();
+  await dialog.findByRole("option", { name: /Lounge TV/ });
+  fireEvent.click(dialog.getByRole("button", { name: "Resume on Flixtor" }));
+  expect(await dialog.findByRole("link", { name: "Open Now Playing" })).toBeTruthy();
+  expect(JSON.parse(String(calls.find(call => call.path === "flixtor/cast")?.init.body))).toMatchObject({
+    kind: "movie", id: item.ref.tmdb_id, resume: true, registry_id: receiver.registry_id,
+  });
+  expect(calls.some(call => ["library", "playback/start"].includes(call.path))).toBe(false);
+});
+
+it.each([false, true])("offers Flixtor for an older movie checkpoint (local copy: %s)", async hasLocal => {
+  const calls = mount("/history", path => {
+    if (path === "progress/history") return { items: [partial], next_cursor: null };
+    if (path === "library") return hasLocal ? [item] : [];
+    if (path === "flixtor/title/movie/42") return { status: "found", url: "https://flixtor.vip/watch/movie/42/fixture" };
+    if (path === "settings") return { ...settings, preferred_receiver: receiver };
+    if (path === "flixtor/cast") return { status: "requested" };
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Resume Fixture movie" }));
+  const dialog = within(screen.getByRole("dialog"));
+  if (hasLocal) {
+    const source = await dialog.findByLabelText("Playback source");
+    expect(dialog.queryByRole("button", { name: /^Resume on/ })).toBeNull();
+    fireEvent.change(source, { target: { value: "flixtor" } });
+  }
+  await dialog.findByRole("option", { name: /Lounge TV/ });
+  fireEvent.click(dialog.getByRole("button", { name: "Resume on Flixtor" }));
+  expect(await dialog.findByRole("link", { name: "Open Now Playing" })).toBeTruthy();
+  expect(calls.some(call => call.path === "playback/start")).toBe(false);
+});
+
+it("resumes the exact Plex episode from Continue watching", async () => {
+  const ref = { series: { kind: "tv", tmdb_id: 42 }, season: 1, episode: 2 };
+  const calls = mount("/", path => {
+    if (path === "progress/history?status=partial&limit=6") {
+      return { items: [{ ...partial, ref, title: "Fixture series", source: "plex" }], next_cursor: null };
+    }
+    if (path === "plex/title/tv/42/1/2") return { status: "found", matches: [
+      { url: "https://app.plex.tv/desktop/#!/server/demo/details?key=%2Flibrary%2Fmetadata%2F83", server: "Fixture" },
+    ] };
+    if (path === "plex/cast-access") return { can_cast: true };
+    if (path === "settings") return { ...settings, preferred_receiver: receiver };
+    if (path === "plex/cast") return { status: "requested" };
+  });
+  const shelf = within(await screen.findByRole("region", { name: "Continue watching" }));
+  fireEvent.click(shelf.getByRole("button", { name: "Resume Fixture series · S1 E2" }));
+  const dialog = within(screen.getByRole("dialog"));
+  await dialog.findByRole("option", { name: /Lounge TV/ });
+  fireEvent.click(dialog.getByRole("button", { name: "Resume on Plex" }));
+  expect(await dialog.findByRole("link", { name: "Open Now Playing" })).toBeTruthy();
+  expect(JSON.parse(String(calls.find(call => call.path === "plex/cast")?.init.body))).toMatchObject({
+    ref, server_id: "demo", rating_key: "83", resume: true,
+  });
+});
