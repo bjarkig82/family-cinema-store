@@ -74,7 +74,9 @@ In **Title Details**, choose **Watch on TV** to see the streaming services. Fami
 
 In **Discover**, turn on **Available to watch** to filter the current browse or search page by your enabled streaming services, linked Plex library, and enabled Flixtor account. Titles stay visible while checks run. When checks finish, a title needs one provider match to stay visible. Turn on **Include rentals and purchases** to count paid offers as well. Use **Next** to keep browsing after a short or empty page, or **Refresh availability** to recheck the current page, including hidden titles.
 
-Family Cinema refreshes recently checked Plex and Flixtor titles in the background when either provider is configured. In **Settings → Appearance & discovery**, administrators can turn off background refresh or change the default 30-minute interval. The Plex and Flixtor cache is rebuilt after an app restart, and unfamiliar titles can take longer to check.
+Plex answers come from a stored copy of your linked Plex libraries, so Discover does not ask Plex about each title. The copy refreshes when the app starts, at the background refresh interval and when you choose **Refresh availability** (at most once a minute). A title you add to Plex appears after the next refresh. A title whose Plex server has never been reached is shown as not verified rather than not found. Disconnecting Plex clears the copy within about 15 seconds. The title page, episode matching and casting still check Plex live.
+
+Flixtor results are saved in the app database, so they survive an app restart: found results for 6 hours and not-found results for 15 minutes. Family Cinema keeps refreshing Flixtor titles you viewed in the last 2 days in the background, including after a restart. In **Settings → Appearance & discovery**, administrators can turn off background refresh or change the default 30-minute interval. If background refresh is off, the Plex copy refreshes only on startup and when you choose **Refresh availability**.
 
 ### Pair your TV in Home Assistant
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- Make **Available to watch** in **Discover** answer Plex from a stored copy of your linked Plex libraries instead of asking Plex about each title. The copy refreshes on startup, at the background refresh interval and when you choose **Refresh availability**. A title newly added to Plex appears after the next refresh.
+- Show titles whose Plex server has never been reached as not verified rather than not found.
+- Clear the stored Plex copy within about 15 seconds of disconnecting Plex.
+- Keep Flixtor results for **Available to watch** across app restarts: found results for 6 hours and not-found results for 15 minutes. Background refresh also continues after a restart for titles viewed in the last 2 days.
+
 ## 0.7.1
 
 - Fix **Maximum content rating** returning no titles for Iceland. TMDB has few Icelandic classifications, so a title without one now uses its Screenwise minimum age instead. Titles with neither are still excluded.
