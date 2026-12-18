@@ -56,6 +56,13 @@ def recheck_age_limit(request: Request, age: TitleAgePolicy) -> None:
             raise HTTPException(409, "This account’s age limit changed. Open the title again.")
 
 
+def screenwise_age(request: Request, service: CatalogueService):
+    def age(detail: TitleDetail) -> int | None:
+        guidance = request.app.state.screenwise.guidance(service.session, detail, request.state.provider_budget)
+        return guidance.age_low if guidance is not None else None
+    return age
+
+
 TMDBID = Annotated[int, Path(gt=0, le=2**31 - 1)]
 Season = Annotated[int, Path(ge=0, le=2**31 - 1)]
 
@@ -65,7 +72,7 @@ def search_catalogue(query: Annotated[CatalogueQuery, Query()], service: Service
     try:
         from .ratings import ratings_service
         region = load_public_settings(service.session).region if query.max_certification is not None else None
-        page = service.search(query, region=region)
+        page = service.search(query, region=region, fallback_age=screenwise_age(request, service))
         if age.limit is not None:
             page = page.model_copy(update={
                 "items": age.filter(page.items),

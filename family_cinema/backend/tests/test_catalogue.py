@@ -110,8 +110,27 @@ def test_discover_forwards_genre_union_language_and_runtime(configured):
 
 
 @pytest.fixture
-def advanced_catalogue(settings):
+def screenwise_ages():
+    """Screenwise minimum ages by TMDB movie id; titles not listed have no Screenwise match."""
+    return {}
+
+
+@pytest.fixture
+def advanced_catalogue(settings, screenwise_ages):
     requests = []
+    movie = fixture("movie_detail")
+
+    def screenwise(request):
+        requests.append(request)
+        ident = int(request.url.params.get("tmdb_id", 0) or request.url.path.rsplit("-", 1)[-1] or 0)
+        media = {"title": movie["title"], "releaseYear": int(movie["release_date"][:4]),
+                 "slug": f"fixture-movie-{ident}", "type": "movie"}
+        if request.url.path.endswith("/search"):
+            found = ident in screenwise_ages and request.url.params.get("type") == "movie"
+            payload = {"results": [{"matchType": "external_id", "media": media}] if found else []}
+        else:
+            payload = {**media, "ageRange": {"low": screenwise_ages[ident], "high": 17}}
+        return httpx.Response(200, json=payload, headers={"Cache-Control": "private, max-age=60"})
 
     def handle(request):
         requests.append(request)
@@ -163,6 +182,7 @@ def advanced_catalogue(settings):
                        recommended_age=12 if ref.tmdb_id == 41 else 6)]
 
     with TestClient(create_app(settings, tmdb_transport=httpx.MockTransport(handle),
+                               screenwise_transport=httpx.MockTransport(screenwise),
                                rating_adapters=[CommonSenseAdapter(lookup=age)])) as client:
         client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-tmdb-token"})
         yield client, requests
@@ -183,6 +203,18 @@ def test_regional_rating_options_and_native_movie_browse(advanced_catalogue):
     movie_query = next(r.url.params for r in requests if r.url.path == "/3/discover/movie")
     assert movie_query["region"] == movie_query["certification_country"] == "US"
     assert movie_query["certification.lte"] == "PG"
+
+
+def test_icelandic_rating_falls_back_to_screenwise_age(advanced_catalogue, screenwise_ages):
+    # TMDB has no Icelandic scale and few Icelandic labels. Titles without one use Screenwise's minimum age.
+    client, _ = advanced_catalogue
+    screenwise_ages.update({44: 10, 45: 15})
+    page = client.get("/api/catalogue", params={"page": 2, "max_certification": "12"}).json()
+    assert [item["ref"]["tmdb_id"] for item in page["items"]] == [41, 43, 44]
+    assert any("Screenwise" in note for note in page["limitations"])
+    younger = client.get("/api/catalogue", params={"page": 2, "max_certification": "9"}).json()
+    assert [item["ref"]["tmdb_id"] for item in younger["items"]] == [43]
+    assert client.get("/api/catalogue", params={"page": 2, "max_certification": "L"}).json()["items"] == []
 
 
 def test_tv_content_rating_and_unsupported_region(advanced_catalogue):

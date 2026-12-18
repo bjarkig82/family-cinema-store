@@ -1,4 +1,5 @@
 """Catalogue provider contract and durable normalized metadata cache."""
+from collections.abc import Callable
 from datetime import datetime, UTC
 from typing import Protocol
 
@@ -56,6 +57,8 @@ ICELANDIC_CERTIFICATIONS = tuple(
     CertificationOption(label=label, order=order)
     for order, label in enumerate(("L", "6", "9", "12", "14", "16", "18"))
 )
+# Icelandic labels are ages. L means suitable for all ages.
+ICELANDIC_AGES = {"l": 0, **{label: int(label) for label in ("6", "9", "12", "14", "16", "18")}}
 PAGE_FILTER_LIMITATION = "Some filters check this results page. Page totals come from TMDB and may include other titles."
 
 
@@ -93,11 +96,15 @@ class CatalogueService:
     def languages(self) -> list[LanguageOption]:
         return self._configured().languages()
 
-    def search(self, query: CatalogueQuery, *, region: str | None = None) -> Page[TitleSummary]:
+    def search(self, query: CatalogueQuery, *, region: str | None = None,
+               fallback_age: Callable[[TitleDetail], int | None] | None = None) -> Page[TitleSummary]:
+        """Search the catalogue. fallback_age gives a minimum age for a title that has no
+        Icelandic classification, because TMDB rarely has one."""
         provider = self._configured()
         selected = None
         movie_certification = None
         orders = {}
+        age_fallback = None
         if query.max_certification is not None:
             assert region is not None
             options, native = self._certification_scale(query.kind, region)
@@ -108,6 +115,8 @@ class CatalogueService:
                 raise InvalidCertification(region, has_options=bool(options))
             if native and query.kind == "movie" and not query.q:
                 movie_certification = (region, selected.label)
+            if not native and region == "IS" and fallback_age is not None:
+                age_fallback = fallback_age
         page = (provider.search(query, movie_certification=movie_certification) if movie_certification
                 else provider.search(query))
         runtime = query.max_runtime_minutes if query.q else None
@@ -126,12 +135,21 @@ class CatalogueService:
             if selected is not None and region is not None:
                 label = (detail.certifications or {}).get(region, "")
                 order = orders.get(label.casefold())
-                if order is None or order > selected.order:
+                if order is None and age_fallback is not None:
+                    age = age_fallback(detail)
+                    if age is None or age > ICELANDIC_AGES[selected.label.casefold()]:
+                        continue
+                elif order is None or order > selected.order:
                     continue
             items.append(item)
         limitations = [*page.limitations]
         if selected is not None:
-            limitations.append(f"Content ratings use {region} classifications. Titles without a recognized rating are excluded.")
+            if age_fallback is not None:
+                limitations.append(f"Content ratings use {region} classifications, or the Screenwise minimum age "
+                                   "when a title has none. Titles with neither are excluded.")
+            else:
+                limitations.append(f"Content ratings use {region} classifications. "
+                                   "Titles without a recognized rating are excluded.")
         if PAGE_FILTER_LIMITATION not in limitations:
             limitations.append(PAGE_FILTER_LIMITATION)
         if incomplete:

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1
+
+- Fix **Maximum content rating** returning no titles for Iceland. TMDB has few Icelandic classifications, so a title without one now uses its Screenwise minimum age instead. Titles with neither are still excluded.
+
 ## 0.7.0
 
 - Keep Family Cinema usable when something goes wrong. A page that fails to load now shows **Reload page** and **Back to Discover** instead of a blank panel, and the sidebar stays available.
