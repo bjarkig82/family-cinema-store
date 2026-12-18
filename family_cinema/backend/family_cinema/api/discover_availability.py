@@ -142,7 +142,8 @@ def library_interval(state) -> int:
 
 
 def create_service(state) -> DiscoverAvailability:
-    return DiscoverAvailability(partial(check_source, state), partial(warm_settings, state))
+    return DiscoverAvailability(partial(check_source, state), partial(warm_settings, state),
+                                store=state.availability_store)
 
 
 def current_context(state, owner: str) -> tuple[int | None, tuple[Source, ...]]:
@@ -164,6 +165,9 @@ async def start_check(request: Request, body: CheckPage, age: AgePolicy):
         titles = [ref for ref in dict.fromkeys(body.titles) if age.allows(ref)]
         if age_limit is not None and current_context(state, owner) != (age_limit, sources):
             raise HTTPException(409, "Availability settings changed. Refresh Discover.")
+        for source in sources:
+            if source.provider == "flixtor":
+                state.availability_store.touch(source, titles)
         return age_limit, sources, titles
 
     age_limit, sources, titles = await asyncio.to_thread(authorize)

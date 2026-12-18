@@ -250,3 +250,35 @@ def test_regional_offers_count_only_enabled_services_and_keep_paid_separate(sett
         warm = client.post(API, json=body).json()
         assert warm["items"] == result["items"]
         assert sorted(calls) == [41, 42, 43]
+
+
+def test_flixtor_results_survive_a_new_service_instance(settings):
+    from family_cinema.availability_store import AvailabilityStore
+    from family_cinema.db import create_database, make_session_factory, migrate
+
+    engine = create_database(settings.data_dir)
+    migrate(engine)
+    store = AvailabilityStore(make_session_factory(engine))
+
+    async def scenario():
+        calls = []
+
+        def check(source, ref, refresh, background, deadline):
+            calls.append((source, ref))
+            return Observation(included=True, seconds=21600)
+
+        first = DiscoverAvailability(check, lambda: (0, ()), store=store)
+        page = first.start("viewer", None, (FLIXTOR,), [MOVIE], False)
+        assert page.items[0].checking
+        await first.inflight[(FLIXTOR, MOVIE)]
+        await first.close()
+        assert len(calls) == 1
+
+        second = DiscoverAvailability(check, lambda: (0, ()), store=store)
+        await second.load()
+        page = second.start("viewer", None, (FLIXTOR,), [MOVIE], False)
+        assert page.items[0].included and not page.items[0].checking
+        assert len(calls) == 1
+        await second.close()
+
+    asyncio.run(scenario())

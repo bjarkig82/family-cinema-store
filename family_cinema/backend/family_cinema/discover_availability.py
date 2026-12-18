@@ -4,13 +4,16 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import logging
 from time import monotonic
-from typing import Callable, Literal
+from typing import TYPE_CHECKING, Callable, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel
 
 from .models import Attribution, TitleRef
 from .providers.watch_providers import WATCH_ATTRIBUTION
+
+if TYPE_CHECKING:
+    from .availability_store import AvailabilityStore
 
 logger = logging.getLogger(__name__)
 PAGE_SECONDS = 40
@@ -26,6 +29,7 @@ WARM_TITLES = 12
 WARM_TICK_SECONDS = 15
 
 Provider = Literal["tmdb", "plex", "flixtor"]
+PERSISTED: frozenset[Provider] = frozenset({"flixtor"})
 
 
 @dataclass(frozen=True)
@@ -99,16 +103,36 @@ class DiscoverAvailability:
     def __init__(
         self, check: Callable[[Source, TitleRef, bool, bool, float], Observation | None],
         schedule: Callable[[], tuple[int, tuple[Source, ...]]], *, clock=monotonic,
+        store: "AvailabilityStore | None" = None,
     ):
         self.check = check
         self.schedule = schedule
         self.clock = clock
+        self.store = store
         self.cache: OrderedDict[CacheKey, tuple[float, Observation]] = OrderedDict()
         self.inflight: dict[CacheKey, asyncio.Task[Observation]] = {}
         self.runs: OrderedDict[str, Run] = OrderedDict()
         self.recent: OrderedDict[TitleRef, float] = OrderedDict()
         self.limits = {"tmdb": asyncio.Semaphore(1), "plex": asyncio.Semaphore(3), "flixtor": asyncio.Semaphore(1)}
         self.closed = False
+
+    async def load(self) -> None:
+        """Restore saved results and recently seen titles, as of now."""
+        if self.store is None:
+            return
+        stored = await asyncio.to_thread(self.store.load)
+        now = self.clock()
+        seen = []
+        for item in stored:
+            if item.observation is not None:
+                self.cache[(item.source, item.ref)] = (now + item.expires_in, item.observation)
+            if item.seen_ago is not None:
+                seen.append((item.seen_ago, item.ref))
+        self._trim(self.cache, CACHE_SIZE)
+        for seen_ago, ref in sorted(seen, key=lambda entry: -entry[0]):
+            self.recent[ref] = now - seen_ago
+            self.recent.move_to_end(ref)
+        self._trim(self.recent, RECENT_LIMIT)
 
     @staticmethod
     def _trim(mapping: OrderedDict, size: int) -> None:
@@ -144,6 +168,11 @@ class DiscoverAvailability:
                 self.cache[key] = (self.clock() + observation.seconds, observation)
                 self.cache.move_to_end(key)
                 self._trim(self.cache, CACHE_SIZE)
+                if self.store is not None and source.provider in PERSISTED and not observation.unverified:
+                    try:
+                        await asyncio.to_thread(self.store.save, source, ref, observation)
+                    except Exception:
+                        logger.warning("Discover availability could not be saved")
                 return observation
             finally:
                 limit.release()
@@ -222,6 +251,8 @@ class DiscoverAvailability:
             await asyncio.sleep(WARM_TICK_SECONDS)
             try:
                 interval, sources = await asyncio.to_thread(self.schedule)
+                if sources and self.store is not None:
+                    await asyncio.to_thread(self.store.prune, sources)
                 now = self.clock()
                 if not interval or not sources:
                     last_run = None
