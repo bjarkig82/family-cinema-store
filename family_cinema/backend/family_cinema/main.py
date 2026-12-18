@@ -44,6 +44,7 @@ from .ha import HAAdapter, HAError
 from .identity import Account, SUPERVISOR_PEER, SupervisorVersion, account, ingress_account, require_admin
 from .models import HouseholdProfile
 from .playback import PlaybackService
+from .plex_library import PlexLibrary
 from .plex_relay import CAST_PORT, PlexRelay
 from .progress import HOUSEHOLD
 from .retention import RetentionService
@@ -114,6 +115,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                 [SyntheticAcquisitionSource(demo_provider), *(acquisition_sources or [])])
             app.state.job_service.reconcile()
             app.state.retention_service = RetentionService(app.state.session_factory, library_factory)
+            app.state.plex_library = PlexLibrary(app.state.session_factory, app.state.plex, settings.data_dir)
             app.state.discover_availability = create_discover_availability(app.state)
             availability_worker = asyncio.create_task(app.state.discover_availability.worker())
             retention_worker = asyncio.create_task(app.state.retention_service.worker())

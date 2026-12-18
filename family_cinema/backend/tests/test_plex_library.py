@@ -1,7 +1,19 @@
+import asyncio
+from hashlib import sha256
+import threading
+import time
+
 import httpx
 from pydantic import SecretStr
-from test_plex import ACCOUNT_TOKEN, ORIGIN, PlexFixture
+from sqlalchemy import func, select
+from test_plex import ACCOUNT_TOKEN, ORIGIN, PlexFixture, app_client, connect, container, store_titles
 
+from family_cinema import plex_library
+from family_cinema.models import CatalogueDetailRecord, TitleDetail, TitleRef
+from family_cinema.plex_account import PlexAccount
+from family_cinema.plex_library import (
+    REFRESH_SYNC_SECONDS, PlexLibraryItemRecord, PlexLibrarySyncRecord, token_revision,
+)
 from family_cinema.providers.budget import ProviderBudget
 from family_cinema.providers.plex import (
     LibraryItem, LibrarySection, PlexClient, PlexServer, ids_match, item_ids,
@@ -83,3 +95,247 @@ def test_library_items_use_the_library_page_size_header():
                                       ProviderBudget()))
     assert items == [LibraryItem("5", "movie", 7, None, None)]
     assert sizes == ["200"]
+
+
+MOVIE_42 = TitleRef(kind="movie", tmdb_id=42)
+SERIES_9 = TitleRef(kind="tv", tmdb_id=9)
+MOVIE_7 = TitleRef(kind="movie", tmdb_id=7)
+
+
+def details(app) -> dict[TitleRef, TitleDetail]:
+    store_titles(app)
+    with app.state.session_factory() as session:
+        records = session.scalars(select(CatalogueDetailRecord)).all()
+        return {TitleRef(kind=row.kind, tmdb_id=row.tmdb_id): TitleDetail.model_validate_json(row.payload)
+                for row in records}
+
+
+def revision(app) -> str:
+    with app.state.session_factory() as session:
+        return token_revision(session.get(PlexAccount, 1).token_ciphertext)
+
+
+def snapshot(app):
+    with app.state.session_factory() as session:
+        items = sorted((row.server_id, row.rating_key, row.section_key, row.kind, row.tmdb_id, row.imdb_id,
+                        row.tvdb_id) for row in session.scalars(select(PlexLibraryItemRecord)))
+        syncs = {row.server_id: (row.token_revision, row.status, row.synced_at, row.sections)
+                 for row in session.scalars(select(PlexLibrarySyncRecord))}
+        return items, syncs
+
+
+def row_counts(app) -> tuple[int, int]:
+    with app.state.session_factory() as session:
+        return (session.scalar(select(func.count()).select_from(PlexLibraryItemRecord)),
+                session.scalar(select(func.count()).select_from(PlexLibrarySyncRecord)))
+
+
+def listings(fake) -> list[str]:
+    return [path for _, path, _ in fake.calls if path.startswith("/library/sections/") and path.endswith("/all")]
+
+
+def test_token_revision_matches_the_discover_source_revision():
+    assert token_revision(b"synthetic-ciphertext") == sha256(b"synthetic-ciphertext").hexdigest()
+
+
+def test_sync_stores_items_and_lookup_matches_by_any_id(settings):
+    fake = PlexFixture()
+    with app_client(settings, fake) as client:
+        connect(client, fake)
+        known = details(client.app)
+        library = client.app.state.plex_library
+        assert library.sync(ProviderBudget()) is True
+        current = revision(client.app)
+        items, syncs = snapshot(client.app)
+        assert items == [
+            ("friend", "1", "1", "movie", 999, "tt0000042", None),
+            ("friend", "71", "3", "movie", 42, None, None),
+            ("friend", "72", "2", "tv", None, None, 1234),
+        ]
+        assert syncs["friend"][:2] == (current, "ok") and syncs["friend"][2] is not None
+        assert syncs["offline"][:3] == (current, "failed", None)
+
+        fake.calls.clear()
+        assert library.lookup(MOVIE_42, known[MOVIE_42], current) == "found"
+        assert library.lookup(MOVIE_42, None, current) == "found"
+        assert library.lookup(SERIES_9, known[SERIES_9], current) == "found"
+        assert library.lookup(SERIES_9, None, current) == "unverified"
+        assert library.lookup(MOVIE_42, known[MOVIE_42], "other-revision") == "unverified"
+        assert not any(host.endswith("plex.direct") for host, _, _ in fake.calls)
+        assert fake.calls == []
+
+
+def test_never_synced_server_makes_misses_unverified(settings):
+    fake = PlexFixture()
+    drop_offline = False
+
+    def transport(request):
+        response = fake(request)
+        if drop_offline and request.url.host == "clients.plex.tv" and response.status_code == 200:
+            servers = [row for row in response.json() if row["clientIdentifier"] != "offline"]
+            return httpx.Response(200, json=servers)
+        return response
+
+    with app_client(settings, transport) as client:
+        connect(client, fake)
+        library = client.app.state.plex_library
+        assert library.sync(ProviderBudget()) is True
+        current = revision(client.app)
+        assert library.lookup(MOVIE_7, None, current) == "unverified"
+
+        drop_offline = True
+        assert library.sync(ProviderBudget()) is True
+        assert set(snapshot(client.app)[1]) == {"friend"}
+        assert library.lookup(MOVIE_7, None, current) == "not_found"
+        assert library.lookup(MOVIE_42, None, current) == "found"
+
+
+def test_unchanged_sections_are_not_listed_again(settings):
+    fake = PlexFixture()
+    fake.changed_at = 100
+    with app_client(settings, fake) as client:
+        connect(client, fake)
+        library = client.app.state.plex_library
+        assert library.sync(ProviderBudget()) is True
+        assert sorted(listings(fake)) == ["/library/sections/1/all", "/library/sections/2/all",
+                                          "/library/sections/3/all"]
+        before = snapshot(client.app)
+        assert before[1]["friend"][3] == '{"1": 100, "2": 100, "3": 100}'
+
+        fake.calls.clear()
+        assert library.sync(ProviderBudget(), max_age=0) is True
+        assert "/library/sections" in [path for _, path, _ in fake.calls]
+        assert listings(fake) == []
+        assert snapshot(client.app)[0] == before[0]
+        assert library.lookup(MOVIE_42, None, revision(client.app)) == "found"
+
+        fake.changed_at = 101
+        fake.calls.clear()
+        assert library.sync(ProviderBudget()) is True
+        assert len(listings(fake)) == 3
+
+
+def test_sync_failure_mid_section_keeps_previous_rows(settings):
+    fake = PlexFixture()
+    failing = False
+
+    def transport(request):
+        if failing and request.url.path == "/library/sections/3/all":
+            fake.calls.append((request.url.host, request.url.path, dict(request.url.params)))
+            if request.headers["x-plex-container-start"] == "0":
+                return container(offset=0, totalSize=2, Metadata=[
+                    {"type": "movie", "ratingKey": "90", "Guid": [{"id": "tmdb://90"}]},
+                ])
+            return httpx.Response(503)
+        return fake(request)
+
+    with app_client(settings, transport) as client:
+        connect(client, fake)
+        library = client.app.state.plex_library
+        assert library.sync(ProviderBudget()) is True
+        before_items, before_syncs = snapshot(client.app)
+
+        failing = True
+        fake.calls.clear()
+        assert library.sync(ProviderBudget()) is True
+        assert listings(fake).count("/library/sections/3/all") == 2
+        items, syncs = snapshot(client.app)
+        assert items == before_items
+        assert syncs["friend"] == (before_syncs["friend"][0], "failed", *before_syncs["friend"][2:])
+        current = revision(client.app)
+        assert library.lookup(MOVIE_42, None, current) == "found"
+        assert library.lookup(TitleRef(kind="movie", tmdb_id=90), None, current) == "unverified"
+
+        expired = ProviderBudget()
+        expired.deadline = time.monotonic() - 1
+        failing = False
+        assert library.sync(expired) is False
+        assert snapshot(client.app) == (items, syncs)
+
+
+def test_unauthorized_sync_expires_token_and_clears_rows(settings):
+    fake = PlexFixture()
+    with app_client(settings, fake) as client:
+        connect(client, fake)
+        library = client.app.state.plex_library
+        assert library.sync(ProviderBudget()) is True
+        assert row_counts(client.app) == (3, 2)
+
+        fake.revoked = True
+        assert library.sync(ProviderBudget()) is False
+        with client.app.state.session_factory() as session:
+            account = session.get(PlexAccount, 1)
+            assert account.status == "reauthorization_required"
+            assert account.token_ciphertext is None
+        assert row_counts(client.app) == (0, 0)
+        assert library.sync(ProviderBudget()) is True
+        assert row_counts(client.app) == (0, 0)
+
+
+def test_worker_clears_rows_after_disconnect(settings, monkeypatch):
+    monkeypatch.setattr(plex_library, "WARM_TICK_SECONDS", 0.01)
+    fake = PlexFixture()
+    with app_client(settings, fake) as client:
+        connect(client, fake)
+        library = client.app.state.plex_library
+        schedules = []
+
+        def schedule():
+            schedules.append(1)
+            return 0
+
+        async def wait_for(condition):
+            for _ in range(500):
+                if await asyncio.to_thread(condition):
+                    return True
+                await asyncio.sleep(0.01)
+            return False
+
+        async def scenario():
+            worker = asyncio.create_task(library.worker(schedule))
+            try:
+                assert await wait_for(lambda: row_counts(client.app) == (3, 2))
+                with client.app.state.session_factory.begin() as session:
+                    session.get(PlexAccount, 1).token_ciphertext = None
+                assert await wait_for(lambda: row_counts(client.app) == (0, 0))
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+
+        asyncio.run(scenario())
+        assert len(listings(fake)) == 3
+        assert row_counts(client.app) == (0, 0)
+
+
+def test_concurrent_refresh_syncs_share_one_listing(settings):
+    fake = PlexFixture()
+    entered, release = threading.Event(), threading.Event()
+
+    def transport(request):
+        if request.url.path == "/library/sections/1/all" and not entered.is_set():
+            entered.set()
+            release.wait(5)
+        return fake(request)
+
+    with app_client(settings, transport) as client:
+        connect(client, fake)
+        library = client.app.state.plex_library
+        results = []
+
+        def refresh():
+            results.append(library.sync(ProviderBudget(), max_age=REFRESH_SYNC_SECONDS))
+
+        first = threading.Thread(target=refresh)
+        first.start()
+        assert entered.wait(5)
+        second = threading.Thread(target=refresh)
+        second.start()
+        time.sleep(0.2)
+        assert second.is_alive()
+        release.set()
+        first.join(5)
+        second.join(5)
+        assert results == [True, True]
+        assert sorted(listings(fake)) == ["/library/sections/1/all", "/library/sections/2/all",
+                                          "/library/sections/3/all"]
+        assert [path for _, path, _ in fake.calls].count("/library/sections") == 1
