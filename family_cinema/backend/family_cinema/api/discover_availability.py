@@ -13,6 +13,7 @@ from ..flixtor_account import FlixtorAccount
 from ..identity import account
 from ..models import HouseholdProfile, TitleRef
 from ..plex_account import PlexAccount
+from ..plex_library import REFRESH_SYNC_SECONDS, token_revision
 from ..providers.budget import ProviderBudget
 from ..providers.flixtor import FOUND_TTL, MISSING_TTL, load_credentials
 from ..providers.watch_providers import TMDBWatchProviderAdapter
@@ -20,7 +21,6 @@ from ..settings import PublicSettings, get_provider_key, load_public_settings
 from ..streaming import choices
 from .catalogue import AgePolicy, catalogue_for
 from .flixtor import _sign_in_recorder
-from .plex import lookup_plex
 
 router = APIRouter(prefix="/api/discover/availability")
 RunID = Annotated[str, Path(pattern=r"^[a-f0-9]{32}$")]
@@ -46,7 +46,7 @@ def provider_sources(state, session, public: PublicSettings) -> tuple[Source, ..
         sources.append(Source("tmdb", sha256(repr(config).encode()).hexdigest()))
     plex = session.get(PlexAccount, 1)
     if plex and plex.status == "connected":
-        sources.append(Source("plex", sha256(plex.token_ciphertext).hexdigest()))
+        sources.append(Source("plex", token_revision(plex.token_ciphertext)))
     flixtor = session.get(FlixtorAccount, 1)
     if flixtor and flixtor.enabled:
         sources.append(Source("flixtor", sha256(flixtor.password_ciphertext).hexdigest()))
@@ -102,10 +102,13 @@ def check_source(state, source: Source, ref: TitleRef, refresh: bool, background
             return _regional(state, session, ref, public, budget, refresh)
         catalogue = catalogue_for(state, session, budget)
         if source.provider == "plex":
-            plex = lookup_plex(state, catalogue, ref, budget=budget)
-            if plex.status == "found":
-                return Observation(included=True, seconds=7200)
-            return Observation() if plex.status == "not_found" else UNVERIFIED
+            if refresh and not background:
+                state.plex_library.sync(budget, max_age=REFRESH_SYNC_SECONDS)
+            # seconds=0 keeps Plex out of the in-memory cache, so each check reads the latest sync.
+            status = state.plex_library.lookup(ref, catalogue.get_cached_detail(ref), source.revision)
+            if status == "found":
+                return Observation(included=True, seconds=0)
+            return Observation(seconds=0) if status == "not_found" else UNVERIFIED
         credentials = load_credentials(session, state.settings)
         if credentials is None:
             return None
@@ -125,8 +128,16 @@ def warm_settings(state) -> tuple[int, tuple[Source, ...]]:
         settings = load_public_settings(session)
         if not settings.availability_warming_enabled:
             return 0, ()
-        sources = tuple(source for source in provider_sources(state, session, settings) if source.provider != "tmdb")
+        sources = tuple(source for source in provider_sources(state, session, settings)
+                        if source.provider not in ("tmdb", "plex"))
         return 60 * settings.availability_warming_interval_minutes, sources
+
+
+def library_interval(state) -> int:
+    """Seconds between Plex library syncs; 0 when warming is off."""
+    with state.session_factory() as session:
+        settings = load_public_settings(session)
+        return 60 * settings.availability_warming_interval_minutes if settings.availability_warming_enabled else 0
 
 
 def create_service(state) -> DiscoverAvailability:

@@ -1,4 +1,5 @@
 import asyncio
+from datetime import timedelta
 from threading import Event
 from time import monotonic, sleep
 
@@ -7,13 +8,16 @@ from pydantic import SecretStr
 
 from family_cinema.api.discover_availability import warm_settings
 from family_cinema.discover_availability import PAGE_SECONDS, DiscoverAvailability, Observation, Source
+from family_cinema.availability import utc_now
 from family_cinema.main import create_app
 from family_cinema.models import HouseholdProfile, TitleRef
+from family_cinema.plex_library import REFRESH_SYNC_SECONDS
+from family_cinema.providers.budget import ProviderBudget
 from family_cinema.settings import SettingsPatch, StreamingPreferences, load_public_settings, patch_public_settings
 from family_cinema.settings import save_streaming_preferences, store_provider_key
 from ingress_identity import VIEWER_ID, identity_headers, ingress_client
 from test_flixtor_lookup import EMAIL, PASSWORD, Feed
-from test_plex import ACCOUNT_TOKEN, SERVER_TOKEN, PlexFixture, connect, store_titles
+from test_plex import ACCOUNT_TOKEN, SERVER_TOKEN, PlexFixture, connect, container, store_titles
 
 API = "/api/discover/availability"
 MOVIE = TitleRef(kind="movie", tmdb_id=42)
@@ -144,6 +148,7 @@ def test_discover_page_accepts_exact_plex_and_flixtor_matches_and_rechecks_hidde
     with ingress_client(app, headers={"X-Family-Cinema-Plex": "1"}) as client:
         store_titles(app)
         assert warm_settings(app.state)[0] == 1800
+        assert all(source.provider != "plex" for source in warm_settings(app.state)[1])
         body = {"titles": [MOVIE.model_dump(), SERIES.model_dump()]}
         cold = wait_for_page(client, client.post(API, json=body, headers=VIEWER), VIEWER)
         assert [item["included"] for item in cold["items"]] == [False, False]
@@ -157,6 +162,7 @@ def test_discover_page_accepts_exact_plex_and_flixtor_matches_and_rechecks_hidde
         assert feed.searches == 2
 
         connect(client, fake_plex)
+        assert app.state.plex_library.sync(ProviderBudget()) is True
         assert client.get(f'{API}/{retry["run_id"]}', headers=VIEWER).status_code == 404
         both = wait_for_page(client, client.post(API, json=body, headers=VIEWER), VIEWER)
         assert all(item["included"] for item in both["items"])
@@ -168,6 +174,51 @@ def test_discover_page_accepts_exact_plex_and_flixtor_matches_and_rechecks_hidde
         with app.state.session_factory() as session:
             patch_public_settings(session, SettingsPatch(availability_warming_enabled=False))
         assert warm_settings(app.state) == (0, ())
+
+
+def test_plex_checks_make_no_plex_requests_after_sync(settings):
+    fake_plex = PlexFixture()
+    app = create_app(settings.model_copy(update={"ingress_only": True}), plex_transport=httpx.MockTransport(fake_plex))
+    with ingress_client(app, headers={"X-Family-Cinema-Plex": "1"}) as client:
+        store_titles(app)
+        connect(client, fake_plex)
+        assert app.state.plex_library.sync(ProviderBudget()) is True
+        fake_plex.calls.clear()
+        body = {"titles": [MOVIE.model_dump(), SERIES.model_dump()]}
+        page = wait_for_page(client, client.post(API, json=body, headers=VIEWER), VIEWER)
+        assert all(item["included"] for item in page["items"])
+        assert fake_plex.calls == []
+
+
+def test_refresh_resyncs_plex_before_checking(settings):
+    fake_plex = PlexFixture()
+    added = False
+
+    def transport(request):
+        response = fake_plex(request)
+        if request.url.host == "clients.plex.tv" and response.status_code == 200:
+            # Without an unreachable server, a title that is missing everywhere is "not found".
+            return httpx.Response(200, json=[row for row in response.json() if row["clientIdentifier"] != "offline"])
+        if added and request.url.path == "/library/sections/3/all":
+            return container(Metadata=[
+                {"type": "movie", "ratingKey": "71", "Guid": [{"id": "tmdb://42"}]},
+                {"type": "movie", "ratingKey": "73", "Guid": [{"id": "tmdb://55"}]},
+            ])
+        return response
+
+    app = create_app(settings.model_copy(update={"ingress_only": True}), plex_transport=httpx.MockTransport(transport))
+    with ingress_client(app, headers={"X-Family-Cinema-Plex": "1"}) as client:
+        connect(client, fake_plex)
+        library = app.state.plex_library
+        assert library.sync(ProviderBudget()) is True
+        added = True
+        # A refresh skips a sync that finished in the last REFRESH_SYNC_SECONDS, so age the last one.
+        library.clock = lambda: utc_now() + timedelta(seconds=REFRESH_SYNC_SECONDS + 1)
+        body = {"titles": [TitleRef(kind="movie", tmdb_id=55).model_dump()]}
+        normal = wait_for_page(client, client.post(API, json=body, headers=VIEWER), VIEWER)
+        assert not normal["items"][0]["included"]
+        refreshed = wait_for_page(client, client.post(API, json={**body, "refresh": True}, headers=VIEWER), VIEWER)
+        assert refreshed["items"][0]["included"]
 
 
 def test_regional_offers_count_only_enabled_services_and_keep_paid_separate(settings):

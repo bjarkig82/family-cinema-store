@@ -1,6 +1,7 @@
 """Application factory. Production requests must come from the Supervisor."""
 import asyncio
 import json
+from functools import partial
 import os
 import logging
 import stat
@@ -18,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from .api.age_limits import router as age_limits_router
 from .api.availability import router as availability_router
 from .api.connections import router as connections_router
-from .api.discover_availability import create_service as create_discover_availability, router as discover_router
+from .api.discover_availability import create_service as create_discover_availability, library_interval, router as discover_router
 from .api.flixtor import router as flixtor_router
 from .api.flixtor_settings import router as flixtor_settings_router
 from .api.plex import PlexAuthorization, router as plex_router
@@ -118,6 +119,8 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
             app.state.plex_library = PlexLibrary(app.state.session_factory, app.state.plex, settings.data_dir)
             app.state.discover_availability = create_discover_availability(app.state)
             availability_worker = asyncio.create_task(app.state.discover_availability.worker())
+            library_worker = asyncio.create_task(
+                app.state.plex_library.worker(partial(library_interval, app.state)))
             retention_worker = asyncio.create_task(app.state.retention_service.worker())
             worker = asyncio.create_task(app.state.job_service.run_worker())
             monitor = (asyncio.create_task(app.state.playback_service.monitor())
@@ -132,6 +135,8 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
             finally:
                 availability_worker.cancel()
                 await asyncio.gather(availability_worker, return_exceptions=True)
+                library_worker.cancel()
+                await asyncio.gather(library_worker, return_exceptions=True)
                 await app.state.discover_availability.close()
                 await asyncio.to_thread(app.state.imdb_cache.close)
                 if plex_worker is not None:

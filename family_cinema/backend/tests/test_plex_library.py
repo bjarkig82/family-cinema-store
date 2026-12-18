@@ -274,6 +274,13 @@ def test_unauthorized_sync_expires_token_and_clears_rows(settings):
 
 def test_worker_clears_rows_after_disconnect(settings, monkeypatch):
     monkeypatch.setattr(plex_library, "WARM_TICK_SECONDS", 0.01)
+    worker = plex_library.PlexLibrary.worker
+
+    async def idle(self, schedule):
+        # Keep the app's own worker out of the way; this test drives one itself.
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(plex_library.PlexLibrary, "worker", idle)
     fake = PlexFixture()
     with app_client(settings, fake) as client:
         connect(client, fake)
@@ -292,15 +299,15 @@ def test_worker_clears_rows_after_disconnect(settings, monkeypatch):
             return False
 
         async def scenario():
-            worker = asyncio.create_task(library.worker(schedule))
+            task = asyncio.create_task(worker(library, schedule))
             try:
                 assert await wait_for(lambda: row_counts(client.app) == (3, 2))
                 with client.app.state.session_factory.begin() as session:
                     session.get(PlexAccount, 1).token_ciphertext = None
                 assert await wait_for(lambda: row_counts(client.app) == (0, 0))
             finally:
-                worker.cancel()
-                await asyncio.gather(worker, return_exceptions=True)
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
         asyncio.run(scenario())
         assert len(listings(fake)) == 3
