@@ -29,6 +29,7 @@ SUPPORTED_TABLES = {
     "catalogue_details", "rating_cache", "availability_cache", "availability_throttle",
     "common_sense_reviews", "watchlist", "watch_progress", "library_items",
     "download_jobs", "cast_sessions", "flixtor_account", "plex_account",
+    "plex_library_items", "plex_library_sync", "discover_availability",
 }
 
 
@@ -86,7 +87,7 @@ def _locked(session: Session):
                 session.execute(text("BEGIN IMMEDIATE"))
                 if set(inspect(session.connection()).get_table_names()) != SUPPORTED_TABLES or list(
                     session.scalars(text("SELECT version_num FROM alembic_version LIMIT 2"))
-                ) != ["0018_progress_source"]:
+                ) != ["0019_stored_availability"]:
                     raise TransferError("The database schema is unsupported by this transfer version.", 409)
                 yield
         except OperationalError:

@@ -2,7 +2,9 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from family_cinema.db import Base
-from family_cinema import availability, flixtor_account, models, plex_account, settings  # register ORM tables
+from family_cinema import (  # register ORM tables
+    availability, availability_store, flixtor_account, models, plex_account, plex_library, settings,
+)
 from family_cinema.providers import commonsense  # register the partner review table
 
 config = context.config
