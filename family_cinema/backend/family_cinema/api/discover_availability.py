@@ -108,7 +108,8 @@ def check_source(state, source: Source, ref: TitleRef, refresh: bool, background
             status = state.plex_library.lookup(ref, catalogue.get_cached_detail(ref), source.revision)
             if status == "found":
                 return Observation(included=True, seconds=0)
-            return Observation(seconds=0) if status == "not_found" else UNVERIFIED
+            # A stored lookup is cheap, so an unverified Plex result is not cached either.
+            return Observation(seconds=0) if status == "not_found" else Observation(unverified=True, seconds=0)
         credentials = load_credentials(session, state.settings)
         if credentials is None:
             return None

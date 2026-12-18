@@ -196,9 +196,6 @@ def test_refresh_resyncs_plex_before_checking(settings):
 
     def transport(request):
         response = fake_plex(request)
-        if request.url.host == "clients.plex.tv" and response.status_code == 200:
-            # Without an unreachable server, a title that is missing everywhere is "not found".
-            return httpx.Response(200, json=[row for row in response.json() if row["clientIdentifier"] != "offline"])
         if added and request.url.path == "/library/sections/3/all":
             return container(Metadata=[
                 {"type": "movie", "ratingKey": "71", "Guid": [{"id": "tmdb://42"}]},
@@ -217,6 +214,7 @@ def test_refresh_resyncs_plex_before_checking(settings):
         body = {"titles": [TitleRef(kind="movie", tmdb_id=55).model_dump()]}
         normal = wait_for_page(client, client.post(API, json=body, headers=VIEWER), VIEWER)
         assert not normal["items"][0]["included"]
+        assert normal["items"][0]["unverified"]  # the fixture's never-synced server makes the miss unverified
         refreshed = wait_for_page(client, client.post(API, json={**body, "refresh": True}, headers=VIEWER), VIEWER)
         assert refreshed["items"][0]["included"]
 
