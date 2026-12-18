@@ -34,6 +34,7 @@ class PlexFixture:
     def __init__(self):
         self.approved = False
         self.revoked = False
+        self.changed_at = None
         self.calls = []
 
     def __call__(self, request):
@@ -66,11 +67,13 @@ class PlexFixture:
         assert host == "192-0-2-1.fixture.plex.direct"
         assert request.headers["x-plex-token"] == SERVER_TOKEN
         if path == "/library/sections":
-            return container(Directory=[
-                {"key": "1", "type": "movie"}, {"key": "2", "type": "show"}, {"key": "3", "type": "movie"},
-            ])
+            sections = [{"key": "1", "type": "movie"}, {"key": "2", "type": "show"}, {"key": "3", "type": "movie"}]
+            if self.changed_at is not None:
+                sections = [{**section, "contentChangedAt": self.changed_at} for section in sections]
+            return container(Directory=sections)
         if path == "/library/sections/1/all":
-            assert request.url.params["title"] == "Test Movie"
+            if "title" in request.url.params:
+                assert request.url.params["title"] == "Test Movie"
             assert request.url.params["includeGuids"] == "1"
             return container(Metadata=[
                 {"type": "movie", "ratingKey": "1", "title": "Test Movie",

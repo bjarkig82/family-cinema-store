@@ -1,7 +1,9 @@
 """Plex-hosted authorization and read-only lookups of library items."""
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from time import monotonic
 import re
+from typing import Literal
 from urllib.parse import quote, urlencode
 
 import httpx
@@ -15,6 +17,7 @@ WEB = "https://app.plex.tv"
 CLOUD = "https://plex.tv/api/v2"
 RESOURCES = "https://clients.plex.tv/api/v2/resources"
 PAGE_SIZE = 50
+LIBRARY_PAGE_SIZE = 200
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 ACCESS_VALUE = re.compile(r"[a-zA-Z0-9_-]{1,256}")
 RATING_KEY = re.compile(r"[1-9][0-9]{0,19}")
@@ -75,6 +78,22 @@ class PlexServer:
     name: str
     token: SecretStr
     origins: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class LibrarySection:
+    key: str
+    kind: Literal["movie", "tv"]
+    changed_at: int | None
+
+
+@dataclass(frozen=True)
+class LibraryItem:
+    rating_key: str
+    kind: Literal["movie", "tv"]
+    tmdb_id: int | None
+    imdb_id: str | None
+    tvdb_id: int | None
 
 
 class PlexMatch(BaseModel):
@@ -156,6 +175,25 @@ def _same_title(item: dict, expected: dict[str, str]) -> bool:
     return matched
 
 
+def item_ids(row: dict) -> dict[str, str]:
+    """External IDs by provider; a provider with conflicting IDs is left out."""
+    found: dict[str, set[str]] = {}
+    for value in [row.get("guid"), *(entry.get("id") for entry in _entries(row, "Guid"))]:
+        guid = EXTERNAL_GUID.fullmatch(value) if isinstance(value, str) else None
+        if guid:
+            found.setdefault(LEGACY_AGENTS.get(guid[1], guid[1]), set()).add(guid[2])
+    return {provider: next(iter(ids)) for provider, ids in found.items() if len(ids) == 1}
+
+
+def ids_match(stored: dict[str, str], expected: dict[str, str]) -> bool:
+    shared = stored.keys() & expected.keys()
+    return bool(shared) and all(stored[provider] == expected[provider] for provider in shared)
+
+
+def _number(value: str | None) -> int | None:
+    return int(value) if value is not None and value.isdigit() else None
+
+
 class PlexClient:
     def __init__(self, transport: httpx.BaseTransport | None = None):
         self.http = httpx.Client(transport=transport, follow_redirects=False, trust_env=False)
@@ -211,11 +249,12 @@ class PlexClient:
             raise PlexUnavailable
         return SecretStr(token)
 
-    def _items(self, url: str, client_id: str, server: PlexServer, budget: ProviderBudget, params=None):
+    def _items(self, url: str, client_id: str, server: PlexServer, budget: ProviderBudget, params=None,
+               page_size: int = PAGE_SIZE):
         offset = 0
         while True:
             node = _container(self._json("GET", url, client_id, budget, token=server.token, params=params, headers={
-                "X-Plex-Container-Start": str(offset), "X-Plex-Container-Size": str(PAGE_SIZE),
+                "X-Plex-Container-Start": str(offset), "X-Plex-Container-Size": str(page_size),
             }))
             rows = _entries(node, "Metadata")
             if node.get("offset", offset) != offset:
@@ -223,7 +262,7 @@ class PlexClient:
             yield from rows
             offset += len(rows)
             total = node.get("totalSize")
-            if not rows or (offset >= total if type(total) is int else len(rows) < PAGE_SIZE):
+            if not rows or (offset >= total if type(total) is int else len(rows) < page_size):
                 return
 
     def _sections(self, server: PlexServer, client_id: str, budget: ProviderBudget):
@@ -287,6 +326,34 @@ class PlexClient:
         if not isinstance(payload, list):
             raise PlexUnavailable
         return _servers(payload)
+
+    def servers(self, client_id: str, token: SecretStr, budget: ProviderBudget) -> list[PlexServer]:
+        return self._resources(client_id, token, budget)
+
+    def library_sections(self, server: PlexServer, client_id: str,
+                         budget: ProviderBudget) -> tuple[str, list[LibrarySection]]:
+        origin, rows = self._sections(server, client_id, budget)
+        sections = []
+        for row in rows:
+            key = _rating_key(row.get("key"))
+            kind = {"movie": "movie", "show": "tv"}.get(row.get("type"))
+            if key and kind:
+                changed = row.get("contentChangedAt")
+                sections.append(LibrarySection(key, kind, changed if type(changed) is int else None))
+        return origin, sections
+
+    def library_items(self, server: PlexServer, origin: str, section: LibrarySection, client_id: str,
+                      budget: ProviderBudget) -> Iterator[LibraryItem]:
+        plex_type = "movie" if section.kind == "movie" else "show"
+        url = f"{origin}/library/sections/{section.key}/all"
+        for row in self._items(url, client_id, server, budget, {"includeGuids": 1}, LIBRARY_PAGE_SIZE):
+            key = _rating_key(row.get("ratingKey"))
+            if row.get("type") != plex_type or not key:
+                continue
+            ids = item_ids(row)
+            if ids:
+                yield LibraryItem(key, section.kind, _number(ids.get("tmdb")), ids.get("imdb"),
+                                  _number(ids.get("tvdb")))
 
     def cast_stream(self, client_id: str, token: SecretStr, detail: TitleDetail, episode: EpisodeRef | None,
                     server_id: str, rating_key: str, native_player: bool) -> PlexStream:
