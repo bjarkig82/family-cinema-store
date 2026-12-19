@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1
+
+- Fix titles showing as not verified after **Refresh availability** on a large or remote Plex library. When the refresh can't finish the Plex sync in time, the rest of the page now answers from the stored copy while the sync finishes in the background.
+- Fix Plex titles from libraries using Plex's older metadata agents showing as not verified after a long **Refresh availability**.
+
 ## 0.8.0
 
 - Make **Available to watch** in **Discover** answer Plex from a stored copy of your linked Plex libraries instead of asking Plex about each title. The copy refreshes on startup, after you sign in to Plex again, at the background refresh interval and when you choose **Refresh availability**. A title newly added to Plex appears after the next refresh.
