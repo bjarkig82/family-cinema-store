@@ -2,8 +2,7 @@
 
 ## 0.8.0
 
-- Make **Available to watch** in **Discover** answer Plex from a stored copy of your linked Plex libraries instead of asking Plex about each title. The copy refreshes on startup, at the background refresh interval and when you choose **Refresh availability**. A title newly added to Plex appears after the next refresh.
-- Show titles whose Plex server has never been reached as not verified rather than not found.
+- Make **Available to watch** in **Discover** answer Plex from a stored copy of your linked Plex libraries instead of asking Plex about each title. The copy refreshes on startup, after you sign in to Plex again, at the background refresh interval and when you choose **Refresh availability**. A title newly added to Plex appears after the next refresh.
 - Clear the stored Plex copy within about 15 seconds of disconnecting Plex.
 - Keep Flixtor results for **Available to watch** across app restarts: found results for 6 hours and not-found results for 15 minutes. Background refresh also continues after a restart for titles viewed in the last 2 days.
 
