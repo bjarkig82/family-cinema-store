@@ -360,6 +360,47 @@ def test_plex_misses_fetch_no_details_when_every_item_has_a_tmdb_id(settings):
         assert tmdb_calls == []
 
 
+def test_refresh_leaves_a_requested_sync_to_the_worker(settings, monkeypatch):
+    fake_plex = PlexFixture()
+    app = create_app(settings.model_copy(update={"ingress_only": True}), plex_transport=httpx.MockTransport(fake_plex))
+    with ingress_client(app, headers={"X-Family-Cinema-Plex": "1"}) as client:
+        connect(client, fake_plex)
+        library = app.state.plex_library
+        assert library.sync(ProviderBudget()) is True
+        syncs = []
+        monkeypatch.setattr(library, "sync", lambda budget, *, max_age=0: syncs.append(max_age) or False)
+        source = plex_source(app)
+        # The first title's refresh sync is cut short, so the worker is asked to finish it.
+        assert check_source(app.state, source, MOVIE, True, False, monotonic() + 12).included
+        assert syncs == [REFRESH_SYNC_SECONDS] and library.sync_requested
+        # Later titles answer from the stored copy instead of starting another doomed sync.
+        assert check_source(app.state, source, MOVIE, True, False, monotonic() + 12).included
+        assert syncs == [REFRESH_SYNC_SECONDS]
+
+
+def test_legacy_detail_fetch_gets_time_after_a_long_refresh_sync(settings, monkeypatch):
+    fake_plex = PlexFixture()
+    tmdb_calls = []
+    app = create_app(settings.model_copy(update={"ingress_only": True}),
+                     plex_transport=httpx.MockTransport(legacy_plex(fake_plex)),
+                     tmdb_transport=httpx.MockTransport(tmdb_movie_77(tmdb_calls)))
+    with ingress_client(app, headers={"X-Family-Cinema-Plex": "1"}) as client:
+        with app.state.session_factory() as session:
+            store_provider_key(session, "tmdb", SecretStr("fixture-key"))
+        connect(client, fake_plex)
+        library = app.state.plex_library
+        assert library.sync(ProviderBudget()) is True
+
+        def slow_sync(budget, *, max_age=0):
+            sleep(0.3)  # outlasts the title's own lookup deadline below
+            return True
+
+        monkeypatch.setattr(library, "sync", slow_sync)
+        legacy = TitleRef(kind="movie", tmdb_id=77)
+        assert check_source(app.state, plex_source(app), legacy, True, False, monotonic() + 0.1).included
+        assert tmdb_calls == ["/3/movie/77"]
+
+
 def test_discover_check_continues_when_recent_titles_cannot_be_recorded(settings, caplog):
     feed = Feed()
     feed.search_html = ""

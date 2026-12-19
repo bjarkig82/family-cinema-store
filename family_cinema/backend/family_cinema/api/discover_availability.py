@@ -11,7 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..availability import AvailabilityService
-from ..discover_availability import AvailabilityPage, DiscoverAvailability, Observation, Source, UNVERIFIED
+from ..discover_availability import (
+    LOOKUP_SECONDS, UNVERIFIED, AvailabilityPage, DiscoverAvailability, Observation, Source,
+)
 from ..flixtor_account import FlixtorAccount
 from ..identity import account
 from ..models import HouseholdProfile, TitleRef
@@ -107,12 +109,16 @@ def check_source(state, source: Source, ref: TitleRef, refresh: bool, background
         catalogue = catalogue_for(state, session, budget)
         if source.provider == "plex":
             library = state.plex_library
-            if refresh and not background:
+            # Once a refresh sync was cut short, the worker owns the full sync; the other titles
+            # on the page answer from the stored copy instead of starting another one.
+            if refresh and not background and not library.sync_requested:
                 # The sync gets its own budget; the stored lookup below makes no network requests.
                 sync_budget = ProviderBudget()
                 sync_budget.deadline = monotonic() + REFRESH_SYNC_BUDGET_SECONDS
                 if not library.sync(sync_budget, max_age=REFRESH_SYNC_SECONDS):
                     library.request_sync()
+                # The sync can outlast this title's lookup budget; restart it for the detail fetch below.
+                budget.deadline = max(budget.deadline, monotonic() + LOOKUP_SECONDS)
             # seconds=0 keeps Plex out of the in-memory cache, so each check reads the latest sync.
             detail = catalogue.get_cached_detail(ref)
             status = library.lookup(ref, detail, source.revision)
