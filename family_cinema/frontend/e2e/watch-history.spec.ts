@@ -7,10 +7,12 @@ const movie = { kind: "movie", tmdb_id: 41 };
 const episode = { series: { kind: "tv", tmdb_id: 41 }, season: 0, episode: 2 };
 const media = [
   { ref: movie, title: "Shared Name", file: "Fixture movie.mp4", operation: "1".repeat(32), position: 28 },
-  { ref: episode, title: "TV #41 · S0 E2", file: "Fixture episode.mp4", operation: "2".repeat(32), position: 54 },
+  { ref: episode, title: "Shared Name · S0 E2", file: "Fixture episode.mp4", operation: "2".repeat(32), position: 54 },
 ];
 
 test("resumes the viewer's exact movie and episode checkpoints from Discover and history", async ({ page }) => {
+  // Two full Cast round trips, one through the title page; slow on a loaded CI runner.
+  test.slow();
   const request = page.request;
   async function report(status: string, options: { filename?: string; position?: number; seek?: boolean } = {}) {
     const params = { status, ...options };
@@ -44,16 +46,25 @@ test("resumes the viewer's exact movie and episode checkpoints from Discover and
   }
 
   await page.goto(viewer + "#/");
+  // Continue watching is a row of posters that open the title page, which offers Resume on TV.
   const preview = page.getByRole("region", { name: "Continue watching" });
-  await expect(preview.getByRole("button", { name: "Resume Shared Name" })).toBeVisible();
+  const movieCard = preview.getByRole("link", { name: /^Shared Name(?!.*S0 E2)/ });
+  await expect(movieCard).toBeVisible();
   await page.reload();
-  await expect(preview.getByRole("button", { name: "Resume TV #41 · S0 E2" })).toBeVisible();
+  await expect(preview.getByRole("link", { name: /S0 E2/ })).toBeVisible();
+  await expect(preview.getByRole("button", { name: /^Resume/ })).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(370);
+  const titleResume = page.locator(".title-progress").getByRole("button", { name: "Resume on TV" });
 
   for (const item of media) {
-    if (item.ref === episode) await page.getByRole("link", { name: "Watch history", exact: true }).click();
     await report("idle", { filename: filenames.get(item.file), seek: item.ref !== movie });
-    await page.getByRole("button", { name: "Resume " + item.title, exact: true }).click();
+    if (item.ref === movie) {
+      await movieCard.click();
+      await titleResume.click();
+    } else {
+      await page.getByRole("link", { name: "Watch history", exact: true }).click();
+      await page.getByRole("button", { name: "Resume " + item.title, exact: true }).click();
+    }
     const dialog = page.getByRole("dialog");
     const resume = dialog.getByRole("button", { name: "Resume on TV" });
     await dialog.getByLabel("Cast receiver").selectOption(receiver.registry_id);
@@ -62,7 +73,7 @@ test("resumes the viewer's exact movie and episode checkpoints from Discover and
       await expect(dialog.getByText(/cannot seek to a saved position/)).toBeVisible();
       await dialog.getByRole("button", { name: "Close" }).click();
       await report("idle");
-      await preview.getByRole("button", { name: "Resume Shared Name" }).click();
+      await titleResume.click();
       await dialog.getByLabel("Cast receiver").selectOption(receiver.registry_id);
     }
     const starting = page.waitForResponse(response => response.url().endsWith("/api/playback/start"));

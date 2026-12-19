@@ -198,7 +198,6 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, rec
                 key={location.key}
                 configured={settings.data?.provider_keys.tmdb}
                 ageFilterAvailable={commonSense?.has_editorial_ages}
-                preferred={preferred}
               />
             }
           />

@@ -3,10 +3,10 @@ import { Link } from "react-router-dom";
 import { useDiscoverAvailability } from "../api/useDiscoverAvailability";
 import { useResource } from "../api/useResource";
 import { useBrowseState, useRestoreBrowsePosition } from "../browseHistory";
-import { refKey, type Catalogue, type CertificationOptions, type Kind, type LanguageOption, type ReceiverSelection, type WatchHistoryPage } from "../types";
+import { refKey, type Catalogue, type CertificationOptions, type Kind, type LanguageOption, type WatchHistoryPage } from "../types";
 import DiscoverGrid from "../components/DiscoverGrid";
 import DiscoverRows, { rowPresets, type RowPreset } from "../components/DiscoverRows";
-import { ContinueWatching } from "../components/WatchHistoryEntries";
+import { ContinueWatching } from "../components/ContinueWatching";
 import "./discover.css";
 import AgeFilter from "../components/AgeFilter";
 import {
@@ -112,10 +112,9 @@ function DiscoverResults({ items, next, availableToWatch, includePaid }: {
     </>
   );
 }
-export default function Discover({ configured, ageFilterAvailable = false, preferred }: {
+export default function Discover({ configured, ageFilterAvailable = false }: {
   configured?: boolean;
   ageFilterAvailable?: boolean;
-  preferred?: ReceiverSelection | null;
 }) {
   const [{ kind, filters, search, page, moreFiltersOpen, loadLanguages, seeAll, filtersOpen, seenRows }, setBrowse] =
     useBrowseState({
@@ -133,7 +132,6 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
     }, 250);
     return () => clearTimeout(timer);
   }, [filters.q, setBrowse, textQuery]);
-  const continueWatching = useResource<WatchHistoryPage>(textQuery ? null : "progress/history?status=partial&limit=6");
   const certifications = useResource<CertificationOptions>(configured ? "catalogue/certifications?kind=" + kind : null);
   const languages = useResource<LanguageOption[]>(configured && loadLanguages ? "catalogue/languages" : null);
   const choices = [...commonGenres, ...genres[kind]].sort((a, b) => a[1].localeCompare(b[1]));
@@ -174,6 +172,8 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
   // Rows are the default; search, a row's "See all", or any filter beyond the household limits shows the grid.
   const browsing = !textQuery && !seeAll && !filters.genres.length && !filters.fromYear && !filters.toYear &&
     !filters.language && !filters.runtime && !filters.score && !filters.sort && !filters.availableToWatch;
+  // Continue watching is the first browse row; a series shows once, so fetch a few extra episodes.
+  const continueWatching = useResource<WatchHistoryPage>(browsing ? "progress/history?status=partial&limit=20" : null);
   const list = useResource<Catalogue>(configured === true && !browsing && !validation && !waitingForRating
     ? "catalogue?" + query : null);
   const ready = !continueWatching.loading && !certifications.loading && (!moreFiltersOpen || !languages.loading);
@@ -216,7 +216,7 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
     max_age: ageFilterAvailable ? filters.age : "",
   };
   const continueWatchingRow = !!continueWatching.data?.items.length &&
-    <ContinueWatching entries={continueWatching.data.items} preferred={preferred} />;
+    <ContinueWatching entries={continueWatching.data.items} />;
   const kindSwitch = (
     <div className="segmented">
       {(["movie", "tv"] as const).map((k) => (
@@ -428,7 +428,6 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
           leading={continueWatchingRow}
         />
       )}
-      {!browsing && continueWatchingRow}
       {!browsing && (
         <div className="browse-toolbar">
           {kindSwitch}

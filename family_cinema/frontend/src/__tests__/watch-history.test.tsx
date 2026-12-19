@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, waitFor, within } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { item, mount, receiver, screen, settings } from "./fixture";
+import { item, mount, movie, receiver, screen, settings } from "./fixture";
 
 const partial = {
   ref: item.ref, status: "partial", position: 60, duration: 600,
@@ -124,12 +124,22 @@ it.each([false, true])("offers Flixtor for an older movie checkpoint (local copy
   expect(calls.some(call => call.path === "playback/start")).toBe(false);
 });
 
-it("resumes the exact Plex episode from Continue watching", async () => {
+it("shows Continue watching as posters and resumes the exact Plex episode from its title page", async () => {
   const ref = { series: { kind: "tv", tmdb_id: 42 }, season: 1, episode: 2 };
+  const series = { ...movie, ref: ref.series, title: "Fixture series", seasons: [{ season: 1, name: "Season 1" }],
+    poster_url: "https://image.tmdb.org/t/p/w500/series.jpg" };
   const calls = mount("/", path => {
-    if (path === "progress/history?status=partial&limit=6") {
-      return { items: [{ ...partial, ref, title: "Fixture series", source: "plex" }], next_cursor: null };
-    }
+    if (path === "progress/history?status=partial&limit=20") return { items: [
+      { ...partial, ref, title: "Fixture series", source: "plex" },
+      { ...partial, ref: { ...ref, episode: 1 }, title: "Fixture series", source: "plex" },
+      partial,
+    ], next_cursor: null };
+    if (path === "titles/tv/42") return series;
+    if (path === "titles/tv/42/seasons/1") return [
+      { ref: { ...ref, episode: 1 }, title: "Pilot", overview: "", runtime_minutes: 30 },
+      { ref, title: "Second", overview: "", runtime_minutes: 30 },
+    ];
+    if (path.startsWith("progress?")) return { status: "partial", position: 60, duration: 600, source: "plex" };
     if (path === "plex/title/tv/42/1/2") return { status: "found", matches: [
       { url: "https://app.plex.tv/desktop/#!/server/demo/details?key=%2Flibrary%2Fmetadata%2F83", server: "Fixture" },
     ] };
@@ -137,12 +147,23 @@ it("resumes the exact Plex episode from Continue watching", async () => {
     if (path === "settings") return { ...settings, preferred_receiver: receiver };
     if (path === "plex/cast") return launch;
   });
-  const shelf = within(await screen.findByRole("region", { name: "Continue watching" }));
-  fireEvent.click(shelf.getByRole("button", { name: "Resume Fixture series · S1 E2" }));
-  const dialog = within(screen.getByRole("dialog"));
+  const shelf = within(await screen.findByRole("region", { name: "Continue watching" }, { timeout: 3000 }));
+  // One card per title, newest episode first, with no Resume button of its own.
+  const links = await shelf.findAllByRole("link", { name: /^Fixture/ });
+  expect(links.map(link => link.getAttribute("aria-label"))).toEqual([
+    "Fixture series · S1 E2 · 9:00 left", "Fixture movie · 9:00 left",
+  ]);
+  expect(shelf.queryByRole("button", { name: /^Resume/ })).toBeNull();
+  await waitFor(() => expect(links[0].querySelector("img")?.getAttribute("src"))
+    .toBe("https://image.tmdb.org/t/p/w500/series.jpg"));
+  expect(links[0].getAttribute("href")).toMatch(/\/title\/tv\/42\?season=1&episode=2$/);
+  expect(shelf.getByRole("link", { name: "View watch history" })).toBeTruthy();
+
+  fireEvent.click(links[0]);
+  fireEvent.click(await screen.findByRole("button", { name: "Resume on TV" }, { timeout: 3000 }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByRole("heading", { name: "Resume Fixture series · S1 E2" })).toBeTruthy();
   await dialog.findByRole("option", { name: /Lounge TV/ });
-  expect(dialog.getByRole("link", { name: "Choose another way to watch" }).getAttribute("href"))
-    .toMatch(/\/title\/tv\/\d+\?season=1&episode=2$/);
   fireEvent.click(dialog.getByRole("button", { name: "Resume on Plex" }));
   await screen.findByRole("heading", { name: "Now Playing" });
   expect(JSON.parse(String(calls.find(call => call.path === "plex/cast")?.init.body))).toMatchObject({

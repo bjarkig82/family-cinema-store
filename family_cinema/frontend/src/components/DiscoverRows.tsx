@@ -121,14 +121,14 @@ function RowCard({ title, row }: { title: Title; row: string }) {
 
 type RowResource = { data?: Catalogue; error?: string; loading: boolean; reload: () => void };
 
-function Row({ preset, resource, onSeeAll, onSettled, rowRef }: {
-  preset: RowPreset;
-  resource: RowResource;
-  onSeeAll: (preset: RowPreset) => void;
-  onSettled: (label: string, settled: boolean) => void;
-  rowRef?: Ref<HTMLElement>;
+/** A sideways strip of row cards, with arrows that hide at either end. */
+export function RowStrip({ label, count, busy = false, children }: {
+  label: string;
+  /** How many cards the strip holds, so the arrows re-measure when it changes. */
+  count: number;
+  busy?: boolean;
+  children: ReactNode;
 }) {
-  const heading = useId();
   const strip = useRef<HTMLUListElement>(null);
   const [edges, setEdges] = useState({ start: true, end: false });
   const measure = useCallback(() => {
@@ -138,20 +138,41 @@ function Row({ preset, resource, onSeeAll, onSettled, rowRef }: {
     const end = element.scrollLeft + element.clientWidth >= element.scrollWidth - 1;
     setEdges(old => old.start === start && old.end === end ? old : { start, end });
   }, []);
-  const settled = !resource.loading;
-  const { label } = preset;
-  useEffect(() => onSettled(label, settled), [label, settled, onSettled]);
-  const items = resource.data?.items ?? [];
   useEffect(() => {
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [measure, items.length]);
-  if (resource.data && !items.length) return null;
+  }, [measure, count]);
   const scroll = (direction: number) => {
     const element = strip.current;
     element?.scrollBy?.({ left: direction * element.clientWidth * 0.9, behavior: "smooth" });
   };
+  return (
+    <div className="discover-row-viewport">
+      <button type="button" className="row-arrow previous" aria-label={"Scroll " + label + " back"}
+        hidden={edges.start} onClick={() => scroll(-1)}>‹</button>
+      <ul className="discover-row-strip" ref={strip} aria-busy={busy} onScroll={measure}>
+        {children}
+      </ul>
+      <button type="button" className="row-arrow next" aria-label={"Scroll " + label + " forward"}
+        hidden={edges.end} onClick={() => scroll(1)}>›</button>
+    </div>
+  );
+}
+
+function Row({ preset, resource, onSeeAll, onSettled, rowRef }: {
+  preset: RowPreset;
+  resource: RowResource;
+  onSeeAll: (preset: RowPreset) => void;
+  onSettled: (label: string, settled: boolean) => void;
+  rowRef?: Ref<HTMLElement>;
+}) {
+  const heading = useId();
+  const settled = !resource.loading;
+  const { label } = preset;
+  useEffect(() => onSettled(label, settled), [label, settled, onSettled]);
+  const items = resource.data?.items ?? [];
+  if (resource.data && !items.length) return null;
   return (
     <section className="discover-row" aria-labelledby={heading} ref={rowRef}>
       <div className="discover-row-head">
@@ -162,17 +183,11 @@ function Row({ preset, resource, onSeeAll, onSettled, rowRef }: {
       </div>
       <Notice message={resource.error} retry={resource.reload} />
       {!resource.error && (
-        <div className="discover-row-viewport">
-          <button type="button" className="row-arrow previous" aria-label={"Scroll " + label + " back"}
-            hidden={edges.start} onClick={() => scroll(-1)}>‹</button>
-          <ul className="discover-row-strip" ref={strip} aria-busy={resource.loading} onScroll={measure}>
-            {resource.data
-              ? items.map(title => <RowCard key={titlePath(title.ref)} title={title} row={label} />)
-              : Array.from({ length: 7 }, (_, index) => <li key={index} className="row-card placeholder" aria-hidden="true" />)}
-          </ul>
-          <button type="button" className="row-arrow next" aria-label={"Scroll " + label + " forward"}
-            hidden={edges.end} onClick={() => scroll(1)}>›</button>
-        </div>
+        <RowStrip label={label} count={items.length} busy={resource.loading}>
+          {resource.data
+            ? items.map(title => <RowCard key={titlePath(title.ref)} title={title} row={label} />)
+            : Array.from({ length: 7 }, (_, index) => <li key={index} className="row-card placeholder" aria-hidden="true" />)}
+        </RowStrip>
       )}
     </section>
   );
@@ -226,8 +241,8 @@ export default function DiscoverRows({ kind, limits, seen, onSeen, onSeeAll, too
       {hero && <Hero key={titlePath(hero.ref)} title={hero}
         onArtworkError={() => setBrokenArt(old => [...old, hero.backdrop_url!])} />}
       {toolbar}
-      {leading}
       <div className="discover-rows">
+        {leading}
         <Row preset={popular} resource={featured} onSeeAll={onSeeAll} onSettled={onSettled} />
         {rest.map(preset => (
           <LazyRow key={kind + ":" + preset.label} kind={kind} preset={preset} limits={limits}

@@ -211,18 +211,3 @@ export function WatchHistoryEntries({ entries, preferred }: {
     </>
   );
 }
-
-export function ContinueWatching({ entries, preferred }: {
-  entries: WatchHistoryEntry[];
-  preferred?: ReceiverSelection | null;
-}) {
-  return (
-    <section className="continue-watching" aria-labelledby="continue-watching-title">
-      <div className="history-heading">
-        <h2 id="continue-watching-title"><Icon name="history" /> Continue watching</h2>
-        <Link to="/history">View watch history</Link>
-      </div>
-      <WatchHistoryEntries entries={entries} preferred={preferred} />
-    </section>
-  );
-}

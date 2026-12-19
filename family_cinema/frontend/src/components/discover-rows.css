@@ -199,6 +199,38 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.row-card-meta {
+  margin-top: -4px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.78rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.continue-card-art {
+  position: relative;
+  display: block;
+}
+.continue-card-art .artwork {
+  display: block;
+}
+.continue-card-art .artwork.loading {
+  background: linear-gradient(100deg, var(--panel-alt) 30%, var(--rail) 50%, var(--panel-alt) 70%) 0 0 / 300% 100%;
+  animation: row-shimmer 1.4s linear infinite;
+}
+.continue-card-progress {
+  position: absolute;
+  inset: auto 8px 8px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 0.35);
+}
+.continue-card-progress span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
 .row-card-link:focus-visible {
   outline: none;
 }
@@ -250,7 +282,8 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .row-card.placeholder {
+  .row-card.placeholder,
+  .continue-card-art .artwork.loading {
     animation: none;
   }
 }

@@ -1,7 +1,3 @@
-.continue-watching {
-  margin-bottom: 20px;
-}
-
 .history-heading {
   display: flex;
   justify-content: space-between;
@@ -71,10 +67,4 @@
 
 .resume-dialog select {
   max-width: 100%;
-}
-
-@media (min-width: 900px) {
-  .continue-watching .watch-history-list {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
