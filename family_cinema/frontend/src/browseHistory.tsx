@@ -145,5 +145,7 @@ export function useRestoreBrowsePosition(ready: boolean) {
     const root = scrollRoot();
     root.scrollTop = link ? root.scrollTop + link.getBoundingClientRect().top - position.top : position.scroll;
     link?.focus({ preventScroll: true });
+    // A card deep in a sideways row: bring it back into its row without moving the page.
+    link?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [position, ready]);
 }

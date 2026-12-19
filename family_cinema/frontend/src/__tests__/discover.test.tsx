@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
-import { mount, movie, screen, settings } from "./fixture";
+import { mount, movie, openDiscoverGrid, screen, settings } from "./fixture";
 it("filters a typed catalogue and opens details from a card", async () => {
   const calls = mount("/", (path) => path === "settings"
     ? { ...settings, common_sense_media: { status: "ready", has_editorial_ages: true } }
@@ -12,6 +12,7 @@ it("filters a typed catalogue and opens details from a card", async () => {
       source_url: "https://www.metacritic.com/search/Test%20movie/",
     },
   ] : undefined);
+  await openDiscoverGrid();
   await screen.findByRole("link", { name: /Test movie/ });
   fireEvent.click(screen.getByRole("button", { name: "TV Shows" }));
   fireEvent.click(screen.getByText("More filters", { selector: "summary" }));
@@ -97,6 +98,7 @@ it("checks search results progressively, toggles paid offers locally, and refres
       ] };
     }
   });
+  await openDiscoverGrid();
   await screen.findByRole("link", { name: /Test movie/ });
   expect(calls.some(call => call.path === "discover/availability")).toBe(false);
   fireEvent.change(screen.getByRole("searchbox", { name: "Search titles" }), { target: { value: "movie" } });

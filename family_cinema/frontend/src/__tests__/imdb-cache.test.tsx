@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
 import { fireEvent, waitFor, within } from "@testing-library/react";
-import { mount, movie, screen } from "./fixture";
+import { mount, movie, screen, openDiscoverGrid } from "./fixture";
 
 const path = "settings/imdb-cache";
 const admin = { id: "mock", name: "Demo provider", status: "disconnected", can_manage: true };
@@ -57,6 +57,7 @@ it("does not request the admin dataset endpoint for a viewer", async () => {
 
 it.each(["/", "/title/movie/42"])("credits the dataset where its rating is displayed at %s", async route => {
   mount(route, url => url.endsWith("/ratings") ? [datasetRating] : undefined);
+  if (route === "/") await openDiscoverGrid();
   const badge = await screen.findByRole("link", { name: "IMDb 7.4/10" });
   expect(badge.getAttribute("href")).toBe(datasetRating.source_url);
   expect(await screen.findByText(notice)).toBeTruthy();

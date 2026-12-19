@@ -31,7 +31,7 @@ const titles = names.map((title, index) => ({
   source_url: `https://www.themoviedb.org/movie/${101 + index}`,
 }));
 
-async function openDiscover(page: Page) {
+async function openDiscover(page: Page, { grid = true } = {}) {
   const catalogueRequests: string[] = [];
   await page.route("https://image.tmdb.org/**", route => route.fulfill({
     contentType: "image/svg+xml",
@@ -102,9 +102,11 @@ async function openDiscover(page: Page) {
   });
   await page.goto(root);
   await expect(page.getByRole("heading", { name: "Discover", exact: true })).toBeVisible();
+  await page.evaluate(async () => { await document.fonts.ready; });
+  if (!grid) return catalogueRequests;
+  await page.getByRole("button", { name: "See all Popular now" }).click();
   await expect(page.locator(".discover-card")).toHaveCount(titles.length);
   await expect(page.locator(".discover-rating.unavailable")).toHaveCount(1);
-  await page.evaluate(async () => { await document.fonts.ready; });
   return catalogueRequests;
 }
 
@@ -203,7 +205,52 @@ test("Discover restores search results with app Back and browser Back", async ({
 
   await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Discover" }).click();
   await expect(page.getByRole("searchbox", { name: "Search titles" })).toHaveValue("");
-  await expect(page.locator(".discover-card")).toHaveCount(titles.length);
+  await expect(page.getByRole("region", { name: "Featured title" })).toBeVisible();
+  await expect(page.locator(".discover-card")).toHaveCount(0);
+});
+
+test("Discover opens on a featured title and sideways rows that load lazily and restore focus on Back", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const catalogueRequests = await openDiscover(page, { grid: false });
+  const hero = page.getByRole("region", { name: "Featured title" });
+  await expect(hero.getByRole("heading", { name: names[0], exact: true })).toBeVisible();
+  await expect(hero.getByRole("link", { name: "Details" })).toBeVisible();
+  const popular = page.getByRole("region", { name: "Popular now" });
+  await expect(popular.getByRole("link", { name: /\(2024\)$/ })).toHaveCount(titles.length);
+  await expect(page.locator(".discover-rating")).toHaveCount(0);
+  await expectNoHorizontalOverflow(page);
+
+  const strip = popular.locator(".discover-row-strip");
+  await popular.getByRole("button", { name: "Scroll Popular now forward" }).click();
+  await expect.poll(() => strip.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+  const card = popular.getByRole("link", { name: "Meadowbrook Summer (2024)", exact: true });
+  await card.focus();
+  const preview = popular.locator(".row-card", { has: page.getByRole("link", { name: "Meadowbrook Summer (2024)" }) });
+  await expect(preview.getByRole("img", { name: "IMDb 8.3/10", exact: true })).toBeVisible();
+  await expect(preview.getByText("Information courtesy of IMDb (https://www.imdb.com). Used with permission.")).toBeVisible();
+
+  const documentary = page.getByRole("region", { name: "Documentary" });
+  await documentary.scrollIntoViewIfNeeded();
+  await expect(documentary.getByRole("link", { name: /\(2024\)$/ })).toHaveCount(titles.length);
+  expect(catalogueRequests.some(query => new URLSearchParams(query).getAll("genres").join() === "99")).toBe(true);
+
+  await popular.scrollIntoViewIfNeeded();
+  await card.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Meadowbrook Summer", level: 1 })).toBeVisible();
+  await page.goBack();
+  await expect(card).toBeFocused();
+  await expect(card).toBeInViewport({ ratio: 0.5 });
+
+  // A pointer on the poster opens the title even while its scores cover the middle.
+  await strip.evaluate(element => { element.scrollLeft = 0; });
+  await expect(popular.getByRole("button", { name: "Scroll Popular now back" })).toBeHidden();
+  const first = popular.getByRole("link", { name: "The Lantern Trail (2024)", exact: true });
+  await first.hover();
+  await expect(popular.locator(".row-card", { has: page.getByRole("link", { name: "The Lantern Trail (2024)", exact: true }) })
+    .locator(".row-card-preview")).toBeVisible();
+  await first.click();
+  await expect(page.getByRole("heading", { name: "The Lantern Trail", level: 1 })).toBeVisible();
 });
 
 test("Back restores a later sorted and filtered page after the catalogue loads", async ({ page }) => {
@@ -303,8 +350,8 @@ for (const width of [1665, 390]) {
     await rating.selectOption("G");
     await expect(page.getByText("Page 1 of 2")).toBeVisible();
     await page.getByRole("button", { name: "Clear all" }).click();
-    await expect(page.getByRole("combobox", { name: "Sort" })).toHaveValue("popularity.desc");
-    await expect(page.locator(".discover-card")).toHaveCount(titles.length);
+    await expect(page.getByRole("region", { name: "Popular now" })).toBeVisible();
+    await expect(page.locator(".discover-card")).toHaveCount(0);
     await expect(activeFilters).toHaveCount(0);
     await expectNoHorizontalOverflow(page);
     expect(new URL(page.url()).pathname).toBe(root);

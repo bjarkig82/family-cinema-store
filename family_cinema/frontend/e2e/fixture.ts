@@ -2,6 +2,12 @@ import { test as base, expect } from "@playwright/test";
 
 export { expect, type Page } from "@playwright/test";
 
+/** Discover opens on browse rows; this opens the full Popular now grid with its filters and scored cards. */
+export async function openDiscoverGrid(page: import("@playwright/test").Page) {
+  await page.getByRole("button", { name: "See all Popular now" }).click();
+  await expect(page.getByRole("button", { name: "Back to browse" })).toBeVisible();
+}
+
 // Keep browser tests offline while checking what the configured Credits image sends.
 export const test = base.extend({
   context: async ({ context }, use) => {

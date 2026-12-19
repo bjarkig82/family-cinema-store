@@ -4,6 +4,9 @@ import { type Rating, type Title, titlePath } from "../types";
 import { useResource } from "../api/useResource";
 import RatingBadges from "./RatingBadges";
 import { Icon } from "./ui";
+export function isTmdbImage(url?: string | null): url is string {
+  return !!url && /^https:\/\/image\.tmdb\.org\/t\/p\/(w500|w780)\/[\w-]+\.[A-Za-z0-9]+$/.test(url);
+}
 export function Artwork({
   title,
   large = false,
@@ -17,13 +20,7 @@ export function Artwork({
     large || portrait
       ? [title.poster_url, title.backdrop_url]
       : [title.backdrop_url, title.poster_url]
-  ).filter(
-    (url): url is string =>
-      !!url &&
-      /^https:\/\/image\.tmdb\.org\/t\/p\/(w500|w780)\/[\w-]+\.[A-Za-z0-9]+$/.test(
-        url,
-      ),
-  );
+  ).filter(isTmdbImage);
   const [failed, setFailed] = useState<string[]>([]);
   const src = options.find((url) => !failed.includes(url));
   return (

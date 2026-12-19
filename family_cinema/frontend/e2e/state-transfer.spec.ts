@@ -33,7 +33,7 @@ test("an administrator transfers household state between installations after loc
   await expect(page.getByText("Settings saved.", { exact: true })).toBeVisible();
   const nav = page.getByRole("navigation");
   await nav.getByRole("link", { name: "Discover" }).click();
-  await page.getByRole("link", { name: "Shared Name (2001)" }).click();
+  await page.getByRole("link", { name: "Shared Name (2001)" }).first().click();
   await page.getByRole("button", { name: "Add to Watchlist" }).click();
   await expect(page.getByRole("button", { name: "Remove from Watchlist" })).toBeVisible();
   await nav.getByRole("link", { name: "Settings", exact: true }).click();
@@ -79,5 +79,5 @@ test("an administrator transfers household state between installations after loc
   await expect(target.getByRole("link", { name: /Shared Name/ })).toBeVisible();
   // A new catalogue request can succeed only with the destination's own fixture key.
   await targetNav.getByRole("link", { name: "Discover" }).click();
-  await expect(target.getByRole("link", { name: "Shared Name (2020)" })).toBeVisible();
+  await expect(target.getByRole("link", { name: "Shared Name (2020)" }).first()).toBeVisible();
 });

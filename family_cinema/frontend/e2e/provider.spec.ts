@@ -7,7 +7,7 @@ test("an administrator saves the demo clip, disconnects, and casts the local cop
   })).ok()).toBe(true);
 
   await page.goto(base);
-  await page.getByRole("link", { name: "Shared Name (2001)" }).click();
+  await page.getByRole("link", { name: "Shared Name (2001)" }).first().click();
   await page.getByText("Viewing options & download sources", { exact: true }).click();
   await page.getByRole("button", { name: "Check availability" }).click();
   const source = page.getByRole("region", { name: "Demo provider" });
@@ -22,7 +22,7 @@ test("an administrator saves the demo clip, disconnects, and casts the local cop
   expect(await connect.json()).toMatchObject({ status: "connected" });
 
   await nav.getByRole("link", { name: "Discover" }).click();
-  await page.getByRole("link", { name: "Shared Name (2001)" }).click();
+  await page.getByRole("link", { name: "Shared Name (2001)" }).first().click();
   await page.getByText("Viewing options & download sources", { exact: true }).click();
   await page.getByRole("button", { name: "Check availability" }).click();
   await source.getByRole("button", { name: "Save for later" }).click();

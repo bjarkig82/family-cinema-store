@@ -1,4 +1,4 @@
-import { expect, test } from "./fixture";
+import { expect, openDiscoverGrid, test } from "./fixture";
 
 test("filters Discover search pages and rechecks hidden provider offers through Ingress", async ({ page, request }) => {
   const base = "/api/hassio_ingress/discover-availability-fixture/";
@@ -11,6 +11,7 @@ test("filters Discover search pages and rechecks hidden provider offers through 
   })).ok()).toBe(true);
 
   await page.goto(base);
+  await openDiscoverGrid(page);
   const available = page.getByRole("checkbox", { name: "Available to watch" });
   const paid = page.getByRole("checkbox", { name: "Include rentals and purchases" });
   const subscriptionTitle = page.locator('a[href="#/title/movie/41"]');

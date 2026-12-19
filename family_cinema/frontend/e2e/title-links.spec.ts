@@ -25,7 +25,7 @@ test("a title survives a Home Assistant refresh and opens from a shared link", a
   const cinema = await mockPanel(page);
   await page.goto(panel + "?existing=1");
   await expect(page).toHaveTitle("Home Assistant");
-  await cinema.getByRole("link", { name: "Shared Name (2001)" }).click();
+  await cinema.getByRole("link", { name: "Shared Name (2001)" }).first().click();
   const title = cinema.getByRole("heading", { name: "Shared Name", level: 1 });
   await expect(title).toBeVisible();
   await expect(page).toHaveURL(/existing=1&family_cinema_title=%2Ftitle%2Fmovie%2F41$/);
@@ -37,7 +37,8 @@ test("a title survives a Home Assistant refresh and opens from a shared link", a
   await expect(title).toBeVisible();
   await expect(page).toHaveURL(/family_cinema_title=/);
   await cinema.getByRole("link", { name: "Back to Discover" }).click();
-  await expect(cinema.getByRole("link", { name: "Shared Name (2001)" })).toBeFocused();
+  await expect(cinema.getByRole("region", { name: "Popular now" })
+    .getByRole("link", { name: "Shared Name (2001)" })).toBeFocused();
   await expect(page).toHaveURL(/\?existing=1$/);
   await page.goForward();
   await expect(title).toBeVisible();
@@ -115,7 +116,7 @@ test("title Back returns to Continue Watching, Watchlist, Watch history, Local l
   await expect(continueLink).toBeFocused();
 
   await nav.getByRole("link", { name: "Watchlist" }).click();
-  await cinema.getByRole("link", { name: "Shared Name (2001)" }).click();
+  await cinema.getByRole("link", { name: "Shared Name (2001)" }).first().click();
   await expect(title).toBeVisible();
   saved = false;
   await cinema.getByRole("link", { name: "Back", exact: true }).click();
@@ -151,7 +152,7 @@ test("title Back returns to Continue Watching, Watchlist, Watch history, Local l
   await nav.getByRole("link", { name: "Now Playing" }).click();
   const receiver = cinema.getByRole("combobox", { name: "Playback target" });
   await receiver.selectOption("current");
-  await cinema.getByRole("link", { name: "Shared Name (2001)" }).click();
+  await cinema.getByRole("link", { name: "Shared Name (2001)" }).first().click();
   await expect(title).toBeVisible();
   await cinema.getByRole("link", { name: "Back", exact: true }).click();
   await expect(receiver).toHaveValue("current");

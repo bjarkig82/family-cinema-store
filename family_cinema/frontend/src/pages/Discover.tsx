@@ -5,6 +5,7 @@ import { useResource } from "../api/useResource";
 import { useBrowseState, useRestoreBrowsePosition } from "../browseHistory";
 import { refKey, type Catalogue, type CertificationOptions, type Kind, type LanguageOption, type ReceiverSelection, type WatchHistoryPage } from "../types";
 import DiscoverGrid from "../components/DiscoverGrid";
+import DiscoverRows, { rowPresets, type RowPreset } from "../components/DiscoverRows";
 import { ContinueWatching } from "../components/WatchHistoryEntries";
 import "./discover.css";
 import AgeFilter from "../components/AgeFilter";
@@ -116,9 +117,11 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
   ageFilterAvailable?: boolean;
   preferred?: ReceiverSelection | null;
 }) {
-  const [{ kind, filters, search, page, moreFiltersOpen, loadLanguages }, setBrowse] = useBrowseState({
-    kind: "movie" as Kind, filters: initial, search: "", page: 1, moreFiltersOpen: false, loadLanguages: false,
-  });
+  const [{ kind, filters, search, page, moreFiltersOpen, loadLanguages, seeAll, filtersOpen, seenRows }, setBrowse] =
+    useBrowseState({
+      kind: "movie" as Kind, filters: initial, search: "", page: 1, moreFiltersOpen: false, loadLanguages: false,
+      seeAll: "", filtersOpen: false, seenRows: [] as string[],
+    });
   const change = (values: Partial<typeof initial>) => {
     setBrowse(old => ({ ...old, filters: { ...old.filters, ...values }, page: 1 }));
   };
@@ -168,10 +171,27 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
     : invalidRuntime ? "Enter a valid runtime in whole minutes."
     : invalidScore ? "Enter a score within the selected source’s scale." : "";
   const waitingForRating = Boolean(filters.certification) && certifications.loading;
-  const list = useResource<Catalogue>(configured === true && !validation && !waitingForRating ? "catalogue?" + query : null);
-  useRestoreBrowsePosition(!list.loading && !continueWatching.loading && !certifications.loading &&
-    (!moreFiltersOpen || !languages.loading));
-  const title = filters.q
+  // Rows are the default; search, a row's "See all", or any filter beyond the household limits shows the grid.
+  const browsing = !textQuery && !seeAll && !filters.genres.length && !filters.fromYear && !filters.toYear &&
+    !filters.language && !filters.runtime && !filters.score && !filters.sort && !filters.availableToWatch;
+  const list = useResource<Catalogue>(configured === true && !browsing && !validation && !waitingForRating
+    ? "catalogue?" + query : null);
+  const ready = !continueWatching.loading && !certifications.loading && (!moreFiltersOpen || !languages.loading);
+  useRestoreBrowsePosition(!browsing && !list.loading && ready);
+  const openedRow = rowPresets(kind, new Date().getFullYear()).find(preset => preset.label === seeAll);
+  const showingRow = openedRow && !textQuery && openedRow.genres.join() === filters.genres.join() &&
+    openedRow.fromYear === filters.fromYear && openedRow.sort === filters.sort;
+  const openRow = (preset: RowPreset) => setBrowse(old => ({
+    ...old, seeAll: preset.label, page: 1,
+    filters: { ...old.filters, sort: preset.sort, genres: preset.genres, fromYear: preset.fromYear },
+  }));
+  const backToBrowse = () => setBrowse(old => ({
+    ...old, search: "", seeAll: "", page: 1,
+    filters: { ...initial, certification: old.filters.certification, age: old.filters.age },
+  }));
+  const title = showingRow
+    ? openedRow.label
+    : filters.q
     ? "Search results"
     : sort.startsWith("release_date")
       ? "By release date"
@@ -191,6 +211,182 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
     filters.availableToWatch ? "Available to watch" : "",
     filters.availableToWatch && filters.includePaid ? "Rentals and purchases included" : "",
   ].filter(Boolean);
+  const rowLimits = {
+    max_certification: selectedCertification,
+    max_age: ageFilterAvailable ? filters.age : "",
+  };
+  const continueWatchingRow = !!continueWatching.data?.items.length &&
+    <ContinueWatching entries={continueWatching.data.items} preferred={preferred} />;
+  const kindSwitch = (
+    <div className="segmented">
+      {(["movie", "tv"] as const).map((k) => (
+        <button
+          className={k === kind ? "primary" : ""}
+          key={k}
+          aria-pressed={k === kind}
+          onClick={() => {
+            if (k === kind) return;
+            setBrowse(old => ({
+              ...old, kind: k, page: 1,
+              filters: { ...old.filters, genres: [], certification: "", runtime: "" },
+            }));
+          }}
+        >
+          <Icon name={k === "movie" ? "film" : "tv"} />
+          {k === "movie" ? "Movies" : "TV Shows"}
+        </button>
+      ))}
+    </div>
+  );
+  const filterControls = (
+    <>
+      <div className="filters">
+        <label>
+          Maximum content rating{region ? ` (${region})` : ""}
+          <select
+            value={selectedCertification}
+            disabled={certificationOptions.length === 0}
+            onChange={(e) => change({ certification: e.target.value })}
+          >
+            <option value="">{certifications.loading ? "Loading ratings…" : "Any content rating"}</option>
+            {certificationOptions.map(({ label }) => (
+              <option key={label} value={label}>{label} or lower</option>
+            ))}
+          </select>
+        </label>
+        <AgeFilter available={ageFilterAvailable} value={filters.age} onChange={(age) => change({ age })} />
+        <label>
+          Sort
+          <select
+            value={filters.sort || (textQuery ? "" : "popularity.desc")}
+            onChange={(e) => change({ sort: e.target.value })}
+          >
+            {textQuery && <option value="">Relevance</option>}
+            <option value="popularity.desc">Popular</option>
+            <option value="release_date.desc">Newest first</option>
+            <option value="release_date.asc">Oldest first</option>
+            <option value="vote_average.desc">TMDB score</option>
+          </select>
+        </label>
+      </div>
+      {configured && (
+        <div className="discover-availability-controls">
+          <label>
+            <input
+              type="checkbox"
+              checked={filters.availableToWatch}
+              onChange={e => {
+                const availableToWatch = e.target.checked;
+                setBrowse(old => ({ ...old, filters: { ...old.filters, availableToWatch } }));
+              }}
+            />
+            Available to watch
+          </label>
+          {filters.availableToWatch && (
+            <label>
+              <input
+                type="checkbox"
+                checked={filters.includePaid}
+                onChange={e => {
+                  const includePaid = e.target.checked;
+                  setBrowse(old => ({ ...old, filters: { ...old.filters, includePaid } }));
+                }}
+              />
+              Include rentals and purchases
+            </label>
+          )}
+        </div>
+      )}
+      <details className="more-filters" open={moreFiltersOpen} onToggle={e => {
+        const open = e.currentTarget.open;
+        setBrowse(old => old.moreFiltersOpen === open ? old
+          : { ...old, moreFiltersOpen: open, loadLanguages: old.loadLanguages || open });
+      }}>
+        <summary>
+          <Icon name="sliders" />
+          More filters
+        </summary>
+        <div className="form-fields">
+          <fieldset className="discover-genres">
+            <legend>Genres (match any)</legend>
+            <div className="discover-genre-options">
+              {choices.map(([id, name]) => (
+                <label key={id}>
+                  <input
+                    type="checkbox"
+                    checked={filters.genres.includes(id)}
+                    onChange={(e) => change({ genres: e.target.checked
+                      ? [...filters.genres, id]
+                      : filters.genres.filter((genre) => genre !== id) })}
+                  />
+                  {name}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <label>
+            From year
+            <input
+              type="number"
+              min="1000"
+              max="9999"
+              value={filters.fromYear}
+              onChange={(e) => change({ fromYear: e.target.value })}
+            />
+          </label>
+          <label>
+            Through year
+            <input
+              type="number"
+              min="1000"
+              max="9999"
+              value={filters.toYear}
+              onChange={(e) => change({ toYear: e.target.value })}
+            />
+          </label>
+          <label>
+            Original language
+            <select value={filters.language} disabled={!languages.data?.length}
+              onChange={(e) => change({ language: e.target.value })}>
+              <option value="">{languages.loading ? "Loading languages…" : "Any language"}</option>
+              {languages.data?.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
+            </select>
+          </label>
+          {languages.error && <Notice message="Original language options could not be loaded." retry={languages.reload} />}
+          {kind === "movie" && (
+            <label>
+              Maximum runtime (minutes)
+              <input type="number" min="1" max="2147483647" value={filters.runtime}
+                onChange={(e) => change({ runtime: e.target.value })} />
+            </label>
+          )}
+          <label>
+            Score source
+            <select
+              value={filters.source}
+              onChange={(e) => change({ source: e.target.value, score: "" })}
+            >
+              <option value="imdb">IMDb</option>
+              <option value="rotten_tomatoes_critic">RT critics</option>
+              <option value="rotten_tomatoes_audience">RT audience</option>
+            </select>
+          </label>
+          <label>
+            Minimum score
+            <input
+              type="number"
+              min="0"
+              max={filters.source === "imdb" ? 10 : 100}
+              step="0.1"
+              placeholder="Any score"
+              value={filters.score}
+              onChange={(e) => change({ score: e.target.value })}
+            />
+          </label>
+        </div>
+      </details>
+    </>
+  );
   return (
     <section className="discover-page">
       <div className="discover-header">
@@ -213,194 +409,62 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
           />
         </div>
       </div>
-      {!!continueWatching.data?.items.length && <ContinueWatching entries={continueWatching.data.items} preferred={preferred} />}
-      <div className="browse-toolbar">
-        <div className="segmented">
-          {(["movie", "tv"] as const).map((k) => (
-            <button
-              className={k === kind ? "primary" : ""}
-              key={k}
-              aria-pressed={k === kind}
-              onClick={() => {
-                if (k === kind) return;
-                setBrowse(old => ({
-                  ...old, kind: k, page: 1,
-                  filters: { ...old.filters, genres: [], certification: "", runtime: "" },
-                }));
-              }}
-            >
-              <Icon name={k === "movie" ? "film" : "tv"} />
-              {k === "movie" ? "Movies" : "TV Shows"}
-            </button>
-          ))}
+      {configured && browsing && !waitingForRating && (
+        <DiscoverRows kind={kind} limits={rowLimits} seen={seenRows} ready={ready} onSeeAll={openRow}
+          onSeen={label => setBrowse(old => old.seenRows.includes(label) ? old
+            : { ...old, seenRows: [...old.seenRows, label] })}
+          toolbar={
+            <div className="browse-toolbar discover-rows-toolbar">
+              {kindSwitch}
+              <button type="button" aria-expanded={filtersOpen} aria-controls="discover-filters"
+                className={filtersOpen ? "active" : ""}
+                onClick={() => setBrowse(old => ({ ...old, filtersOpen: !old.filtersOpen }))}>
+                <Icon name="sliders" />
+                Filters
+              </button>
+              {filtersOpen && <div className="discover-filter-panel" id="discover-filters">{filterControls}</div>}
+            </div>
+          }
+          leading={continueWatchingRow}
+        />
+      )}
+      {!browsing && continueWatchingRow}
+      {!browsing && (
+        <div className="browse-toolbar">
+          {kindSwitch}
+          {filterControls}
         </div>
-        <div className="filters">
-          <label>
-            Maximum content rating{region ? ` (${region})` : ""}
-            <select
-              value={selectedCertification}
-              disabled={certificationOptions.length === 0}
-              onChange={(e) => change({ certification: e.target.value })}
-            >
-              <option value="">{certifications.loading ? "Loading ratings…" : "Any content rating"}</option>
-              {certificationOptions.map(({ label }) => (
-                <option key={label} value={label}>{label} or lower</option>
-              ))}
-            </select>
-          </label>
-          <AgeFilter available={ageFilterAvailable} value={filters.age} onChange={(age) => change({ age })} />
-          <label>
-            Sort
-            <select
-              value={filters.sort || (textQuery ? "" : "popularity.desc")}
-              onChange={(e) => change({ sort: e.target.value })}
-            >
-              {textQuery && <option value="">Relevance</option>}
-              <option value="popularity.desc">Popular</option>
-              <option value="release_date.desc">Newest first</option>
-              <option value="release_date.asc">Oldest first</option>
-              <option value="vote_average.desc">TMDB score</option>
-            </select>
-          </label>
-        </div>
-        {configured && (
-          <div className="discover-availability-controls">
-            <label>
-              <input
-                type="checkbox"
-                checked={filters.availableToWatch}
-                onChange={e => {
-                  const availableToWatch = e.target.checked;
-                  setBrowse(old => ({ ...old, filters: { ...old.filters, availableToWatch } }));
-                }}
-              />
-              Available to watch
-            </label>
-            {filters.availableToWatch && (
-              <label>
-                <input
-                  type="checkbox"
-                  checked={filters.includePaid}
-                  onChange={e => {
-                    const includePaid = e.target.checked;
-                    setBrowse(old => ({ ...old, filters: { ...old.filters, includePaid } }));
-                  }}
-                />
-                Include rentals and purchases
-              </label>
-            )}
-          </div>
-        )}
-        <details className="more-filters" open={moreFiltersOpen} onToggle={e => {
-          const open = e.currentTarget.open;
-          setBrowse(old => old.moreFiltersOpen === open ? old
-            : { ...old, moreFiltersOpen: open, loadLanguages: old.loadLanguages || open });
-        }}>
-          <summary>
-            <Icon name="sliders" />
-            More filters
-          </summary>
-          <div className="form-fields">
-            <fieldset className="discover-genres">
-              <legend>Genres (match any)</legend>
-              <div className="discover-genre-options">
-                {choices.map(([id, name]) => (
-                  <label key={id}>
-                    <input
-                      type="checkbox"
-                      checked={filters.genres.includes(id)}
-                      onChange={(e) => change({ genres: e.target.checked
-                        ? [...filters.genres, id]
-                        : filters.genres.filter((genre) => genre !== id) })}
-                    />
-                    {name}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            <label>
-              From year
-              <input
-                type="number"
-                min="1000"
-                max="9999"
-                value={filters.fromYear}
-                onChange={(e) => change({ fromYear: e.target.value })}
-              />
-            </label>
-            <label>
-              Through year
-              <input
-                type="number"
-                min="1000"
-                max="9999"
-                value={filters.toYear}
-                onChange={(e) => change({ toYear: e.target.value })}
-              />
-            </label>
-            <label>
-              Original language
-              <select value={filters.language} disabled={!languages.data?.length}
-                onChange={(e) => change({ language: e.target.value })}>
-                <option value="">{languages.loading ? "Loading languages…" : "Any language"}</option>
-                {languages.data?.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
-              </select>
-            </label>
-            {languages.error && <Notice message="Original language options could not be loaded." retry={languages.reload} />}
-            {kind === "movie" && (
-              <label>
-                Maximum runtime (minutes)
-                <input type="number" min="1" max="2147483647" value={filters.runtime}
-                  onChange={(e) => change({ runtime: e.target.value })} />
-              </label>
-            )}
-            <label>
-              Score source
-              <select
-                value={filters.source}
-                onChange={(e) => change({ source: e.target.value, score: "" })}
-              >
-                <option value="imdb">IMDb</option>
-                <option value="rotten_tomatoes_critic">RT critics</option>
-                <option value="rotten_tomatoes_audience">RT audience</option>
-              </select>
-            </label>
-            <label>
-              Minimum score
-              <input
-                type="number"
-                min="0"
-                max={filters.source === "imdb" ? 10 : 100}
-                step="0.1"
-                placeholder="Any score"
-                value={filters.score}
-                onChange={(e) => change({ score: e.target.value })}
-              />
-            </label>
-          </div>
-        </details>
-      </div>
-      {configured && !certifications.loading && certificationOptions.length === 0 && (
+      )}
+      {configured && (!browsing || filtersOpen) && !certifications.loading && certificationOptions.length === 0 && (
         certifications.error
           ? <Notice message="Content rating options could not be loaded." retry={certifications.reload} />
           : region && <p className="hint">Content rating filters are unavailable for {region}.</p>
       )}
-      {(activeFilters.length > 0 || textQuery || filters.sort) && (
+      {!browsing && (activeFilters.length > 0 || textQuery || filters.sort) && (
         <div className="discover-active-filters">
           {activeFilters.length > 0 && (
             <ul aria-label="Active filters">
               {activeFilters.map((filter) => <li key={filter}>{filter}</li>)}
             </ul>
           )}
-          <button type="button" onClick={() => setBrowse(old => ({ ...old, search: "", filters: initial, page: 1 }))}>
+          <button type="button"
+            onClick={() => setBrowse(old => ({ ...old, search: "", seeAll: "", filters: initial, page: 1 }))}>
             Clear all
           </button>
         </div>
       )}
-      <h2 className="section-heading">
-        <Icon name="trend" />
-        {title}
-      </h2>
+      {!browsing && (
+        <div className="discover-grid-heading">
+          <h2 className="section-heading">
+            <Icon name="trend" />
+            {title}
+          </h2>
+          <button type="button" className="quiet" onClick={backToBrowse}>
+            <Icon name="back" />
+            Back to browse
+          </button>
+        </div>
+      )}
       {configured === false ? (
         <Empty icon="film" title="Connect your catalogue">
           <AdminHint viewer="Ask a household admin to add a TMDB credential so you can browse movies and series.">
@@ -409,7 +473,7 @@ export default function Discover({ configured, ageFilterAvailable = false, prefe
           </AdminHint>
         </Empty>
       ) : null}
-      {(configured === undefined || waitingForRating || list.loading) && (
+      {(configured === undefined || (configured && waitingForRating) || list.loading) && (
         <Loading label="Loading catalogue…" />
       )}
       <Notice message={validation} />

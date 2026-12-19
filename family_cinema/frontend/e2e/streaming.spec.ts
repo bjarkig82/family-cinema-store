@@ -167,7 +167,7 @@ test("Watch on TV sends a title or app request only after the household confirms
   await expect(disney).toBeChecked();
 
   await page.getByRole("navigation").getByRole("link", { name: "Discover" }).click();
-  await page.getByRole("link", { name: "Shared Name (2001)" }).click();
+  await page.getByRole("link", { name: "Shared Name (2001)" }).first().click();
   const watch = page.getByRole("button", { name: "Watch on TV", exact: true });
   const choices = page.getByRole("region", { name: "Watch on TV", exact: true });
   await expect(choices).toBeHidden();

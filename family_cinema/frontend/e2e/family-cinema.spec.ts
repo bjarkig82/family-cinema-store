@@ -1,4 +1,4 @@
-import { expect, test } from "./fixture";
+import { expect, test, openDiscoverGrid } from "./fixture";
 
 test("tablet household searches, checks availability and reopens its saved movie through Ingress", async ({
   page,
@@ -16,8 +16,10 @@ test("tablet household searches, checks availability and reopens its saved movie
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("requestfailed", (req) => {
-    // Poster cards cancel their background rating lookups when navigation unmounts them.
-    if (req.failure()?.errorText === "net::ERR_ABORTED" && req.url().endsWith("/ratings")) return;
+    // Poster cards cancel their background rating lookups when navigation unmounts them,
+    // and Discover's browse rows cancel their lookups when a search replaces them.
+    if (req.failure()?.errorText === "net::ERR_ABORTED" &&
+      (req.url().endsWith("/ratings") || new URL(req.url()).pathname.endsWith("/api/catalogue"))) return;
     errors.push(req.url() + " " + req.failure()?.errorText);
   });
   page.on("response", (response) => {
@@ -27,7 +29,7 @@ test("tablet household searches, checks availability and reopens its saved movie
 
   await page.goto(base);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await expect(page.getByRole("link", { name: "Shared Name (2001)" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Shared Name (2001)" }).first()).toBeVisible();
   const search = page.waitForResponse((res) => {
     const url = new URL(res.url());
     return url.pathname === base + "api/catalogue" &&
@@ -195,6 +197,7 @@ test("links available ratings on Discover and refreshes the same title through I
   await page.reload();
   await expect(page.getByRole("link", { name: "RT critics 92%" })).toBeVisible();
   await page.getByRole("link", { name: "Back to Discover" }).click();
+  await openDiscoverGrid(page);
   const card = page.locator("article").filter({ has: page.getByRole("link", { name: "Shared Name (2001)" }) });
   await expect(card.getByRole("link", { name: "Metacritic 79/100" })).toHaveAttribute("href", metacriticURL);
   await expect(card.getByRole("link", { name: "RT critics 92%" })).toHaveAttribute("href", tomatoURL);
@@ -239,6 +242,7 @@ test("shows public guidance and adds partner review ages after setup", async ({ 
   await expect(page.getByRole("link", { name: "Read Screenwise review" })).toBeVisible();
 
   await page.getByRole("link", { name: "Discover", exact: true }).click();
+  await page.getByRole("button", { name: "Filters" }).click();
   const ageFilter = page.getByRole("combobox", { name: "Maximum recommended age" });
   await expect(ageFilter).toBeEnabled();
   const filtered = page.waitForResponse((response) => {
@@ -247,7 +251,7 @@ test("shows public guidance and adds partner review ages after setup", async ({ 
   });
   await ageFilter.selectOption("8");
   expect((await filtered).ok()).toBe(true);
-  await expect(page.getByRole("link", { name: "Shared Name (2001)" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Shared Name (2001)" }).first()).toBeVisible();
   await expect(page.getByRole("link", { name: "Shared Name (2020)" })).toHaveCount(0);
 
   await page.getByRole("link", { name: "Settings" }).click();

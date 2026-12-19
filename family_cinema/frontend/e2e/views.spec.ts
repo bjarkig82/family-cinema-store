@@ -314,10 +314,10 @@ for (const [size, width, height] of [
       }
       await page.goto(apiRoot);
       await expect(
-        page.getByRole("link", { name: /The Lantern Trail/ }),
+        page.getByRole("link", { name: /The Lantern Trail/ }).first(),
       ).toBeVisible();
       await capture("discover");
-      await page.getByRole("link", { name: /The Lantern Trail/ }).click();
+      await page.getByRole("link", { name: /The Lantern Trail/ }).first().click();
       await expect(
         page.getByRole("heading", { name: names[0], exact: true }),
       ).toBeVisible();

@@ -59,6 +59,12 @@ export async function openSourceDetails() {
   const summary = await screen.findByText("Viewing options & download sources", {selector: "summary"});
   if (!summary.closest("details")?.open) fireEvent.click(summary);
 }
+/** Discover opens on browse rows; this opens the full Popular now grid the older tests exercise. */
+export async function openDiscoverGrid() {
+  // The app boots before Discover renders; allow for a loaded test runner.
+  fireEvent.click(await screen.findByRole("button", { name: "See all Popular now" }, { timeout: 3000 }));
+  await screen.findByRole("button", { name: "Back to browse" });
+}
 export function mount(route: string, handler: Handler = () => undefined) {
   window.location.hash = route;
   vi.stubGlobal("matchMedia", () => ({

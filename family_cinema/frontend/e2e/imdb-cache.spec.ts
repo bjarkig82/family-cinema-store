@@ -1,4 +1,4 @@
-import { expect, test } from "./fixture";
+import { expect, test, openDiscoverGrid } from "./fixture";
 
 test("opts into the synthetic dataset, credits its ratings and stops using them when disabled", async ({ page, request, context, baseURL }) => {
   const base = "/api/hassio_ingress/imdb-fixture/";
@@ -16,6 +16,7 @@ test("opts into the synthetic dataset, credits its ratings and stops using them 
   await expect(panel.getByRole("alert")).toHaveText(/requested recently/);
   const nav = page.getByRole("navigation");
   await nav.getByRole("link", { name: "Discover", exact: true }).click();
+  await openDiscoverGrid(page);
   const movie = page.getByRole("link", { name: "Shared Name (2001)" });
   const card = page.locator("article").filter({ has: movie });
   const notice = "Information courtesy of IMDb (https://www.imdb.com). Used with permission.";
@@ -32,7 +33,7 @@ test("opts into the synthetic dataset, credits its ratings and stops using them 
   await panel.getByRole("button", { name: "Disable IMDb cache" }).click();
   await expect(panel.getByRole("status")).toHaveText("Disabled");
   await nav.getByRole("link", { name: "Discover", exact: true }).click();
-  await movie.click();
+  await movie.first().click();
   await expect(page.getByRole("heading", { name: "Shared Name", level: 1 })).toBeVisible();
   await expect(page.getByRole("link", { name: "TMDB 6.5/10" })).toBeVisible();
   await expect(page.getByRole("link", { name: /IMDb 7\.4\/10/ })).toHaveCount(0);

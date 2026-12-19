@@ -57,7 +57,7 @@ describe("Ingress navigation", () => {
     window.history.replaceState({}, "", "/api/hassio_ingress/fake-session/#/");
     try {
       mount("/");
-      fireEvent.click(await screen.findByRole("link", { name: /Test movie/ }));
+      fireEvent.click((await screen.findAllByRole("link", { name: /Test movie/ }))[0]);
       expect(
         await screen.findByRole("heading", { name: "Test movie" }),
       ).toBeTruthy();
