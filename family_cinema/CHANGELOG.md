@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0
+
+- Open **Discover** on a featured popular title and rows to browse, like a streaming service home screen: **Continue watching**, **Popular now**, **New this year**, **Top rated** and genre rows for **Movies** or **TV Shows**. Rows load as you scroll down to them and scroll sideways with arrow buttons.
+- Point at or focus a poster in a row to see its year and scores. Choose **See all** to open a row as the full, paged list.
+- Move Discover's filters behind **Filters**. A content rating or age limit chosen there applies to every row. Searching or setting any other filter shows the results list as before; **Back to browse** or **Clear all** returns to the rows.
+- Only include titles with at least 200 TMDB votes in **Top rated** and the **TMDB score** sort, so titles with a handful of perfect votes no longer fill the top.
+
 ## 0.8.1
 
 - Fix titles showing as not verified after **Refresh availability** on a large or remote Plex library. When the refresh can't finish the Plex sync in time, the rest of the page now answers from the stored copy while the sync finishes in the background.
