@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.1
+
+- Show **Continue watching** on Discover as a row of posters like the other rows, with a progress bar and the time left on each. A series appears once, at its most recent unfinished episode.
+- Choose a poster in **Continue watching** to open its title page, with the episode already selected, and use **Resume on TV** there. **Watch history** keeps its **Resume** buttons.
+- Show **Continue watching** only on the browse rows, not above search and filter results.
+
 ## 0.9.0
 
 - Open **Discover** on a featured popular title and rows to browse, like a streaming service home screen: **Continue watching**, **Popular now**, **New this year**, **Top rated** and genre rows for **Movies** or **TV Shows**. Rows load as you scroll down to them and scroll sideways with arrow buttons.
