@@ -30,6 +30,7 @@ PositiveInt = Annotated[int, Field(gt=0)]
 NonnegativeInt = Annotated[int, Field(ge=0)]
 Vote = Annotated[float, Field(ge=0, le=10)]
 OPTIONS_TTL_SECONDS = 24 * 60 * 60
+MIN_SCORE_SORT_VOTES = 200
 
 
 class TMDBOptionsCache:
@@ -409,6 +410,9 @@ class TMDBProvider:
                 params[f"{date_field}.lte"] = f"{query.to_year:04}-12-31"
             sort = query.sort or "popularity.desc"
             params["sort_by"] = sort.replace("release_date.", f"{date_field}.")
+            if sort.startswith("vote_average."):
+                # Without a floor, titles with a handful of perfect votes fill the top.
+                params["vote_count.gte"] = str(MIN_SCORE_SORT_VOTES)
         try:
             raw = WirePage.model_validate(self._get(path, params))
             if raw.page != query.page:

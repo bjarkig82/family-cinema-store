@@ -82,6 +82,16 @@ def test_discover_forwards_supported_movie_filters(configured):
     assert request.url.params["include_adult"] == "false"
 
 
+def test_discover_score_sort_requires_vote_floor(configured):
+    client, requests, _ = configured
+    assert client.get("/api/catalogue", params={"kind": "movie", "sort": "vote_average.desc", "page": 2}).status_code == 200
+    assert requests[-1].url.params["sort_by"] == "vote_average.desc"
+    assert requests[-1].url.params["vote_count.gte"] == "200"
+    assert client.get("/api/catalogue", params={"kind": "tv"}).status_code == 200
+    assert requests[-1].url.params["sort_by"] == "popularity.desc"
+    assert "vote_count.gte" not in requests[-1].url.params
+
+
 def test_discover_maps_tv_year_and_sort(configured):
     client, requests, _ = configured
     response = client.get("/api/catalogue", params={
