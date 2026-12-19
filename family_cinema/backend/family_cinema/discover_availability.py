@@ -165,9 +165,11 @@ class DiscoverAvailability:
                     return UNVERIFIED
                 if self.clock() >= deadline:
                     return UNVERIFIED
-                self.cache[key] = (self.clock() + observation.seconds, observation)
-                self.cache.move_to_end(key)
-                self._trim(self.cache, CACHE_SIZE)
+                if observation.seconds > 0:
+                    # Zero-second results (Plex) stay out, so they cannot evict results worth keeping.
+                    self.cache[key] = (self.clock() + observation.seconds, observation)
+                    self.cache.move_to_end(key)
+                    self._trim(self.cache, CACHE_SIZE)
                 if self.store is not None and source.provider in PERSISTED and not observation.unverified:
                     try:
                         await asyncio.to_thread(self.store.save, source, ref, observation)
@@ -251,7 +253,8 @@ class DiscoverAvailability:
             await asyncio.sleep(WARM_TICK_SECONDS)
             try:
                 interval, sources = await asyncio.to_thread(self.schedule)
-                if sources and self.store is not None:
+                if self.store is not None:
+                    # Prune against the current sources, also when warming is off or Flixtor is gone.
                     await asyncio.to_thread(self.store.prune, sources)
                 now = self.clock()
                 if not interval or not sources:

@@ -18,6 +18,8 @@ CLOUD = "https://plex.tv/api/v2"
 RESOURCES = "https://clients.plex.tv/api/v2/resources"
 PAGE_SIZE = 50
 LIBRARY_PAGE_SIZE = 200
+LIBRARY_PAGE_SECONDS = 10
+MAX_STORED_ID = 2**31 - 1
 IDENTIFIER = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 ACCESS_VALUE = re.compile(r"[a-zA-Z0-9_-]{1,256}")
 RATING_KEY = re.compile(r"[1-9][0-9]{0,19}")
@@ -191,7 +193,10 @@ def ids_match(stored: dict[str, str], expected: dict[str, str]) -> bool:
 
 
 def _number(value: str | None) -> int | None:
-    return int(value) if value is not None and value.isdigit() else None
+    """A numeric ID, or None when it is missing or too large to store."""
+    if value is None or not value.isdigit() or int(value) > MAX_STORED_ID:
+        return None
+    return int(value)
 
 
 class PlexClient:
@@ -202,7 +207,8 @@ class PlexClient:
         self.http.close()
 
     def _json(self, method: str, url: str, client_id: str, budget: ProviderBudget, *,
-              token: SecretStr | None = None, params: dict | None = None, headers: dict | None = None):
+              token: SecretStr | None = None, params: dict | None = None, headers: dict | None = None,
+              phase_limit: float = 3):
         request_headers = {
             "Accept": "application/json",
             "X-Plex-Client-Identifier": client_id,
@@ -213,7 +219,7 @@ class PlexClient:
             request_headers["X-Plex-Token"] = token.get_secret_value()
         try:
             with private_http(), self.http.stream(
-                method, url, headers=request_headers, params=params, timeout=budget.timeout(3),
+                method, url, headers=request_headers, params=params, timeout=budget.timeout(phase_limit),
             ) as response:
                 response.raise_for_status()
                 return budget.read_json(response)
@@ -250,12 +256,12 @@ class PlexClient:
         return SecretStr(token)
 
     def _items(self, url: str, client_id: str, server: PlexServer, budget: ProviderBudget, params=None,
-               page_size: int = PAGE_SIZE):
+               page_size: int = PAGE_SIZE, phase_limit: float = 3):
         offset = 0
         while True:
             node = _container(self._json("GET", url, client_id, budget, token=server.token, params=params, headers={
                 "X-Plex-Container-Start": str(offset), "X-Plex-Container-Size": str(page_size),
-            }))
+            }, phase_limit=phase_limit))
             rows = _entries(node, "Metadata")
             if node.get("offset", offset) != offset:
                 raise PlexUnavailable
@@ -346,7 +352,8 @@ class PlexClient:
                       budget: ProviderBudget) -> Iterator[LibraryItem]:
         plex_type = "movie" if section.kind == "movie" else "show"
         url = f"{origin}/library/sections/{section.key}/all"
-        for row in self._items(url, client_id, server, budget, {"includeGuids": 1}, LIBRARY_PAGE_SIZE):
+        for row in self._items(url, client_id, server, budget, {"includeGuids": 1}, LIBRARY_PAGE_SIZE,
+                               LIBRARY_PAGE_SECONDS):
             key = _rating_key(row.get("ratingKey"))
             if row.get("type") != plex_type or not key:
                 continue

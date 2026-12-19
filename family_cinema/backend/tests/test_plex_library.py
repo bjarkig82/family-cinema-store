@@ -1,4 +1,5 @@
 import asyncio
+from datetime import timedelta
 from hashlib import sha256
 import threading
 import time
@@ -9,8 +10,11 @@ from sqlalchemy import func, select
 from test_plex import ACCOUNT_TOKEN, ORIGIN, PlexFixture, app_client, connect, container, store_titles
 
 from family_cinema import plex_library
-from family_cinema.models import CatalogueDetailRecord, TitleDetail, TitleRef
-from family_cinema.plex_account import PlexAccount
+from family_cinema.api.discover_availability import check_source
+from family_cinema.availability import utc_now
+from family_cinema.discover_availability import Source
+from family_cinema.models import Attribution, CatalogueDetailRecord, ExternalIds, TitleDetail, TitleRef
+from family_cinema.plex_account import PlexAccount, save_plex_token
 from family_cinema.plex_library import (
     REFRESH_SYNC_SECONDS, PlexLibraryItemRecord, PlexLibrarySyncRecord, token_revision,
 )
@@ -97,6 +101,39 @@ def test_library_items_use_the_library_page_size_header():
     assert sizes == ["200"]
 
 
+def test_library_items_drop_ids_too_large_to_store():
+    def fake(request):
+        return httpx.Response(200, json={"MediaContainer": {"Metadata": [
+            {"type": "movie", "ratingKey": "5", "Guid": [{"id": "tmdb://2147483648"}, {"id": "imdb://tt0000005"}]},
+            {"type": "movie", "ratingKey": "6", "Guid": [{"id": "tmdb://99999999999999999999"}]},
+            {"type": "movie", "ratingKey": "7", "Guid": [{"id": "tmdb://2147483647"}]},
+        ]}})
+
+    client = PlexClient(httpx.MockTransport(fake))
+    server = PlexServer("friend", "Friend", SecretStr("synthetic-server-secret"), (ORIGIN,))
+    items = list(client.library_items(server, ORIGIN, LibrarySection("9", "movie", None), CLIENT_ID,
+                                      ProviderBudget()))
+    assert items == [LibraryItem("5", "movie", None, "tt0000005", None), LibraryItem("6", "movie", None, None, None),
+                     LibraryItem("7", "movie", 2147483647, None, None)]
+
+
+def test_library_listing_pages_allow_slower_responses_than_other_plex_requests():
+    reads = {}
+
+    def fake(request):
+        reads[request.url.path] = request.extensions["timeout"]["read"]
+        if request.url.path == "/library/sections":
+            return httpx.Response(200, json={"MediaContainer": {"Directory": [{"key": "9", "type": "movie"}]}})
+        return httpx.Response(200, json={"MediaContainer": {"Metadata": []}})
+
+    client = PlexClient(httpx.MockTransport(fake))
+    server = PlexServer("friend", "Friend", SecretStr("synthetic-server-secret"), (ORIGIN,))
+    budget = ProviderBudget()
+    origin, [section] = client.library_sections(server, CLIENT_ID, budget)
+    assert list(client.library_items(server, origin, section, CLIENT_ID, budget)) == []
+    assert reads == {"/library/sections": 3, "/library/sections/9/all": 10}
+
+
 MOVIE_42 = TitleRef(kind="movie", tmdb_id=42)
 SERIES_9 = TitleRef(kind="tv", tmdb_id=9)
 MOVIE_7 = TitleRef(kind="movie", tmdb_id=7)
@@ -163,6 +200,54 @@ def test_sync_stores_items_and_lookup_matches_by_any_id(settings):
         assert library.lookup(MOVIE_42, known[MOVIE_42], "other-revision") == "unverified"
         assert not any(host.endswith("plex.direct") for host, _, _ in fake.calls)
         assert fake.calls == []
+
+
+LEGACY_MOVIE = TitleRef(kind="movie", tmdb_id=77)
+
+
+def legacy_library(fake):
+    """The fixture library plus a movie from the legacy IMDb agent, with no TMDB ID."""
+    def transport(request):
+        response = fake(request)
+        if request.url.path == "/library/sections/3/all":
+            return container(Metadata=[
+                {"type": "movie", "ratingKey": "71", "Guid": [{"id": "tmdb://42"}]},
+                {"type": "movie", "ratingKey": "74", "guid": "com.plexapp.agents.imdb://tt0000077?lang=en"},
+            ])
+        return response
+    return transport
+
+
+def movie_detail(ref: TitleRef, imdb_id: str) -> TitleDetail:
+    source = "https://www.themoviedb.org/"
+    return TitleDetail(ref=ref, title="Legacy Movie", source_url=source, certifications={},
+                       external_ids=ExternalIds(imdb_id=imdb_id),
+                       attribution=Attribution(provider="tmdb", source_url=source, notice="TMDB"))
+
+
+def test_lookup_matches_an_imdb_only_item_by_the_cached_detail(settings):
+    fake = PlexFixture()
+    with app_client(settings, legacy_library(fake)) as client:
+        connect(client, fake)
+        library = client.app.state.plex_library
+        assert library.sync(ProviderBudget()) is True
+        current = revision(client.app)
+        assert library.lookup(LEGACY_MOVIE, movie_detail(LEGACY_MOVIE, "tt0000077"), current) == "found"
+        assert library.lookup(LEGACY_MOVIE, movie_detail(LEGACY_MOVIE, "tt0000078"), current) == "unverified"
+        assert library.lookup(LEGACY_MOVIE, None, current) == "unverified"
+        assert library.has_items_without_tmdb("movie", current)
+        assert not library.has_items_without_tmdb("movie", "other-revision")
+
+
+def test_items_without_tmdb_are_counted_per_kind(settings):
+    fake = PlexFixture()
+    with app_client(settings, fake) as client:
+        connect(client, fake)
+        library = client.app.state.plex_library
+        assert library.sync(ProviderBudget()) is True
+        current = revision(client.app)
+        assert not library.has_items_without_tmdb("movie", current)
+        assert library.has_items_without_tmdb("tv", current)
 
 
 def test_never_synced_server_makes_misses_unverified(settings):
@@ -272,15 +357,124 @@ def test_unauthorized_sync_expires_token_and_clears_rows(settings):
         assert row_counts(client.app) == (0, 0)
 
 
-def test_worker_clears_rows_after_disconnect(settings, monkeypatch):
+def test_sync_cut_short_by_its_deadline_does_not_skip_the_next_refresh(settings):
+    fake = PlexFixture()
+    budget = ProviderBudget()
+
+    def transport(request):
+        if request.url.path == "/library/sections/2/all":
+            budget.deadline = time.monotonic() - 1
+        return fake(request)
+
+    with app_client(settings, transport) as client:
+        connect(client, fake)
+        library = client.app.state.plex_library
+        assert library.sync(budget, max_age=REFRESH_SYNC_SECONDS) is False
+        fake.calls.clear()
+        assert library.sync(ProviderBudget(), max_age=REFRESH_SYNC_SECONDS) is True
+        assert len(listings(fake)) == 3
+
+        # An unreachable server still completes the sync, so the next refresh skips it.
+        fake.calls.clear()
+        assert library.sync(ProviderBudget(), max_age=REFRESH_SYNC_SECONDS) is True
+        assert listings(fake) == []
+
+
+def idle_app_worker(monkeypatch):
+    """Keep the app's own library worker out of the way and return the real one for a test to drive."""
     monkeypatch.setattr(plex_library, "WARM_TICK_SECONDS", 0.01)
     worker = plex_library.PlexLibrary.worker
 
     async def idle(self, schedule):
-        # Keep the app's own worker out of the way; this test drives one itself.
         await asyncio.Event().wait()
 
     monkeypatch.setattr(plex_library.PlexLibrary, "worker", idle)
+    return worker
+
+
+async def wait_for(condition):
+    for _ in range(500):
+        if await asyncio.to_thread(condition):
+            return True
+        await asyncio.sleep(0.01)
+    return False
+
+
+def sync_revisions(app) -> set[str]:
+    with app.state.session_factory() as session:
+        return set(session.scalars(select(PlexLibrarySyncRecord.token_revision)))
+
+
+def test_worker_resyncs_after_the_token_is_saved_again_in_place(settings, monkeypatch):
+    worker = idle_app_worker(monkeypatch)
+    fake = PlexFixture()
+    with app_client(settings, fake) as client:
+        connect(client, fake)
+        app = client.app
+        library = app.state.plex_library
+        old = revision(app)
+
+        async def scenario():
+            task = asyncio.create_task(worker(library, lambda: 0))
+            try:
+                assert await wait_for(lambda: row_counts(app) == (3, 2))
+                assert sync_revisions(app) == {old}
+                with app.state.session_factory.begin() as session:
+                    save_plex_token(session, app.state.settings.data_dir, session.get(PlexAccount, 1),
+                                    SecretStr(ACCOUNT_TOKEN))
+                new = revision(app)
+                assert new != old
+                assert await wait_for(lambda: sync_revisions(app) == {new} and row_counts(app) == (3, 2))
+                assert library.lookup(MOVIE_42, None, new) == "found"
+                assert library.lookup(MOVIE_42, None, old) == "unverified"
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        asyncio.run(scenario())
+        assert len(listings(fake)) == 6
+
+
+def test_a_failed_refresh_sync_makes_the_worker_sync_on_its_next_tick(settings, monkeypatch):
+    worker = idle_app_worker(monkeypatch)
+    fake = PlexFixture()
+    failing = False
+
+    def transport(request):
+        if failing and request.url.host == "clients.plex.tv":
+            return httpx.Response(503)
+        return fake(request)
+
+    with app_client(settings, transport) as client:
+        connect(client, fake)
+        app = client.app
+        library = app.state.plex_library
+
+        async def scenario():
+            nonlocal failing
+            task = asyncio.create_task(worker(library, lambda: 0))
+            try:
+                assert await wait_for(lambda: row_counts(app) == (3, 2))
+                # Age the worker's sync so the refresh does not skip it.
+                library.clock = lambda: utc_now() + timedelta(seconds=REFRESH_SYNC_SECONDS + 1)
+                failing = True
+                fake.calls.clear()
+                observation = await asyncio.to_thread(
+                    check_source, app.state, Source("plex", revision(app)), MOVIE_42, True, False,
+                    time.monotonic() + 12)
+                assert observation.included
+                assert listings(fake) == []
+                failing = False
+                assert await wait_for(lambda: len(listings(fake)) == 3)
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        asyncio.run(scenario())
+
+
+def test_worker_clears_rows_after_disconnect(settings, monkeypatch):
+    worker = idle_app_worker(monkeypatch)
     fake = PlexFixture()
     with app_client(settings, fake) as client:
         connect(client, fake)
@@ -290,13 +484,6 @@ def test_worker_clears_rows_after_disconnect(settings, monkeypatch):
         def schedule():
             schedules.append(1)
             return 0
-
-        async def wait_for(condition):
-            for _ in range(500):
-                if await asyncio.to_thread(condition):
-                    return True
-                await asyncio.sleep(0.01)
-            return False
 
         async def scenario():
             task = asyncio.create_task(worker(library, schedule))

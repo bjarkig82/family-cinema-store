@@ -15,6 +15,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import SQLAlchemyError
 
 from .api.age_limits import router as age_limits_router
 from .api.availability import router as availability_router
@@ -120,7 +121,10 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
             app.state.plex_library = PlexLibrary(app.state.session_factory, app.state.plex, settings.data_dir)
             app.state.availability_store = AvailabilityStore(app.state.session_factory)
             app.state.discover_availability = create_discover_availability(app.state)
-            await app.state.discover_availability.load()
+            try:
+                await app.state.discover_availability.load()
+            except SQLAlchemyError:
+                logging.getLogger(__name__).warning("Discover availability could not load saved results")
             availability_worker = asyncio.create_task(app.state.discover_availability.worker())
             library_worker = asyncio.create_task(
                 app.state.plex_library.worker(partial(library_interval, app.state)))

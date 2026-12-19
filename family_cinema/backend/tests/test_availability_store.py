@@ -1,10 +1,11 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from family_cinema.availability_store import AvailabilityStore
 from family_cinema.db import create_database, make_session_factory, migrate
-from family_cinema.discover_availability import RECENT_SECONDS, UNVERIFIED, Observation, Source
+from family_cinema.discover_availability import RECENT_SECONDS, UNVERIFIED, DiscoverAvailability, Observation, Source
 from family_cinema.models import TitleRef
 
 MOVIE = TitleRef(kind="movie", tmdb_id=42)
@@ -76,3 +77,16 @@ def test_expired_unseen_rows_are_pruned(store, clock):
     store.save(FLIXTOR, MOVIE, Observation(seconds=900))
     clock.now += timedelta(seconds=901)
     assert store.prune((FLIXTOR,)) == 1
+
+
+def test_load_restores_recent_titles_so_warming_continues(store):
+    store.touch(FLIXTOR, [MOVIE])
+
+    async def scenario():
+        service = DiscoverAvailability(lambda *_: None, lambda: (0, ()), store=store)
+        await service.load()
+        return service
+
+    service = asyncio.run(scenario())
+    assert list(service.recent) == [MOVIE]
+    assert (FLIXTOR, MOVIE) not in service.cache

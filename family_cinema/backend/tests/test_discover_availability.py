@@ -1,17 +1,22 @@
 import asyncio
 from datetime import timedelta
+import logging
 from threading import Event
 from time import monotonic, sleep
 
 import httpx
 from pydantic import SecretStr
+from sqlalchemy.exc import SQLAlchemyError
 
-from family_cinema.api.discover_availability import warm_settings
+from family_cinema import discover_availability
+from family_cinema.api.discover_availability import check_source, warm_settings
+from family_cinema.availability_store import AvailabilityStore
 from family_cinema.discover_availability import PAGE_SECONDS, DiscoverAvailability, Observation, Source
 from family_cinema.availability import utc_now
 from family_cinema.main import create_app
 from family_cinema.models import HouseholdProfile, TitleRef
-from family_cinema.plex_library import REFRESH_SYNC_SECONDS
+from family_cinema.plex_account import PlexAccount
+from family_cinema.plex_library import REFRESH_SYNC_SECONDS, token_revision
 from family_cinema.providers.budget import ProviderBudget
 from family_cinema.settings import SettingsPatch, StreamingPreferences, load_public_settings, patch_public_settings
 from family_cinema.settings import save_streaming_preferences, store_provider_key
@@ -173,7 +178,9 @@ def test_discover_page_accepts_exact_plex_and_flixtor_matches_and_rechecks_hidde
         assert client.get(f'{API}/{both["run_id"]}', headers=VIEWER).status_code == 404
         with app.state.session_factory() as session:
             patch_public_settings(session, SettingsPatch(availability_warming_enabled=False))
-        assert warm_settings(app.state) == (0, ())
+        # No warming, but the worker still prunes saved results against the current sources.
+        interval, sources = warm_settings(app.state)
+        assert interval == 0 and [source.provider for source in sources] == ["flixtor"]
 
 
 def test_plex_checks_make_no_plex_requests_after_sync(settings):
@@ -282,3 +289,146 @@ def test_flixtor_results_survive_a_new_service_instance(settings):
         await second.close()
 
     asyncio.run(scenario())
+
+
+def plex_source(app) -> Source:
+    with app.state.session_factory() as session:
+        return Source("plex", token_revision(session.get(PlexAccount, 1).token_ciphertext))
+
+
+def legacy_plex(fake):
+    """The fixture library plus a movie from the legacy IMDb agent, with no TMDB ID."""
+    def transport(request):
+        response = fake(request)
+        if request.url.path == "/library/sections/3/all":
+            return container(Metadata=[
+                {"type": "movie", "ratingKey": "71", "Guid": [{"id": "tmdb://42"}]},
+                {"type": "movie", "ratingKey": "74", "Guid": [{"id": "imdb://tt0000077"}]},
+            ])
+        return response
+    return transport
+
+
+def tmdb_movie_77(calls):
+    def transport(request):
+        calls.append(request.url.path)
+        assert request.url.path == "/3/movie/77"
+        return httpx.Response(200, json={
+            "id": 77, "title": "Legacy movie", "release_date": "2001-01-01",
+            "external_ids": {"imdb_id": "tt0000077"},
+        })
+    return transport
+
+
+def test_plex_imdb_only_items_match_titles_without_cached_details(settings):
+    fake_plex = PlexFixture()
+    tmdb_calls = []
+    app = create_app(settings.model_copy(update={"ingress_only": True}),
+                     plex_transport=httpx.MockTransport(legacy_plex(fake_plex)),
+                     tmdb_transport=httpx.MockTransport(tmdb_movie_77(tmdb_calls)))
+    legacy = TitleRef(kind="movie", tmdb_id=77)
+    with ingress_client(app, headers={"X-Family-Cinema-Plex": "1"}) as client:
+        with app.state.session_factory() as session:
+            store_provider_key(session, "tmdb", SecretStr("fixture-key"))
+        connect(client, fake_plex)
+        assert app.state.plex_library.sync(ProviderBudget()) is True
+        fake_plex.calls.clear()
+        source = plex_source(app)
+        assert check_source(app.state, source, legacy, False, False, monotonic() + 12).included
+        assert tmdb_calls == ["/3/movie/77"]
+        assert check_source(app.state, source, legacy, False, False, monotonic() + 12).included
+        assert tmdb_calls == ["/3/movie/77"]
+        assert check_source(app.state, source, MOVIE, False, False, monotonic() + 12).included
+        assert tmdb_calls == ["/3/movie/77"]
+        assert fake_plex.calls == []
+
+
+def test_plex_misses_fetch_no_details_when_every_item_has_a_tmdb_id(settings):
+    fake_plex = PlexFixture()
+    tmdb_calls = []
+    app = create_app(settings.model_copy(update={"ingress_only": True}),
+                     plex_transport=httpx.MockTransport(fake_plex),
+                     tmdb_transport=httpx.MockTransport(tmdb_movie_77(tmdb_calls)))
+    with ingress_client(app, headers={"X-Family-Cinema-Plex": "1"}) as client:
+        with app.state.session_factory() as session:
+            store_provider_key(session, "tmdb", SecretStr("fixture-key"))
+        connect(client, fake_plex)
+        assert app.state.plex_library.sync(ProviderBudget()) is True
+        observation = check_source(app.state, plex_source(app), TitleRef(kind="movie", tmdb_id=77), False, False,
+                                   monotonic() + 12)
+        assert not observation.included
+        assert tmdb_calls == []
+
+
+def test_discover_check_continues_when_recent_titles_cannot_be_recorded(settings, caplog):
+    feed = Feed()
+    feed.search_html = ""
+    configured = settings.model_copy(update={
+        "ingress_only": True, "flixtor_email": SecretStr(EMAIL), "flixtor_password": SecretStr(PASSWORD),
+    })
+    app = create_app(configured, flixtor_transport=httpx.MockTransport(feed))
+    with ingress_client(app) as client:
+        store_titles(app)
+
+        def touch(source, refs):
+            raise SQLAlchemyError("synthetic failure")
+
+        app.state.availability_store.touch = touch
+        with caplog.at_level(logging.WARNING):
+            page = wait_for_page(client, client.post(API, json={"titles": [MOVIE.model_dump()]}, headers=VIEWER),
+                                 VIEWER)
+        assert not page["items"][0]["included"]
+        assert "Discover availability could not record recent titles" in caplog.text
+        assert "synthetic failure" not in caplog.text
+
+
+def test_app_starts_when_saved_results_cannot_be_loaded(settings, caplog, monkeypatch):
+    def load(self):
+        raise SQLAlchemyError("synthetic failure")
+
+    monkeypatch.setattr(AvailabilityStore, "load", load)
+    app = create_app(settings)
+    with caplog.at_level(logging.WARNING), ingress_client(app) as client:
+        assert client.post(API, json={"titles": [MOVIE.model_dump()]}).json()["configured"] is False
+    assert "Discover availability could not load saved results" in caplog.text
+    assert "synthetic failure" not in caplog.text
+
+
+def test_zero_second_results_stay_out_of_the_cache():
+    async def scenario():
+        service = DiscoverAvailability(lambda *_: Observation(included=True, seconds=0), lambda: (0, ()))
+        try:
+            service.start("viewer", None, (PLEX,), [MOVIE], False)
+            assert (await service.inflight[(PLEX, MOVIE)]).included
+            assert (PLEX, MOVIE) not in service.cache
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_worker_prunes_saved_results_when_warming_is_off(settings, monkeypatch):
+    from family_cinema.db import create_database, make_session_factory, migrate
+
+    monkeypatch.setattr(discover_availability, "WARM_TICK_SECONDS", 0.01)
+    engine = create_database(settings.data_dir)
+    migrate(engine)
+    store = AvailabilityStore(make_session_factory(engine))
+    store.save(Source("flixtor", "old"), MOVIE, Observation(included=True, seconds=21600))
+    store.save(FLIXTOR, SERIES, Observation(included=True, seconds=21600))
+
+    async def prune_with(sources, expected):
+        service = DiscoverAvailability(lambda *_: None, lambda: (0, sources), store=store)
+        task = asyncio.create_task(service.worker())
+        try:
+            for _ in range(500):
+                if [item.ref for item in await asyncio.to_thread(store.load)] == expected:
+                    return True
+                await asyncio.sleep(0.01)
+            return False
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert asyncio.run(prune_with((FLIXTOR,), [SERIES]))
+    assert asyncio.run(prune_with((), []))

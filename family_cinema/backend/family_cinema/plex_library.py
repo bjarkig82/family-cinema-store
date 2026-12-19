@@ -25,6 +25,8 @@ from .providers.plex import LibraryItem, PlexClient, PlexServer, PlexUnauthorize
 LibraryStatus = Literal["found", "not_found", "unverified"]
 SYNC_SECONDS = 300
 REFRESH_SYNC_SECONDS = 60
+# A refresh waits this long for a sync, within Discover's 40-second page.
+REFRESH_SYNC_BUDGET_SECONDS = 30
 WARM_TICK_SECONDS = 15
 logger = logging.getLogger(__name__)
 
@@ -79,11 +81,20 @@ class PlexLibrary:
         self.data_dir = data_dir
         self.clock = clock
         self.lock = threading.Lock()
-        # Revision and time of the last sync that reached every listed server.
+        # Revision and time of the last sync that was not cut short by its deadline.
         self.last_run: tuple[str, datetime] | None = None
+        # Set when a refresh could not finish its sync, so the worker runs a full one.
+        self.sync_requested = False
+
+    def request_sync(self) -> None:
+        """Ask the worker to run a full sync on its next tick."""
+        self.sync_requested = True
 
     def sync(self, budget: ProviderBudget, *, max_age: float = 0) -> bool:
-        """Refresh the stored copy. Waits for a running sync, then skips if it is recent enough."""
+        """Refresh the stored copy. Waits for a running sync, then skips if it is recent enough.
+
+        Returns False when the sync could not run or its deadline cut it short.
+        """
         if not self.lock.acquire(timeout=budget.remaining()):
             return False
         try:
@@ -125,16 +136,19 @@ class PlexLibrary:
                 PlexLibraryItemRecord.server_id.not_in(listed),
             )))
             session.execute(delete(PlexLibrarySyncRecord).where(stale))
+        complete = True
         try:
             for server in servers:
-                self._sync_server(server, client_id, ciphertext, revision, budget)
+                complete &= self._sync_server(server, client_id, ciphertext, revision, budget)
         except _TokenChanged:
             return False
-        self.last_run = (revision, _naive(self.clock()))
-        return True
+        if complete:
+            self.last_run = (revision, _naive(self.clock()))
+        return complete
 
     def _sync_server(self, server: PlexServer, client_id: str, ciphertext: bytes, revision: str,
-                     budget: ProviderBudget) -> None:
+                     budget: ProviderBudget) -> bool:
+        """Sync one server; False when the deadline cut it short. An unreachable server counts as done."""
         with self.session_factory() as session:
             previous = session.get(PlexLibrarySyncRecord, server.id)
             stored = json.loads(previous.sections) if previous else {}
@@ -154,7 +168,8 @@ class PlexLibrary:
                                                       status="failed", synced_at=None, sections="{}"))
                 else:
                     row.name, row.status = server.name, "failed"
-            return
+            # Plex requests report a reached deadline as PlexUnavailable, so check the budget itself.
+            return bool(budget.remaining())
         now = _naive(self.clock())
         current = {section.key: section.changed_at for section in sections}
         rows = {item.rating_key: {
@@ -180,6 +195,7 @@ class PlexLibrary:
                 server_id=server.id, name=server.name, token_revision=revision, status="ok", synced_at=now,
                 sections=json.dumps(current, sort_keys=True),
             ))
+        return True
 
     @staticmethod
     def _check_token(session, ciphertext: bytes) -> None:
@@ -228,31 +244,48 @@ class PlexLibrary:
                 return "found"
         return "unverified" if any(sync.synced_at is None for sync in syncs) else "not_found"
 
-    def _connected(self) -> bool:
-        """Whether Plex is connected; clears the stored copy after a disconnect."""
+    def has_items_without_tmdb(self, kind: str, revision: str) -> bool:
+        """Whether the stored copy has items of this kind that only IMDb or TVDB IDs can match."""
+        with self.session_factory() as session:
+            servers = select(PlexLibrarySyncRecord.server_id).where(PlexLibrarySyncRecord.token_revision == revision)
+            return session.scalar(select(PlexLibraryItemRecord.rating_key).where(
+                PlexLibraryItemRecord.kind == kind,
+                PlexLibraryItemRecord.tmdb_id.is_(None),
+                PlexLibraryItemRecord.server_id.in_(servers),
+            ).limit(1)) is not None
+
+    def _connected(self) -> str | None:
+        """The connected token's revision, or None; clears the stored copy after a disconnect."""
         with self.session_factory() as session:
             account = session.get(PlexAccount, 1)
             if account is not None and account.status == "connected":
-                return True
+                return token_revision(account.token_ciphertext)
             stored = (session.scalar(select(PlexLibrarySyncRecord.server_id).limit(1)) is not None
                       or session.scalar(select(PlexLibraryItemRecord.server_id).limit(1)) is not None)
         if stored:
             self.clear()
-        return False
+        return None
 
     async def worker(self, schedule: Callable[[], int]) -> None:
-        """Sync on startup and whenever the warming interval passes; clear after a disconnect."""
+        """Sync on startup, after a token change, when a refresh asks, and whenever the warming interval passes.
+
+        Clears the stored copy after a disconnect.
+        """
         last_run: float | None = None
+        last_revision: str | None = None
         while True:
             try:
-                if not await asyncio.to_thread(self._connected):
+                revision = await asyncio.to_thread(self._connected)
+                if revision is None:
                     # Connecting Plex again syncs at the next check, like a startup.
                     last_run = None
                 else:
                     interval = await asyncio.to_thread(schedule)
                     now = monotonic()
-                    if last_run is None or (interval and now >= last_run + interval):
-                        last_run = now
+                    if (last_run is None or revision != last_revision or self.sync_requested
+                            or (interval and now >= last_run + interval)):
+                        last_run, last_revision = now, revision
+                        self.sync_requested = False
                         budget = ProviderBudget()
                         budget.deadline = monotonic() + SYNC_SECONDS
                         await asyncio.to_thread(self.sync, budget)

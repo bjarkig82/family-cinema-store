@@ -2,10 +2,13 @@
 import asyncio
 from functools import partial
 from hashlib import sha256
+import logging
+from time import monotonic
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from ..availability import AvailabilityService
 from ..discover_availability import AvailabilityPage, DiscoverAvailability, Observation, Source, UNVERIFIED
@@ -13,7 +16,7 @@ from ..flixtor_account import FlixtorAccount
 from ..identity import account
 from ..models import HouseholdProfile, TitleRef
 from ..plex_account import PlexAccount
-from ..plex_library import REFRESH_SYNC_SECONDS, token_revision
+from ..plex_library import REFRESH_SYNC_BUDGET_SECONDS, REFRESH_SYNC_SECONDS, token_revision
 from ..providers.budget import ProviderBudget
 from ..providers.flixtor import FOUND_TTL, MISSING_TTL, load_credentials
 from ..providers.watch_providers import TMDBWatchProviderAdapter
@@ -22,6 +25,7 @@ from ..streaming import choices
 from .catalogue import AgePolicy, catalogue_for
 from .flixtor import _sign_in_recorder
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/discover/availability")
 RunID = Annotated[str, Path(pattern=r"^[a-f0-9]{32}$")]
 STOREFRONTS = {
@@ -102,10 +106,19 @@ def check_source(state, source: Source, ref: TitleRef, refresh: bool, background
             return _regional(state, session, ref, public, budget, refresh)
         catalogue = catalogue_for(state, session, budget)
         if source.provider == "plex":
+            library = state.plex_library
             if refresh and not background:
-                state.plex_library.sync(budget, max_age=REFRESH_SYNC_SECONDS)
+                # The sync gets its own budget; the stored lookup below makes no network requests.
+                sync_budget = ProviderBudget()
+                sync_budget.deadline = monotonic() + REFRESH_SYNC_BUDGET_SECONDS
+                if not library.sync(sync_budget, max_age=REFRESH_SYNC_SECONDS):
+                    library.request_sync()
             # seconds=0 keeps Plex out of the in-memory cache, so each check reads the latest sync.
-            status = state.plex_library.lookup(ref, catalogue.get_cached_detail(ref), source.revision)
+            detail = catalogue.get_cached_detail(ref)
+            status = library.lookup(ref, detail, source.revision)
+            if status != "found" and detail is None and library.has_items_without_tmdb(ref.kind, source.revision):
+                # Items from legacy IMDb and TVDB agents match only by the IDs in the TMDB details.
+                status = library.lookup(ref, catalogue.detail(ref), source.revision)
             if status == "found":
                 return Observation(included=True, seconds=0)
             # A stored lookup is cheap, so an unverified Plex result is not cached either.
@@ -127,10 +140,11 @@ def check_source(state, source: Source, ref: TitleRef, refresh: bool, background
 def warm_settings(state) -> tuple[int, tuple[Source, ...]]:
     with state.session_factory() as session:
         settings = load_public_settings(session)
-        if not settings.availability_warming_enabled:
-            return 0, ()
+        # Sources are returned even without warming, so saved results are pruned against them.
         sources = tuple(source for source in provider_sources(state, session, settings)
                         if source.provider not in ("tmdb", "plex"))
+        if not settings.availability_warming_enabled:
+            return 0, sources
         return 60 * settings.availability_warming_interval_minutes, sources
 
 
@@ -167,7 +181,10 @@ async def start_check(request: Request, body: CheckPage, age: AgePolicy):
             raise HTTPException(409, "Availability settings changed. Refresh Discover.")
         for source in sources:
             if source.provider == "flixtor":
-                state.availability_store.touch(source, titles)
+                try:
+                    state.availability_store.touch(source, titles)
+                except SQLAlchemyError:
+                    logger.warning("Discover availability could not record recent titles")
         return age_limit, sources, titles
 
     age_limit, sources, titles = await asyncio.to_thread(authorize)
