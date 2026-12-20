@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from ..flixtor_account import FlixtorAccount, load_flixtor_credentials
 from ..models import EpisodeRef, TitleRef
 from ..remote_media import HLS, RemoteMedia
+from .flixtor_tracks import address_summary, summarize_player, summarize_playlist
 from .private_http import private_http
 
 logger = logging.getLogger(__name__)
@@ -424,27 +425,12 @@ class FlixtorService:
         subject = _cast_subject(ref)
         deadline = monotonic() + RESOLUTION_SECONDS if deadline is None else deadline
         with self._lock:
-            found = self.lookup(title, imdb_id, credentials, on_signed_in, deadline=deadline)
-            if found.status == "unavailable":
-                raise FlixtorUnavailable()
-            if found.status != "found" or not found.url:
+            found = self._found_url(title, imdb_id, credentials, on_signed_in, deadline)
+            if found is None:
                 logger.warning("Flixtor Cast rejected %s reason=title_lookup", subject)
                 return None
             try:
-                client = self._client_for(credentials)
-                try:
-                    raw = self._playback_resources(client, found.url, credentials, on_signed_in, deadline,
-                                                   episode)
-                except _SessionExpired:
-                    client = self._client_for(credentials, relogin=True)
-                    raw = self._playback_resources(client, found.url, credentials, on_signed_in, deadline,
-                                                   episode)
-                try:
-                    payload = _player_json(raw)
-                except (ValueError, RecursionError):
-                    raise _FlixtorFailure("player_response") from None
-                if not isinstance(payload, dict) or not isinstance(payload.get("file"), str):
-                    raise _FlixtorFailure("player_response")
+                client, payload = self._player(found, credentials, on_signed_in, deadline, episode)
                 media = _hls_url(payload["file"], cast_enabled=True)
                 _validate_hls(client, media, deadline, require_cors=not native_player)
                 return replace(media, native_player=True) if native_player else media
@@ -457,9 +443,68 @@ class FlixtorService:
                 logger.warning("Flixtor Cast rejected %s reason=unsupported", subject)
                 return None
 
+    def track_report(self, ref: TitleRef | EpisodeRef, imdb_id: str | None, credentials: FlixtorCredentials, *,
+                     deadline: float | None = None) -> dict:
+        """Describe the audio and subtitle tracks Flixtor offers for one movie or episode.
+
+        Reads the player response and only the top-level playlist. The report
+        holds no URL, signature, cookie or provider ID. For an episode,
+        ``imdb_id`` identifies the series.
+        """
+        episode = ref if isinstance(ref, EpisodeRef) else None
+        title = episode.series if episode else ref
+        deadline = monotonic() + RESOLUTION_SECONDS if deadline is None else deadline
+        with self._lock:
+            found = self._found_url(title, imdb_id, credentials, None, deadline)
+            if found is None:
+                return {"status": "not_found"}
+            try:
+                client, payload = self._player(found, credentials, None, deadline, episode)
+                stream = address_summary(payload["file"]) or {}
+                stream = {"host": stream.get("host"), "cast_flag": False, "playlist": None}
+                try:
+                    media = _hls_url(payload["file"])
+                except _FlixtorFailure as error:
+                    return {"status": "found", "player": summarize_player(payload),
+                            "stream": {**stream, "reason": error.code}}
+                params = parse_qsl(urlsplit(media.url).query, keep_blank_values=True)
+                stream["cast_flag"] = [value for key, value in params if key == "vp"] == ["1"]
+                stream["playlist"] = summarize_playlist(
+                    _read_manifest(client, media.url, deadline, require_cors=False))
+                return {"status": "found", "player": summarize_player(payload), "stream": stream}
+            except (_FlixtorUnavailable, _SessionExpired, httpx.HTTPError, TimeoutError, OSError):
+                raise FlixtorUnavailable() from None
+            except _FlixtorFailure as error:
+                return {"status": "unsupported", "reason": error.code}
+
     def close(self) -> None:
         with self._lock:
             self._close_client()
+
+    def _found_url(self, title: TitleRef, imdb_id: str | None, credentials: FlixtorCredentials,
+                   on_signed_in: Callable[[], None] | None, deadline: float) -> str | None:
+        found = self.lookup(title, imdb_id, credentials, on_signed_in, deadline=deadline)
+        if found.status == "unavailable":
+            raise FlixtorUnavailable()
+        return found.url if found.status == "found" and found.url else None
+
+    def _player(self, watch_url: str, credentials: FlixtorCredentials,
+                on_signed_in: Callable[[], None] | None, deadline: float,
+                episode: EpisodeRef | None) -> tuple[httpx.Client, dict]:
+        """Return the signed-in client and the decoded player response with its ``file``."""
+        client = self._client_for(credentials)
+        try:
+            raw = self._playback_resources(client, watch_url, credentials, on_signed_in, deadline, episode)
+        except _SessionExpired:
+            client = self._client_for(credentials, relogin=True)
+            raw = self._playback_resources(client, watch_url, credentials, on_signed_in, deadline, episode)
+        try:
+            payload = _player_json(raw)
+        except (ValueError, RecursionError):
+            raise _FlixtorFailure("player_response") from None
+        if not isinstance(payload, dict) or not isinstance(payload.get("file"), str):
+            raise _FlixtorFailure("player_response")
+        return client, payload
 
     def _client_for(self, credentials: FlixtorCredentials, *, relogin: bool = False) -> httpx.Client:
         if self._client is None or self._client_revision != credentials.revision:

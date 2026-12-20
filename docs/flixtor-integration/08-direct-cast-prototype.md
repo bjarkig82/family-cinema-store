@@ -40,6 +40,22 @@ TMDB, sign-in, player and playlist work share one 45-second monotonic deadline. 
 
 The API returns `{"status":"requested"}` when Home Assistant accepts the service request. **Now Playing** enables transport commands after the selected receiver confirms the requested movie. The session lasts until playback ends or Family Cinema restarts. Progress is saved to the exact movie or episode. Subtitle and audio-track switching remain unavailable for this stream.
 
+## Audio and subtitle track check
+
+Track switching during a cast needs to know where Flixtor puts its audio languages and subtitles: as alternate renditions in the HLS playlist, or as separate subtitle files in the player response. To find out for one title, run this from `family_cinema/backend` with the backend environment active and `FLIXTOR_EMAIL` and `FLIXTOR_PASSWORD` set:
+
+```
+python -m family_cinema.flixtor_track_check tt1234567
+python -m family_cinema.flixtor_track_check tt7654321 --season 1 --episode 2
+```
+
+For an episode, give the series IMDb ID. The command signs in, reads the player response and the top-level playlist only, and prints JSON:
+
+- `player.keys` names the player response fields, and `player.lists` describes each list of objects, such as `tracks`, by kind, label, language and default flag. A file is shown only as its host and extension.
+- `stream.playlist.renditions` lists each `#EXT-X-MEDIA` entry by type, group, language, name and default, autoselect and forced flags. `stream.playlist.variants` lists bandwidth, resolution, codecs and the audio and subtitle groups each variant uses. A `media` playlist with no renditions means the audio is muxed into the video.
+
+The report holds no URL, query string, signature, cookie, provider ID or account detail. Labels are cut to 64 characters. It's still worth reading before you share it.
+
 ## Credential and URL exposure
 
 Flixtor passwords, cookies, CSRF tokens, provider HTML and signed media URLs are not returned to React or stored in Family Cinema's database, browser storage, state exports or application logs. Resolved media URLs are not cached.
