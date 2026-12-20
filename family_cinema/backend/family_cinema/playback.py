@@ -22,7 +22,7 @@ from .media_reference import MediaBinding
 from .progress import HOUSEHOLD, ProgressService, position_stamp, same_duration, valid_sample
 from .models import CastSession, CastSessionRecord, DownloadJobRecord, EpisodeRef, LibraryRecord, TitleRef
 from .remote_cast import RemoteAction, RemoteCast, RemoteCastView, RemoteProvider
-from .remote_media import PlexRelayMedia, RemoteCastIdentity, RemoteMedia, media_digest
+from .remote_media import PlexRelayMedia, RelayPlaylistMedia, RemoteCastIdentity, RemoteMedia, media_digest
 from .settings import load_public_settings
 from .storage import STORAGE_LOCK, StorageError
 
@@ -323,7 +323,7 @@ class PlaybackService:
             self._resume_confirmation.pop(row.id, None)
             session.commit()
 
-    async def request_remote(self, receiver_id: str, registry_id: str, media: RemoteMedia | PlexRelayMedia, *,
+    async def request_remote(self, receiver_id: str, registry_id: str, media: RemoteMedia | PlexRelayMedia | RelayPlaylistMedia, *,
                              owner: str, ref: TitleRef | EpisodeRef, provider: RemoteProvider = "flixtor",
                              replace_playback: bool = False, resume: bool | None = False,
                              before_send: Callable[[], None] | None = None,
@@ -331,7 +331,7 @@ class PlaybackService:
         """Serialize a provider start with managed starts and keep the claim in memory."""
         with self._reserve_start(receiver_id):
             async with self._commands:
-                if not isinstance(media, RemoteMedia if provider == "flixtor" else PlexRelayMedia):
+                if not isinstance(media, (RemoteMedia, RelayPlaylistMedia) if provider == "flixtor" else PlexRelayMedia):
                     raise PlaybackError('Unsupported remote media target')
                 try:
                     media.validate()

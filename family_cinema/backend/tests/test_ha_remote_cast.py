@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from family_cinema.ha import HACommandUncertain, HAError
-from family_cinema.remote_media import HLS, RemoteMedia
+from family_cinema.remote_media import HLS, RelayPlaylistMedia, RemoteMedia
 from test_ha import CAST, HAFixture, state
 
 REGISTRY = "cast-registry"
@@ -103,6 +103,20 @@ def test_remote_cast_dispatches_once_after_identity_and_authorization_checks(nat
         assert fixture.posts() == [("POST", "/core/api/services/media_player/play_media", {
             "entity_id": CAST,
             "media_content_id": MEDIA.url,
+            "media_content_type": cast_content_type,
+        })]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("native_player", "cast_content_type"), [(False, HLS), (True, "video")])
+def test_remote_cast_dispatches_relay_playlist_as_video_in_native_mode(native_player, cast_content_type):
+    async def run():
+        fixture = RemoteFixture()
+        media = RelayPlaylistMedia(f"http://192.168.1.20:8100/cast-hls/{'a' * 43}/master.m3u8", native_player)
+        await fixture.adapter().play_remote_media(CAST, REGISTRY, media)
+        assert fixture.posts() == [("POST", "/core/api/services/media_player/play_media", {
+            "entity_id": CAST,
+            "media_content_id": media.url,
             "media_content_type": cast_content_type,
         })]
     asyncio.run(run())

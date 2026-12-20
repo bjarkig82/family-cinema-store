@@ -16,7 +16,7 @@ from uvicorn import Config, Server
 
 from .providers.plex import PlexStream
 from .providers.private_http import private_http
-from .remote_media import PlexRelayMedia, plex_relay_origin
+from .remote_media import PlexRelayMedia, RelayPlaylistMedia, plex_relay_origin
 
 
 CAST_PORT = 8100
@@ -53,6 +53,22 @@ class Lease:
         return not self.revoked and monotonic() < self.expires
 
 
+@dataclass
+class PlaylistLease:
+    master: str = field(repr=False)
+    subtitles: str = field(repr=False)
+    valid: Callable[[], bool] = field(repr=False)
+    expires: float
+    active: bool = False
+    revoked: bool = False
+
+    def available(self):
+        return not self.revoked and monotonic() < self.expires
+
+
+PLAYLISTS = ("master.m3u8", "subtitles.m3u8")
+
+
 class PlexRelay:
     def __init__(self, address: str | None, transport: httpx.AsyncBaseTransport | None = None):
         self.origin = plex_relay_origin(address)
@@ -60,7 +76,8 @@ class PlexRelay:
                                          timeout=httpx.Timeout(12, connect=4)) if self.origin else None)
         self.app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
         self.app.add_api_route("/plex-media/{capability}", self.stream, methods=["GET", "HEAD", "OPTIONS"])
-        self.leases: dict[str, Lease] = {}
+        self.app.add_api_route("/cast-hls/{capability}/{name}", self.playlist, methods=["GET", "HEAD", "OPTIONS"])
+        self.leases: dict[str, Lease | PlaylistLease] = {}
         self.server: Server | None = None
         self.task: asyncio.Task | None = None
         self.listener: socket.socket | None = None
@@ -133,8 +150,55 @@ class PlexRelay:
 
         return PlexRelayMedia(f"{self.origin}/plex-media/{capability}", source.mime, native_player), revoke
 
+    async def issue_playlists(self, master: str, subtitles: str, native_player: bool,
+                              valid: Callable[[], bool]):
+        if not self.origin:
+            raise PlexRelayError("Subtitles need the Cast media relay. Ask an administrator to set it up.")
+        for key, lease in list(self.leases.items()):
+            if not lease.available():
+                self.leases.pop(key)
+        if len(self.leases) >= MAX_LEASES:
+            raise PlexRelayError("Too many streams are active.")
+        capability = token_urlsafe(32)
+        lease = PlaylistLease(master, subtitles, valid, monotonic() + START_LEASE)
+        self.leases[capability] = lease
+
+        def revoke():
+            lease.revoked = True
+            self.leases.pop(capability, None)
+
+        return RelayPlaylistMedia(f"{self.origin}/cast-hls/{capability}/master.m3u8", native_player), revoke
+
+    async def playlist(self, capability: str, name: str, request: Request):
+        lease = self.leases.get(capability)
+        headers = {
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if (name not in PLAYLISTS or request.url.query or not isinstance(lease, PlaylistLease)
+                or not lease.available() or not await asyncio.to_thread(lease.valid)):
+            return Response(status_code=404, headers=headers)
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers={
+                **headers, "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+                "Access-Control-Allow-Headers": "Range",
+                "Access-Control-Allow-Private-Network": "true",
+            })
+        body = (lease.master if name == PLAYLISTS[0] else lease.subtitles).encode()
+        headers["Content-Type"] = "application/vnd.apple.mpegurl"
+        if request.method == "HEAD":
+            return Response(headers={**headers, "Content-Length": str(len(body))})
+        if name == PLAYLISTS[0] and not lease.active:
+            lease.active = True
+            lease.expires = monotonic() + ACTIVE_LEASE
+        return Response(body, headers=headers)
+
     async def stream(self, capability: str, request: Request):
         lease = self.leases.get(capability)
+        if not isinstance(lease, Lease):
+            lease = None
         headers = {
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Expose-Headers": "Accept-Ranges, Content-Length, Content-Range",

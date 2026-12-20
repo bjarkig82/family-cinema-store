@@ -103,6 +103,26 @@ class PlexRelayMedia:
         return "video" if self.native_player else self.media_type
 
 
+@dataclass(frozen=True)
+class RelayPlaylistMedia:
+    """An HLS master capability whose playlists are served from this app's LAN relay."""
+
+    url: str = field(repr=False)
+    native_player: bool = False
+    media_type: RemoteMime = field(default=HLS, init=False)
+
+    def validate(self) -> None:
+        parts = urlsplit(self.url)
+        if (plex_relay_origin(f"{parts.scheme}://{parts.netloc}") is None
+                or not re.fullmatch(r"/cast-hls/[A-Za-z0-9_-]{43}/master\.m3u8", parts.path)
+                or parts.query or parts.fragment or parts.username or parts.password):
+            raise ValueError("Unsupported relay playlist target")
+
+    @property
+    def cast_content_type(self) -> str:
+        return "video" if self.native_player else self.media_type
+
+
 def media_digest(media_id: str) -> bytes:
     return sha256(media_id.encode("utf-8", errors="surrogatepass")).digest()
 
