@@ -8,6 +8,8 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
 from pydantic import BaseModel, ConfigDict
@@ -32,6 +34,38 @@ class CaptionChoice(BaseModel):
 
     label: str
     default: bool
+
+
+CAPTION_TTL = timedelta(minutes=5)
+CAPTION_CACHE_MAX = 512
+
+
+def extinf(line: str) -> float:
+    """Seconds from an #EXTINF line; ValueError when malformed or out of range."""
+    value = float(line.partition(":")[2].partition(",")[0])
+    if not 0 <= value < 1e7:
+        raise ValueError("EXTINF out of range")
+    return value
+
+
+class CaptionCache:
+    """Short-lived cache of caption choices keyed by (subject, credentials revision)."""
+
+    def __init__(self, clock: Callable[[], datetime]):
+        self._clock = clock
+        self._items: dict[tuple[str, str], tuple[datetime, list[CaptionChoice]]] = {}
+
+    def get(self, key: tuple[str, str]) -> list[CaptionChoice] | None:
+        cached = self._items.get(key)
+        return list(cached[1]) if cached is not None and cached[0] > self._clock() else None
+
+    def put(self, key: tuple[str, str], choices: list[CaptionChoice]) -> None:
+        now = self._clock()
+        if len(self._items) >= CAPTION_CACHE_MAX:
+            self._items = {k: v for k, v in self._items.items() if v[0] > now}
+            if len(self._items) >= CAPTION_CACHE_MAX:
+                self._items.clear()
+        self._items[key] = (now + CAPTION_TTL, list(choices))
 
 
 def _allowed_url(value: object, origin: str) -> bool:

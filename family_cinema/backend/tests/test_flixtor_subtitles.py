@@ -1,9 +1,12 @@
+import dataclasses
 import json
+import logging
 
 import httpx
+import pytest
 
 from family_cinema.models import TitleRef
-from family_cinema.providers.flixtor import FlixtorService
+from family_cinema.providers.flixtor import FlixtorService, FlixtorUnavailable
 from family_cinema.providers.flixtor_subtitles import (
     SUBTITLE_PLAYLIST,
     CaptionChoice,
@@ -177,7 +180,22 @@ def test_caption_choices_lists_labels_without_reading_playlists():
                        CaptionChoice(label="French", default=False)]
 
 
-def test_caption_choices_are_cached_per_revision():
+class CountingFeed(PlaybackFeed):
+    def __init__(self):
+        super().__init__()
+        self.players = []
+
+    def __call__(self, request):
+        if request.url.path.startswith("/ajax/v4/"):
+            self.players.append(request.url.path)
+        return super().__call__(request)
+
+
+def player_requests(feed):
+    return feed.players
+
+
+def test_caption_choices_are_cached_per_subject():
     feed = captioned(EpisodeFeed())
     service = subject(feed)
     try:
@@ -186,6 +204,114 @@ def test_caption_choices_are_cached_per_revision():
     finally:
         service.close()
     assert feed.player_calls == ["/ajax/v4/e/555/2/6"]
+
+
+def test_caption_choices_miss_when_the_credentials_revision_changes():
+    feed = captioned(CountingFeed())
+    service = subject(feed)
+    other = dataclasses.replace(credentials(), revision="other-revision")
+    try:
+        service.caption_choices(MOVIE, "tt1160419", credentials())
+        service.caption_choices(MOVIE, "tt1160419", other)
+    finally:
+        service.close()
+    assert player_requests(feed) == ["/ajax/v4/m/987"] * 2
+
+
+def test_caption_choices_for_a_missing_title_are_empty_and_cached():
+    feed = captioned(CountingFeed())
+    feed.search_html = ""
+    service = subject(feed)
+    try:
+        assert service.caption_choices(MOVIE, "tt1160419", credentials()) == []
+        searches = feed.searches
+        assert service.caption_choices(MOVIE, "tt1160419", credentials()) == []
+    finally:
+        service.close()
+    assert feed.searches == searches and player_requests(feed) == []
+
+
+def test_caption_choices_do_not_cache_a_temporary_failure():
+    class Flaky(CountingFeed):
+        down = True
+
+        def __call__(self, request):
+            if request.url.path == "/ajax/v4/m/987" and self.down:
+                self.players.append(request.url.path)
+                return httpx.Response(503)
+            return super().__call__(request)
+
+    feed = captioned(Flaky())
+    service = subject(feed)
+    try:
+        with pytest.raises(FlixtorUnavailable):
+            service.caption_choices(MOVIE, "tt1160419", credentials())
+        feed.down = False
+        choices = service.caption_choices(MOVIE, "tt1160419", credentials())
+    finally:
+        service.close()
+    assert [c.label for c in choices] == ["English", "French"]
+    assert player_requests(feed) == ["/ajax/v4/m/987"] * 2
+
+
+def test_caption_choices_do_not_cache_a_rejected_player_payload(caplog):
+    feed = CountingFeed()
+    feed.player_text = "not json"
+    service = subject(feed)
+    try:
+        with caplog.at_level(logging.WARNING):
+            assert service.caption_choices(MOVIE, "tt1160419", credentials()) == []
+        captioned(feed)
+        choices = service.caption_choices(MOVIE, "tt1160419", credentials())
+    finally:
+        service.close()
+    assert len(choices) == 2
+    assert "reason=" in caplog.text and "tmdb_id=42" in caplog.text
+    assert "https://" not in caplog.text and "sig=" not in caplog.text
+
+
+class AudioFeed(PlaybackFeed):
+    def __call__(self, request):
+        if request.url.path == "/hls/audio":
+            self.manifest_calls.append(request.url.path)
+            return httpx.Response(200, text="#EXTM3U\n#EXTINF:9,\na.ts\n#EXT-X-ENDLIST\n", headers={
+                "Content-Type": "application/x-mpegURL", "Access-Control-Allow-Origin": "*"})
+        return super().__call__(request)
+
+
+def cast(feed):
+    service = subject(feed)
+    try:
+        return service.cast_stream(MOVIE, "tt1160419", credentials())
+    finally:
+        service.close()
+
+
+def test_duration_comes_from_the_video_variant_not_a_listed_audio_rendition():
+    feed = AudioFeed()
+    feed.master = ('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="x",URI="audio"\n'
+                   '#EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO="a"\n720\n')
+    stream = cast(feed)
+    assert stream.duration == 4.0
+    assert "/hls/audio" in feed.manifest_calls
+
+
+def test_duration_of_a_media_playlist_file_is_its_own_sum():
+    feed = PlaybackFeed()
+    feed.master = "#EXTM3U\n#EXTINF:2.5,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST\n"
+    assert cast(feed).duration == 5.5
+
+
+@pytest.mark.parametrize("kind", ["zero", "audio_only"])
+def test_stream_without_a_positive_video_duration_is_rejected(kind, caplog):
+    feed = AudioFeed()
+    if kind == "zero":
+        feed.master = "#EXTM3U\n#EXTINF:0,\na.ts\n#EXT-X-ENDLIST\n"
+    else:
+        feed.master = '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="x",URI="audio"\n'
+    with caplog.at_level(logging.WARNING):
+        assert cast(feed) is None
+    assert "reason=manifest_format" in caplog.text
 
 
 def test_caption_choices_for_an_episode_use_the_episode_player():
