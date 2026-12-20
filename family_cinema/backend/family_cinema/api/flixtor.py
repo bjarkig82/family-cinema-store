@@ -13,13 +13,13 @@ from ..flixtor_account import FlixtorAccount, FlixtorCredentialError
 from ..ha import HACommandUncertain, HAError
 from ..identity import CurrentProfile, account
 from ..models import EpisodeRef, TitleKind, TitleRef
-from ..playback import PlaybackError
+from ..playback import PlaybackError, PlaybackService, RemoteRestart
 from ..plex_relay import RELAY_REQUIRED, PlexRelayError
 from ..providers.budget import ProviderBudget
 from ..providers.flixtor_subtitles import CaptionChoice, choose_caption, subtitle_master, subtitle_playlist
 from ..providers.flixtor import FlixtorLookup, FlixtorUnavailable, RESOLUTION_SECONDS, load_credentials
 from ..providers.tmdb import TMDBProvider
-from ..remote_cast import RemoteCastView, RemoteControl, RestartPoint, SubtitleState
+from ..remote_cast import RemoteCastView, RemoteControl, SubtitleState
 from ..settings import get_provider_key
 from .catalogue import AgePolicy, recheck_age_limit
 from .playback import ItemId, ReceiverId
@@ -193,7 +193,7 @@ async def _resolve_media(request: Request, query: FlixtorCast):
 
 
 async def _request_cast(request: Request, query: FlixtorCast, age, owner: str, *,
-                        session_id: str | None = None, restart_at: RestartPoint | None = None) -> str:
+                        restart: RemoteRestart | None = None) -> str:
     revision, media, revoke, subtitles = await _resolve_media(request, query)
 
     def revalidate_account():
@@ -208,7 +208,10 @@ async def _request_cast(request: Request, query: FlixtorCast, age, owner: str, *
         result = await request.app.state.playback_service.request_remote(
             query.receiver_id, query.registry_id, media, replace_playback=query.replace_playback,
             owner=owner, ref=query.ref(), before_send=revalidate_account, resume=query.resume,
-            revoke=revoke, subtitles=subtitles, session_id=session_id, restart_at=restart_at)
+            revoke=revoke, subtitles=subtitles,
+            session_id=restart.cast.view.id if restart is not None else None,
+            restart_at=restart.point if restart is not None else None,
+            replaces=restart.cast if restart is not None else None)
         keep_lease = True
     except HACommandUncertain:
         # The receiver may already have received the command.
@@ -291,15 +294,19 @@ async def change_subtitles(session_id: ItemId, request: Request, body: LaunchBod
         restart = await request.app.state.playback_service.remote_restart(profile_id, session_id)
     except PlaybackError as error:
         raise HTTPException(409, str(error)) from None
-    ref = restart.ref
-    await asyncio.to_thread(age.require, ref)
-    title = ref.series if isinstance(ref, EpisodeRef) else ref
-    query = FlixtorCast(
-        kind=title.kind, id=title.tmdb_id,
-        season=ref.season if isinstance(ref, EpisodeRef) else None,
-        episode=ref.episode if isinstance(ref, EpisodeRef) else None,
-        receiver_id=restart.receiver_id, registry_id=restart.registry_id, native_player=restart.native_player,
-        replace_playback=True, resume=restart.resume, subtitles=change.subtitles)
-    session_id = await _request_cast(request, query, age, profile_id, session_id=session_id,
-                                     restart_at=restart.point)
+    # remote_restart claimed the cast: release it on every failure before the replacing cast exists.
+    try:
+        ref = restart.ref
+        await asyncio.to_thread(age.require, ref)
+        title = ref.series if isinstance(ref, EpisodeRef) else ref
+        query = FlixtorCast(
+            kind=title.kind, id=title.tmdb_id,
+            season=ref.season if isinstance(ref, EpisodeRef) else None,
+            episode=ref.episode if isinstance(ref, EpisodeRef) else None,
+            receiver_id=restart.receiver_id, registry_id=restart.registry_id, native_player=restart.native_player,
+            replace_playback=True, resume=restart.resume, subtitles=change.subtitles)
+        session_id = await _request_cast(request, query, age, profile_id, restart=restart)
+    except BaseException:
+        PlaybackService.release_restart(restart)
+        raise
     return {"status": "requested", "session_id": session_id}

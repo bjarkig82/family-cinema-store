@@ -1,7 +1,7 @@
 """Durable complete-file Cast sessions; unknown is not playback completion."""
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import math
 import time
@@ -58,6 +58,8 @@ class RemoteRestart:
     # Without a point, start where the original cast was going to: its pending
     # saved checkpoint (None looks it up again) or the beginning (False).
     resume: bool | None = None
+    # The claimed cast. Only this exact cast may be replaced by the change.
+    cast: RemoteCast | None = field(default=None, repr=False, compare=False)
 
 
 class PlaybackService:
@@ -353,21 +355,22 @@ class PlaybackService:
                              revoke: Callable[[], None] | None = None,
                              subtitles: SubtitleState | None = None,
                              session_id: str | None = None,
-                             restart_at: RestartPoint | None = None) -> str:
+                             restart_at: RestartPoint | None = None,
+                             replaces: RemoteCast | None = None) -> str:
         """Serialize a provider start with managed starts and keep the claim in memory.
 
-        With session_id, replace that cast on the same receiver and keep its id.
-        restart_at is a one-shot seek target that is never saved as progress.
+        With session_id, replace exactly the cast claimed by remote_restart
+        (replaces) on the same receiver and keep its id. restart_at is a one-shot
+        seek target that is never saved as progress.
         """
         with self._reserve_start(receiver_id):
             async with self._commands:
-                restarted = None
-                if session_id is not None:
-                    restarted = self._remote_casts.get(receiver_id)
-                    if (restarted is None or restarted.view.id != session_id or restarted.owner != owner or
-                            restarted.provider != provider or restarted.ended):
-                        raise PlaybackError("Cast session not found")
-                    restarted.begin_restart()
+                restarted = replaces if session_id is not None else None
+                if session_id is not None and (
+                        restarted is None or self._remote_casts.get(receiver_id) is not restarted or
+                        not restarted.restarting or restarted.view.id != session_id or
+                        restarted.owner != owner or restarted.provider != provider or restarted.ended):
+                    raise PlaybackError("Cast session not found")
                 try:
                     return await self._request_remote(
                         receiver_id, registry_id, media, owner=owner, ref=ref, provider=provider,
@@ -519,6 +522,22 @@ class PlaybackService:
             raise PlaybackError('Receiver playback verification already in progress')
         if cast.ended:
             raise PlaybackError("This cast has ended. Cast the title again.")
+        # Claim the cast before any await, so a second change is refused until
+        # this one is dispatched or released with release_restart.
+        cast.begin_restart()
+        try:
+            return await self._restart_plan(cast)
+        except BaseException:
+            cast.cancel_restart()
+            raise
+
+    @staticmethod
+    def release_restart(restart: RemoteRestart) -> None:
+        """Release a claim from remote_restart after a change failed before replacing the cast."""
+        if restart.cast is not None and restart.cast.restarting:
+            restart.cast.cancel_restart()
+
+    async def _restart_plan(self, cast: RemoteCast) -> RemoteRestart:
         try:
             state = await self.ha.receiver_state(cast.receiver_id, feature=0)
         except HAError:
@@ -543,7 +562,7 @@ class PlaybackService:
         # checkpoint (looked up again) or the beginning.
         resume = False if point is None and cast.checkpoint is None else None
         return RemoteRestart(cast.receiver_id, cast.identity.registry_id, cast.view.ref, cast.native_player,
-                             point, resume)
+                             point, resume, cast)
 
     def remote_ref(self, owner: str, session_id: str, *, provider: RemoteProvider = "flixtor"):
         return self._remote_session(owner, session_id, provider).view.ref

@@ -12,7 +12,7 @@ from family_cinema.remote_media import RelayPlaylistMedia, RemoteMedia
 from ingress_identity import VIEWER_ID, identity_headers, ingress_client
 from test_flixtor_cast_api import BODY, HEADERS, RemoteHA, fixture_app
 from test_flixtor_lookup import EMAIL, PASSWORD
-from test_flixtor_playback import MEDIA_URL
+from test_flixtor_playback import MEDIA_URL, PlaybackFeed
 from test_ha import state
 from test_ha_remote_cast import ReplacingFixture
 
@@ -32,10 +32,10 @@ def captions():
     ]})
 
 
-def build(settings, relay=True, ha=None):
+def build(settings, relay=True, ha=None, feed=None):
     ha = ha or Receiver()
     current = settings.model_copy(update={"plex_cast_url": RELAY if relay else None})
-    app, feed = fixture_app(current, ha, plex_relay_port=None)
+    app, feed = fixture_app(current, ha, feed=feed, plex_relay_port=None)
     feed.player_text = captions()
     return app, ha
 
@@ -356,3 +356,58 @@ def test_changing_episode_subtitles_keeps_the_exact_episode(settings):
         assert 600 <= seeks(fixture)[0] <= 602
         view, = client.get("/api/flixtor/now-playing").json()
         assert (view["id"], view["ref"]) == (session_id, EPISODE_REF)
+
+
+class HeldFeed(PlaybackFeed):
+    """Blocks the Flixtor player request while `held` is set, so a change can be caught mid-resolution."""
+
+    def __init__(self):
+        super().__init__()
+        self.held = False
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def __call__(self, request):
+        if self.held and request.url.path.startswith("/ajax/v4/"):
+            self.entered.set()
+            self.release.wait(10)
+        return super().__call__(request)
+
+
+def test_a_change_during_stream_resolution_refuses_a_second_change(settings):
+    fixture, feed = ReplacingFixture(status="idle"), HeldFeed()
+    app, _ = build(settings, ha=fixture.adapter(), feed=feed)
+    with TestClient(app) as client:
+        cast_english(client)
+        observe(client, app, fixture, **playing(played(fixture)[0], 600))
+        session_id, path = change_path(client)
+        feed.held = True
+        pool = ThreadPoolExecutor(1)
+        try:
+            first = pool.submit(client.post, path, json={"subtitles": "French"}, headers=HEADERS)
+            assert feed.entered.wait(10)
+            second = client.post(path, json={"subtitles": None}, headers=HEADERS)
+        finally:
+            feed.release.set()
+            pool.shutdown(wait=False)
+        assert first.result(10).status_code == 200
+        assert second.status_code == 409
+        assert second.json()["detail"] == "Receiver playback verification already in progress"
+        assert len(played(fixture)) == 2
+        assert client.get("/api/flixtor/now-playing").json()[0]["id"] == session_id
+
+
+def test_a_failed_change_releases_the_cast(settings):
+    fixture, feed = ReplacingFixture(status="idle"), PlaybackFeed()
+    app, _ = build(settings, ha=fixture.adapter(), feed=feed)
+    with TestClient(app) as client:
+        cast_english(client)
+        observe(client, app, fixture, **playing(played(fixture)[0], 600))
+        _, path = change_path(client)
+        feed.manifest_status = 503
+        failed = client.post(path, json={"subtitles": "French"}, headers=HEADERS)
+        assert failed.status_code == 503
+        assert len(played(fixture)) == 1
+        feed.manifest_status = 200
+        response = client.post(path, json={"subtitles": "French"}, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        assert len(played(fixture)) == 2
