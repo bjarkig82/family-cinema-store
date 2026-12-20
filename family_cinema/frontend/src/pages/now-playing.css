@@ -159,3 +159,12 @@
   color: var(--muted);
   text-align: end;
 }
+
+.now-playing-subtitles dd {
+  display: grid;
+  justify-items: end;
+}
+
+.now-playing-subtitles .hint {
+  margin: .25rem 0;
+}

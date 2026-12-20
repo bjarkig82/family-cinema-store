@@ -5,8 +5,9 @@ import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
 import { BrowseTitleLink, useBrowseState, useRestoreBrowsePosition } from "../browseHistory";
 import { PlaybackStatus, useCast } from "../components/ReceiverPicker";
-import { Empty, Heading, Icon, Loading, Notice, time } from "../components/ui";
-import { refLabel, titleOf, titlePath, type Detail, type MediaRef } from "../types";
+import SubtitlePicker from "../components/SubtitlePicker";
+import { Empty, Heading, Icon, Loading, Notice, time, useTvMemory } from "../components/ui";
+import { refLabel, titleOf, titlePath, type Detail, type MediaRef, type SubtitleState } from "../types";
 import "./now-playing.css";
 
 type Action = "play" | "pause" | "stop" | "seek" | "skip_back" | "skip_forward" |
@@ -24,6 +25,7 @@ interface Cast {
   muted: boolean | null;
   controls: Action[];
   message: string | null;
+  subtitles?: SubtitleState | null;
 }
 type ProviderCast = Cast & { provider: "flixtor" | "plex" };
 
@@ -135,9 +137,11 @@ function Remote({ session, offline, reload }: { session: ProviderCast; offline: 
   const [draft, setDraft] = useState<number | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const { rememberSubtitles } = useTvMemory();
   const position = draft ?? session.position;
   const playAction = session.status === "playing" ? "pause" : "play";
   const can = (action: Action) => !offline && !pending && session.controls.includes(action);
+  const subtitles = session.provider === "flixtor" ? session.subtitles : null;
   const canSeek = can("seek") && session.position !== null && session.duration !== null;
 
   async function send(action: Action, seek?: number) {
@@ -148,6 +152,21 @@ function Remote({ session, offline, reload }: { session: ProviderCast; offline: 
       await streamingAction<void>(session.provider + "/now-playing/" + session.id + "/control", "POST", {
         action, ...(seek === undefined ? {} : { position: seek }),
       });
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      reload();
+      setPending(false);
+    }
+  }
+
+  async function changeSubtitles(label: string | null) {
+    if (pending) return;
+    setPending(true);
+    setError("");
+    try {
+      await streamingAction<void>("flixtor/now-playing/" + session.id + "/subtitles", "POST", { subtitles: label });
+      rememberSubtitles(label);
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -213,8 +232,26 @@ function Remote({ session, offline, reload }: { session: ProviderCast; offline: 
           onClick={() => void send("volume_up")}>+</button>
       </div>
       <dl className="now-playing-tracks">
-        <div><dt>Subtitles</dt><dd>Unavailable on this Cast connection</dd></div>
-        <div><dt>Audio track</dt><dd>Unavailable on this Cast connection</dd></div>
+        {subtitles ? (
+          <>
+            <div className="now-playing-subtitles">
+              <dt>Subtitles</dt>
+              <dd>
+                <SubtitlePicker value={subtitles.active} loading={false}
+                  options={{ available: subtitles.available, choices: subtitles.choices.map(label => ({ label, default: false })) }}
+                  disabled={offline || pending || session.status === "requested" || !subtitles.available}
+                  onChange={label => void changeSubtitles(label)} />
+                <p className="hint">Changing subtitles restarts playback on the TV at the current spot.</p>
+              </dd>
+            </div>
+            <div><dt>Audio track</dt><dd>Original audio (Flixtor offers one)</dd></div>
+          </>
+        ) : (
+          <>
+            <div><dt>Subtitles</dt><dd>Unavailable on this Cast connection</dd></div>
+            <div><dt>Audio track</dt><dd>Unavailable on this Cast connection</dd></div>
+          </>
+        )}
       </dl>
     </>
   );
