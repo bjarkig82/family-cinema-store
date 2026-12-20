@@ -240,12 +240,17 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     flixtor_receiver = FlixtorReceiver()
     flixtor_feed = PlaybackFeed()
     flixtor_feed.cors = None
+    flixtor_feed.player_text = json.dumps({"file": MEDIA_URL, "downloadId": "", "tracks": [
+        {"kind": "captions", "label": "English", "file": "https://flixtor.vip/sub/fixture/en.vtt", "default": True},
+        {"kind": "captions", "label": "French", "file": "https://flixtor.vip/sub/fixture/fr.vtt"},
+    ]})
     flixtor = create_app(Settings(
         data_dir=root / "flixtor-data", media_root=root / "flixtor-media",
         ingress_only=False, static_dir=embedded.state.settings.static_dir,
+        plex_cast_url="http://127.0.0.1:8100",
     ), tmdb_transport=StreamingCatalogue().transport(), ha_adapter=flixtor_receiver.adapter(),
        flixtor_transport=httpx.MockTransport(flixtor_feed), screenwise_transport=no_screenwise(),
-       monitor_playback=True)
+       monitor_playback=True, plex_relay_port=None)
     flixtor.dependency_overrides[can_manage] = lambda: True
     flixtor.dependency_overrides[can_manage_flixtor] = lambda: True
 

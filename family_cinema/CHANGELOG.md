@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.0
+
+- Choose subtitles before casting a Flixtor movie or episode. **Watch on TV → Flixtor** has a **Subtitles** picker with the captions Flixtor offers; **Off** casts the stream as before.
+- Change subtitles while a Flixtor cast is playing from **Now Playing**. The TV restarts at the current spot. **Now Playing** also shows that Flixtor offers one audio track.
+- Subtitles need the **Cast media relay**, the network port set with `plex_cast_url` that Plex casting already uses. Without it the picker is disabled and casting works without subtitles.
+- **Resume on Flixtor** in **Watch history** now uses the subtitle choice this browser remembers. If Flixtor no longer offers it or the relay is off, it resumes without subtitles.
+- The Plex Cast media relay port is now called **Cast media relay**.
+
 ## 0.9.1
 
 - Show **Continue watching** on Discover as a row of posters like the other rows, with a progress bar and the time left on each. A series appears once, at its most recent unfinished episode.

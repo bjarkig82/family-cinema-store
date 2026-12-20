@@ -39,7 +39,9 @@ Family Cinema resolves a short-lived Cast stream and sends it to Home Assistant 
 
 Open **Now Playing** on any device signed into the Home Assistant account that started the cast. Once the receiver confirms playback, the remote shows the movie or episode, TV, and current position. Receiver support determines whether play, pause, stop, seek, volume, and mute are available. The skip buttons jump back 10 seconds or forward 30 seconds. Leaving Now Playing keeps playback running. Use **Stop** to end the cast.
 
-The Home Assistant Cast connection currently reports no subtitle or audio-track controls to Family Cinema. When the TV switches to another title or Family Cinema loses the session, the remote disables playback controls. Restarting Family Cinema clears its active Flixtor session records.
+**Subtitles.** Under **Watch on TV → Flixtor**, the **Subtitles** picker lists the captions Flixtor offers for the movie or episode. Choose one before you cast, or leave it on **Off** to cast the stream directly. In **Now Playing**, choose another subtitle (or **Off**) to change it. This restarts playback on the TV at the current spot. **Resume on Flixtor** in **Watch history** has no picker and uses the subtitle choice this browser remembers, if Flixtor still offers it and the **Cast media relay** is set up; otherwise it resumes without subtitles. Subtitles need the **Cast media relay**: set the `plex_cast_url` option and enable its network port as described under Plex casting below. Without it the picker is disabled and casting without subtitles works as before. Flixtor offers one audio track, so **Now Playing** shows it as read-only.
+
+When the TV switches to another title or Family Cinema loses the session, the remote disables playback controls. Restarting Family Cinema clears its active Flixtor session records.
 
 ### Plex shared libraries
 
@@ -53,12 +55,12 @@ Family Cinema encrypts the linked account token in its private app database usin
 
 ### Cast Plex movies and episodes
 
-1. In the Home Assistant **Family Cinema app configuration**, enable the **Plex Cast media relay** network port. Use host port 8100 or another available port. Set `plex_cast_url` to the Home Assistant machine’s private IPv4 address and that host port, such as `http://192.168.1.20:8100`. Restart Family Cinema. The receiver must be able to reach that address over the local network.
+1. In the Home Assistant **Family Cinema app configuration**, enable the **Cast media relay** network port. Use host port 8100 or another available port. Set `plex_cast_url` to the Home Assistant machine’s private IPv4 address and that host port, such as `http://192.168.1.20:8100`. Restart Family Cinema. The receiver must be able to reach that address over the local network.
 2. In Family Cinema, open **Settings → Plex account → Enable Plex casting for this profile**. Authorize your Plex account once and choose **Check Cast authorization**. Use the Plex account with access to the shared library. Only this Home Assistant profile can cast using the linked account.
 3. Choose a matched movie or select an exact TV episode. Open **Watch on TV → Plex**, choose a copy if shown, choose a **Playback target**, and press **Cast movie** or **Cast episode**. If the receiver is busy, the replacement button explicitly requests that it stop its current playback.
 4. **Now Playing** opens automatically for the selected item and receiver. Play, pause, stop, seek, skip, volume, and mute are available when the receiver confirms playback and reports support for them.
 
-The relay provides the receiver with a temporary URL for the selected item. Plex credentials stay in Family Cinema, and the relay port serves only media for active Cast requests. Keep this port on your local network. **Disable Plex casting** revokes casting for the profile. Disconnecting Plex also revokes casting.
+The relay provides the receiver with a temporary URL for the selected item. It also serves Flixtor subtitle playlists. Plex credentials stay in Family Cinema, and the relay port serves only media for active Cast requests. Keep this port on your local network. **Disable Plex casting** revokes casting for the profile. Disconnecting Plex also revokes casting.
 
 Plex Cast uses a seekable direct-play stream in native-player mode. The selected receiver must be able to play the file’s container and codecs. Native players such as mpv and VLC can also play compatible MKV files. Use **Open in Plex** for media that requires conversion or a format the receiver cannot play. Plex’s server reachability and playback permissions apply. [Plex Media Server API](https://developer.plex.tv/pms/)
 

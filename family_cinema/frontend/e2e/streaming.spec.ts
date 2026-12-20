@@ -127,6 +127,44 @@ test("takes over when an external Cast app acknowledges Stop but stays paused", 
   await expect(page.getByRole("heading", {name: "Provider website", exact: true})).toHaveCount(0);
 });
 
+test("casts a Flixtor movie with subtitles and changes them in Now Playing", async ({page, context, request}) => {
+  const base = "/api/hassio_ingress/flixtor-fixture/";
+  await context.route("https://flixtor.vip/watch/movie/123/test-movie", route => route.fulfill({body: "Flixtor movie fixture"}));
+  async function playCalls() {
+    const response = await request.get("/test/flixtor/receiver-calls");
+    expect(response.ok()).toBe(true);
+    const calls: {path: string, body: {media_content_id?: string}}[] = (await response.json()).service_calls;
+    return calls.filter(call => call.path.endsWith("/play_media"));
+  }
+  expect((await request.put(base + "api/settings/provider-keys/tmdb", {
+    data: {key: "fixture-token"},
+  })).ok()).toBe(true);
+
+  await page.goto(base + "#/title/movie/41");
+  await expect(page.getByRole("heading", {name: "Shared Name"})).toBeVisible();
+  await page.getByRole("button", {name: "Watch on TV", exact: true}).click();
+  const panel = page.getByRole("region", {name: "Watch on TV"});
+  await panel.getByRole("combobox", {name: "Streaming service"}).selectOption({label: "Flixtor"});
+  await panel.getByRole("combobox", {name: "Playback target"}).selectOption("cast-registry");
+  const picker = panel.getByRole("combobox", {name: "Subtitles"});
+  await expect(picker.getByRole("option", {name: "French"})).toBeAttached();
+  await picker.selectOption({label: "English"});
+  const before = (await playCalls()).length;
+  await panel.getByRole("button", {name: /^(Stop playback and cast|Cast movie)/}).click();
+  await expect(page).toHaveURL(/#\/now-playing\?session=/, {timeout: 20_000});
+  await expect.poll(async () => (await playCalls()).length).toBe(before + 1);
+  expect((await playCalls()).at(-1)!.body.media_content_id).toContain("/cast-hls/");
+
+  const nowPlaying = page.getByRole("region", {name: "Now Playing"});
+  const change = nowPlaying.getByRole("combobox", {name: "Subtitles"});
+  await expect(change).toBeEnabled();
+  await expect(change).toHaveValue("English");
+  await change.selectOption({label: "French"});
+  await expect.poll(async () => (await playCalls()).length).toBe(before + 2);
+  expect((await playCalls()).at(-1)!.body.media_content_id).toContain("/cast-hls/");
+  await expect(change).toHaveValue("French");
+});
+
 test("Watch on TV sends a title or app request only after the household confirms its choice", async ({
   page, context, request, baseURL,
 }) => {

@@ -38,7 +38,7 @@ The backend then:
 
 TMDB, sign-in, player and playlist work share one 45-second monotonic deadline. Streamed response bodies have byte limits and deadline checks between chunks. A temporary provider/TMDB/CDN failure returns a retryable availability error; positively unsupported media returns the compatibility fallback instead.
 
-The API returns `{"status":"requested"}` when Home Assistant accepts the service request. **Now Playing** enables transport commands after the selected receiver confirms the requested movie. The session lasts until playback ends or Family Cinema restarts. Progress is saved to the exact movie or episode. Subtitle and audio-track switching remain unavailable for this stream.
+The API returns `{"status":"requested"}` when Home Assistant accepts the service request. **Now Playing** enables transport commands after the selected receiver confirms the requested movie. The session lasts until playback ends or Family Cinema restarts. Progress is saved to the exact movie or episode. Audio-track switching is unavailable: Flixtor offers one audio track. Subtitles use a separate path. With a caption chosen, Family Cinema casts an edited copy of the master playlist from its Cast media relay, with one `TYPE=SUBTITLES` rendition added. The video segments still come from the CDN and the caption file from flixtor.vip. In the spike, mpv selected the rendition and the cues stayed in sync within 0.1 to 0.2 seconds, including after a seek to 63 minutes. With subtitles off, the direct CDN URL is cast as before.
 
 ## Audio and subtitle track check
 
