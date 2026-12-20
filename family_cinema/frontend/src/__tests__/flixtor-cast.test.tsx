@@ -213,3 +213,40 @@ it("keeps Cast available while subtitles load and sends no subtitles", async () 
   await screen.findByRole("heading", { name: "Now Playing" });
   expect(JSON.parse(String(calls.find(call => call.path === "flixtor/cast")!.init.body))).not.toHaveProperty("subtitles");
 });
+
+it("keeps the remembered choice when subtitles never load", async () => {
+  localStorage.setItem(subtitleKey, JSON.stringify("French"));
+  const { card, select } = await openCast(path => {
+    if (path === subtitlePath) return new Promise(() => {});
+    if (path === "flixtor/cast") return launch;
+  });
+  fireEvent.click(await pickTv(card, select));
+  await screen.findByRole("heading", { name: "Now Playing" });
+  expect(localStorage.getItem(subtitleKey)).toBe(JSON.stringify("French"));
+});
+
+it("keeps the remembered choice when this title doesn't offer it", async () => {
+  localStorage.setItem(subtitleKey, JSON.stringify("French"));
+  const { card, select } = await openCast(path => {
+    if (path === subtitlePath) return { available: true, choices: [{ label: "English", default: true }] };
+    if (path === "flixtor/cast") return launch;
+  });
+  await card.findByRole("option", { name: "English" });
+  fireEvent.click(await pickTv(card, select));
+  await screen.findByRole("heading", { name: "Now Playing" });
+  expect(localStorage.getItem(subtitleKey)).toBe(JSON.stringify("French"));
+});
+
+it("remembers Off when the viewer explicitly picks it", async () => {
+  localStorage.setItem(subtitleKey, JSON.stringify("French"));
+  const { card, select } = await openCast(path => {
+    if (path === subtitlePath) return offered;
+    if (path === "flixtor/cast") return launch;
+  });
+  const picker = await card.findByLabelText("Subtitles") as HTMLSelectElement;
+  await waitFor(() => expect(picker.value).toBe("French"));
+  fireEvent.change(picker, { target: { value: "" } });
+  fireEvent.click(await pickTv(card, select));
+  await screen.findByRole("heading", { name: "Now Playing" });
+  expect(localStorage.getItem(subtitleKey)).toBe("null");
+});

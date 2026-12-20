@@ -39,7 +39,7 @@ export default function FlixtorDirectCast({ active, media, preferred }: {
     label={"series" in media ? "Cast episode (experimental)" : "Cast movie (experimental)"} preferred={preferred}
     savedPosition={progress?.status === "partial" && (progress.source == null || progress.source === "flixtor")
       ? progress.position : null}
-    onCast={() => rememberSubtitles(sendable)}
+    onCast={() => { if (picked !== undefined) rememberSubtitles(picked); }}
     extra={<SubtitlePicker value={chosen} onChange={setPicked} options={options}
       loading={subtitles.loading} error={subtitles.error} /> } />;
 }
