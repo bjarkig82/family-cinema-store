@@ -14,6 +14,7 @@ from .flixtor_tracks import clean_text
 
 SUBTITLE_PLAYLIST = "subtitles.m3u8"
 GROUP_ID = "fc-subs"
+URI_ATTRIBUTE = re.compile(r'URI="([^"]*)"', re.IGNORECASE)
 SUBTITLES_ATTRIBUTE = re.compile(r',SUBTITLES=("[^"]*"|[^,]*)', re.IGNORECASE)
 
 
@@ -27,8 +28,10 @@ class CaptionTrack:
 def _allowed_url(value: object, origin: str) -> bool:
     if not isinstance(value, str):
         return False
+    if re.search(r"[\s\x00-\x1f\x7f]", value):
+        return False
     try:
-        parts = urlsplit(value.strip())
+        parts = urlsplit(value)
         host = urlsplit(origin).hostname
         return (
             parts.scheme == "https" and host is not None and parts.hostname == host
@@ -51,7 +54,7 @@ def caption_tracks(payload: dict, origin: str) -> list[CaptionTrack]:
         if label is None or label in seen or not _allowed_url(url, origin):
             continue
         seen.add(label)
-        tracks.append(CaptionTrack(label=label, default=item.get("default") is True, url=url.strip()))
+        tracks.append(CaptionTrack(label=label, default=item.get("default") is True, url=url))
     return tracks
 
 
@@ -89,6 +92,8 @@ def subtitle_master(playlist: str, playlist_url: str, label: str) -> str:
             out.append(urljoin(playlist_url, line))
             after_variant = False
             continue
+        if line.startswith("#"):
+            line = URI_ATTRIBUTE.sub(lambda m: f'URI="{urljoin(playlist_url, m.group(1))}"', line)
         if line or out:
             out.append(line)
     while out and not out[-1]:

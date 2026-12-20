@@ -68,7 +68,29 @@ def test_subtitle_master_adds_one_rendition_and_absolute_variants():
     assert all(line.endswith(',SUBTITLES="fc-subs"') and line.count("SUBTITLES=") == 1 for line in stream)
     uris = [line for line in lines if line and not line.startswith("#")]
     assert uris == ["https://media.xcdn.to/hls/v720/index.m3u8", "https://media.xcdn.to/hls/v1080/index.m3u8"]
-    assert any('TYPE=AUDIO' in line for line in lines)
+    audio = next(line for line in lines if "TYPE=AUDIO" in line)
+    assert _attributes(audio)["URI"] == "https://media.xcdn.to/hls/audio/a.m3u8"
+
+
+def test_subtitle_master_absolutises_uris_on_other_tags():
+    master = MASTER.replace("#EXT-X-STREAM-INF:BANDWIDTH=1000",
+                            '#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=100,URI="iframe/i.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=1000', 1)
+    out = subtitle_master(master, MASTER_URL, "English")
+    iframe = next(line for line in out.splitlines() if line.startswith("#EXT-X-I-FRAME-STREAM-INF"))
+    assert _attributes(iframe)["URI"] == "https://media.xcdn.to/hls/iframe/i.m3u8"
+    assert 'URI="subtitles.m3u8"' in out
+
+
+def test_caption_tracks_reject_unsafe_urls():
+    bad = [
+        "https://flixtor.vip/a\nhttps://evil.example/x.vtt",
+        "https://flixtor.vip/a\t/en.vtt",
+        "https://flixtor.vip/a b/en.vtt",
+        "https://user@flixtor.vip/a.vtt",
+        "https://flixtor.vip/a.vtt#x",
+    ]
+    payload = {"tracks": [caption(f"T{i}", url) for i, url in enumerate(bad)] + [caption("Good")]}
+    assert [t.label for t in caption_tracks(payload, ORIGIN)] == ["Good"]
 
 
 def test_subtitle_master_wraps_a_media_playlist():
