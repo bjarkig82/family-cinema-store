@@ -1,5 +1,6 @@
 """Receiver-confirmed snapshots for provider casts started in Family Cinema."""
 import asyncio
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Callable, Literal
@@ -17,6 +18,7 @@ RemoteAction = Literal[
 ]
 RemoteStatus = Literal["requested", "playing", "paused", "buffering", "unavailable", "ended"]
 RemoteProvider = Literal["flixtor", "plex"]
+STARTING = "Waiting for the TV to confirm playback."
 START_TIMEOUT = 45
 END_VISIBLE_SECONDS = 90
 OBSERVATION_INTERVAL = 1.5
@@ -41,6 +43,13 @@ class SubtitleState(BaseModel):
     choices: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class RestartPoint:
+    """A one-shot in-memory seek target for a replacing cast. Never saved as progress."""
+    position: float
+    duration: float
+
+
 class RemoteCastView(BaseModel):
     id: str
     ref: TitleRef | EpisodeRef
@@ -60,20 +69,25 @@ class RemoteCast:
 
     def __init__(self, owner: str, ref: TitleRef | EpisodeRef, receiver_id: str, identity: RemoteCastIdentity,
                  provider: RemoteProvider = "flixtor", revoke: Callable[[], None] | None = None,
-                 checkpoint: WatchProgress | None = None, subtitles: SubtitleState | None = None):
+                 checkpoint: WatchProgress | None = None, subtitles: SubtitleState | None = None, *,
+                 native_player: bool = False, restart: RestartPoint | None = None, session_id: str | None = None):
         self.owner = owner
         self.receiver_id = receiver_id
         self.identity = identity
         self.provider = provider
         self.revoke = revoke
         self.checkpoint = checkpoint
+        self.native_player = native_player
+        self.restart = restart
+        # While a replacing cast is being requested, show the start message instead of the stop.
+        self.restarting = False
         self.resume_attempted = False
         self.seek_sent_at: datetime | None = None
         self.resume_message: str | None = None
         self.progress_observed_at: datetime | None = None
         self.progress_ended = False
-        self.view = RemoteCastView(id=uuid4().hex, ref=ref, receiver_name=receiver_id, status="requested",
-                                   message="Waiting for the TV to confirm playback.", subtitles=subtitles)
+        self.view = RemoteCastView(id=session_id or uuid4().hex, ref=ref, receiver_name=receiver_id,
+                                   status="requested", message=STARTING, subtitles=subtitles)
         self._started = monotonic()
         self._last_read = -OBSERVATION_INTERVAL
         self.observed_at: datetime | None = None
@@ -91,6 +105,19 @@ class RemoteCast:
             self._ended = monotonic()
             self.release_media()
 
+    def begin_restart(self) -> None:
+        self.restarting = True
+        self.view = RemoteCastView(id=self.view.id, ref=self.view.ref, receiver_name=self.view.receiver_name,
+                                   status="requested", message=STARTING, subtitles=self.view.subtitles)
+
+    def cancel_restart(self) -> None:
+        self.restarting = False
+        self._last_read = -OBSERVATION_INTERVAL
+
+    @property
+    def ended(self) -> bool:
+        return self._ended is not None
+
     def release_media(self) -> None:
         if self.revoke is not None:
             self.revoke()
@@ -98,7 +125,8 @@ class RemoteCast:
 
     async def refresh(self, ha: HAAdapter) -> RemoteCastView:
         async with self._observation:
-            if self._ended is not None or monotonic() - self._last_read < OBSERVATION_INTERVAL:
+            if (self._ended is not None or self.restarting or
+                    monotonic() - self._last_read < OBSERVATION_INTERVAL):
                 return self.view
             try:
                 state = await ha.receiver_state(self.receiver_id, feature=0)

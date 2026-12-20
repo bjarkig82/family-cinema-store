@@ -1,6 +1,7 @@
 """Durable complete-file Cast sessions; unknown is not playback completion."""
 import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass
 import hashlib
 import math
 import time
@@ -21,12 +22,21 @@ from .library import REF
 from .media_reference import MediaBinding
 from .progress import HOUSEHOLD, ProgressService, position_stamp, same_duration, valid_sample
 from .models import CastSession, CastSessionRecord, DownloadJobRecord, EpisodeRef, LibraryRecord, TitleRef
-from .remote_cast import RemoteAction, RemoteCast, RemoteCastView, RemoteProvider, SubtitleState
+from .remote_cast import RemoteAction, RemoteCast, RemoteCastView, RemoteProvider, RestartPoint, SubtitleState
 from .remote_media import PlexRelayMedia, RelayPlaylistMedia, RemoteCastIdentity, RemoteMedia, media_digest
 from .settings import load_public_settings
 from .storage import STORAGE_LOCK, StorageError
 
 WAITING = ('queued','running','cancelling','finalizing','uncertain')
+# Remote seek messages (refused, requested, unconfirmed) for a saved resume and a subtitle restart.
+SEEK_MESSAGES = {
+    False: ("The TV could not resume this stream. Your saved position is still available.",
+            "Resume requested. Waiting for the TV to report the saved position.",
+            "The TV could not confirm the resume seek. Your saved position is still available."),
+    True: ("The TV could not return to the previous spot. Your saved position is still available.",
+           "Returning to the previous spot. Waiting for the TV to report it.",
+           "The TV could not confirm the seek to the previous spot. Your saved position is still available."),
+}
 
 
 class PlaybackError(RuntimeError):
@@ -35,6 +45,19 @@ class PlaybackError(RuntimeError):
 
 def now():
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+@dataclass(frozen=True)
+class RemoteRestart:
+    """What a replacing cast needs from the cast it restarts. Held in memory only."""
+    receiver_id: str
+    registry_id: str
+    ref: TitleRef | EpisodeRef
+    native_player: bool
+    point: RestartPoint | None
+    # Without a point, start where the original cast was going to: its pending
+    # saved checkpoint (None looks it up again) or the beginning (False).
+    resume: bool | None = None
 
 
 class PlaybackService:
@@ -328,44 +351,70 @@ class PlaybackService:
                              replace_playback: bool = False, resume: bool | None = False,
                              before_send: Callable[[], None] | None = None,
                              revoke: Callable[[], None] | None = None,
-                             subtitles: SubtitleState | None = None) -> str:
-        """Serialize a provider start with managed starts and keep the claim in memory."""
+                             subtitles: SubtitleState | None = None,
+                             session_id: str | None = None,
+                             restart_at: RestartPoint | None = None) -> str:
+        """Serialize a provider start with managed starts and keep the claim in memory.
+
+        With session_id, replace that cast on the same receiver and keep its id.
+        restart_at is a one-shot seek target that is never saved as progress.
+        """
         with self._reserve_start(receiver_id):
             async with self._commands:
-                if not isinstance(media, (RemoteMedia, RelayPlaylistMedia) if provider == "flixtor" else PlexRelayMedia):
-                    raise PlaybackError('Unsupported remote media target')
+                restarted = None
+                if session_id is not None:
+                    restarted = self._remote_casts.get(receiver_id)
+                    if (restarted is None or restarted.view.id != session_id or restarted.owner != owner or
+                            restarted.provider != provider or restarted.ended):
+                        raise PlaybackError("Cast session not found")
+                    restarted.begin_restart()
                 try:
-                    media.validate()
-                except ValueError:
-                    raise PlaybackError('Unsupported remote media target') from None
-                checkpoint = None
-                if resume is not False:
-                    checkpoint = await self._ordered_write(self._resume_remote_checkpoint, owner, ref, provider)
-                    if resume is True and checkpoint is None:
-                        raise PlaybackError("No saved position is available for this streaming service. Reopen Watch history.")
-                allow_active = False
-                if replace_playback:
-                    self._validate_remote_session(receiver_id, registry_id)
-                    current = await self.ha.stop_for_remote_cast(receiver_id, registry_id, before_send=before_send)
-                    if current is not None:
-                        allow_active = current.state in ACTIVE_STATES
-                        if not allow_active:
-                            await self._ordered_write(self._finish_replaced_session, current)
-                self._validate_remote_session(receiver_id)
-                def revalidate():
-                    self._validate_remote_session(receiver_id)
-                    if before_send is not None:
-                        before_send()
+                    return await self._request_remote(
+                        receiver_id, registry_id, media, owner=owner, ref=ref, provider=provider,
+                        replace_playback=replace_playback, resume=resume, before_send=before_send,
+                        revoke=revoke, subtitles=subtitles, session_id=session_id, restart_at=restart_at)
+                except BaseException:
+                    if restarted is not None and self._remote_casts.get(receiver_id) is restarted:
+                        restarted.cancel_restart()
+                    raise
 
-                requested_at = await self.ha.play_remote_media(receiver_id, registry_id, media,
-                                                               allow_active=allow_active, before_send=revalidate)
-                identity = RemoteCastIdentity(registry_id, media_digest(media.url), requested_at)
-                previous = self._remote_casts.get(receiver_id)
-                if previous is not None:
-                    previous.release_media()
-                cast = RemoteCast(owner, ref, receiver_id, identity, provider, revoke, checkpoint, subtitles)
-                self._remote_casts[receiver_id] = cast
-                return cast.view.id
+    async def _request_remote(self, receiver_id, registry_id, media, *, owner, ref, provider, replace_playback,
+                              resume, before_send, revoke, subtitles, session_id, restart_at) -> str:
+        if not isinstance(media, (RemoteMedia, RelayPlaylistMedia) if provider == "flixtor" else PlexRelayMedia):
+            raise PlaybackError('Unsupported remote media target')
+        try:
+            media.validate()
+        except ValueError:
+            raise PlaybackError('Unsupported remote media target') from None
+        checkpoint = None
+        if resume is not False and restart_at is None:
+            checkpoint = await self._ordered_write(self._resume_remote_checkpoint, owner, ref, provider)
+            if resume is True and checkpoint is None:
+                raise PlaybackError("No saved position is available for this streaming service. Reopen Watch history.")
+        allow_active = False
+        if replace_playback:
+            self._validate_remote_session(receiver_id, registry_id)
+            current = await self.ha.stop_for_remote_cast(receiver_id, registry_id, before_send=before_send)
+            if current is not None:
+                allow_active = current.state in ACTIVE_STATES
+                if not allow_active:
+                    await self._ordered_write(self._finish_replaced_session, current)
+        self._validate_remote_session(receiver_id)
+        def revalidate():
+            self._validate_remote_session(receiver_id)
+            if before_send is not None:
+                before_send()
+
+        requested_at = await self.ha.play_remote_media(receiver_id, registry_id, media,
+                                                       allow_active=allow_active, before_send=revalidate)
+        identity = RemoteCastIdentity(registry_id, media_digest(media.url), requested_at)
+        previous = self._remote_casts.get(receiver_id)
+        if previous is not None:
+            previous.release_media()
+        cast = RemoteCast(owner, ref, receiver_id, identity, provider, revoke, checkpoint, subtitles,
+                          native_player=media.native_player, restart=restart_at, session_id=session_id)
+        self._remote_casts[receiver_id] = cast
+        return cast.view.id
 
     def _remote_checkpoint(self, owner, ref):
         with self.session_factory() as session:
@@ -395,26 +444,31 @@ class PlaybackService:
         cast.progress_observed_at = stamp
         if event.state not in ("playing", "paused"):
             return
-        saved = cast.checkpoint
+        # A restart point (a subtitle change) and a saved checkpoint are both
+        # one-shot seek targets; only the checkpoint is compared with the database.
+        saved = cast.restart or cast.checkpoint
         if saved is not None and not cast.resume_attempted:
             if event.duration is None or event.duration <= 0:
                 return
-            current = await self._ordered_write(self._remote_checkpoint, cast.owner, cast.view.ref)
-            if current != saved:
-                cast.checkpoint = None
-                cast.resume_message = "The saved position changed. Playback continued on the TV."
-                return
+            restart = cast.restart is not None
+            if not restart:
+                current = await self._ordered_write(self._remote_checkpoint, cast.owner, cast.view.ref)
+                if current != saved:
+                    cast.checkpoint = None
+                    cast.resume_message = "The saved position changed. Playback continued on the TV."
+                    return
             cast.resume_attempted = True
+            refused, requested, unconfirmed = SEEK_MESSAGES[restart]
             if not same_duration(event.duration, saved.duration) or not event.supported_features & FEATURES["seek"]:
-                cast.resume_message = "The TV could not resume this stream. Your saved position is still available."
+                cast.resume_message = refused
                 return
             try:
                 cast.seek_sent_at = await self.ha.control_remote(
                     cast.receiver_id, cast.identity, "seek", saved.position,
                     observed_at=stamp, expected_duration=saved.duration)
-                cast.resume_message = "Resume requested. Waiting for the TV to report the saved position."
+                cast.resume_message = requested
             except HAError:
-                cast.resume_message = "The TV could not confirm the resume seek. Your saved position is still available."
+                cast.resume_message = unconfirmed
             return
 
         sample = event.position_updated_at
@@ -427,7 +481,7 @@ class PlaybackService:
             # seek can override it, and naturally reaching it can advance it.
             if not same_duration(event.duration, saved.duration) or event.position < saved.position - 1:
                 return
-            cast.checkpoint = None
+            cast.checkpoint = cast.restart = None
             cast.resume_message = None
         await self._ordered_write(self._save_remote_checkpoint, cast.owner, cast.view.ref, event, cast.provider)
 
@@ -458,6 +512,39 @@ class PlaybackService:
             raise PlaybackError("Cast session not found")
         return cast
 
+    async def remote_restart(self, owner: str, session_id: str) -> RemoteRestart:
+        """Describe how to replace a Flixtor cast on its receiver at the spot the viewer has reached."""
+        cast = self._remote_session(owner, session_id, "flixtor")
+        if cast.receiver_id in self._starting_receivers or cast.restarting:
+            raise PlaybackError('Receiver playback verification already in progress')
+        if cast.ended:
+            raise PlaybackError("This cast has ended. Cast the title again.")
+        try:
+            state = await self.ha.receiver_state(cast.receiver_id, feature=0)
+        except HAError:
+            raise PlaybackError("Connection to the TV is unavailable. Check the TV.") from None
+        ours = (state.state in ACTIVE_STATES and
+                cast.identity.matches(state.registry_id, state.media_id, state.updated_at))
+        if cast.observed_at is not None and not ours:
+            raise PlaybackError("The TV is no longer confirmed to be playing this cast. Check the TV.")
+        sample = state.position_updated_at
+        pending = (cast.restart is not None or cast.checkpoint is not None) and (
+            not cast.resume_attempted or
+            (cast.seek_sent_at is not None and (sample is None or sample < cast.seek_sent_at)))
+        point = None
+        if pending:
+            # The TV has not reached its resume or restart spot yet: aim for that spot again.
+            point = cast.restart
+        elif ours:
+            position = state.current_position(datetime.now(UTC))
+            if position is not None:
+                point = RestartPoint(position, state.duration)
+        # Without a point, start where this cast was going to: a pending saved
+        # checkpoint (looked up again) or the beginning.
+        resume = False if point is None and cast.checkpoint is None else None
+        return RemoteRestart(cast.receiver_id, cast.identity.registry_id, cast.view.ref, cast.native_player,
+                             point, resume)
+
     def remote_ref(self, owner: str, session_id: str, *, provider: RemoteProvider = "flixtor"):
         return self._remote_session(owner, session_id, provider).view.ref
 
@@ -478,8 +565,8 @@ class PlaybackService:
             except HAError as error:
                 await cast.command_result(str(error))
                 raise PlaybackError(str(error)) from None
-            if action in ("seek", "skip_back", "skip_forward") and cast.checkpoint is not None:
-                cast.checkpoint = None
+            if action in ("seek", "skip_back", "skip_forward") and (cast.checkpoint or cast.restart) is not None:
+                cast.checkpoint = cast.restart = None
                 cast.seek_sent_at = sent_at
                 cast.resume_message = None
             await cast.command_result("Waiting for the TV to report the updated state.", sent_at=sent_at)

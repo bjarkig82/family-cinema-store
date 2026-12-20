@@ -28,6 +28,9 @@ SIZE = re.compile(r"bytes 0-0/([1-9][0-9]{0,19})")
 LOGGER = logging.getLogger(__name__)
 
 
+RELAY_REQUIRED = "Subtitles need the Cast media relay. Ask an administrator to set it up."
+
+
 class PlexRelayError(Exception):
     pass
 
@@ -153,7 +156,7 @@ class PlexRelay:
     async def issue_playlists(self, master: str, subtitles: str, native_player: bool,
                               valid: Callable[[], bool]):
         if not self.origin:
-            raise PlexRelayError("Subtitles need the Cast media relay. Ask an administrator to set it up.")
+            raise PlexRelayError(RELAY_REQUIRED)
         for key, lease in list(self.leases.items()):
             if not lease.available():
                 self.leases.pop(key)

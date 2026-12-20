@@ -1,11 +1,20 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
-from family_cinema.ha import HAError
+from family_cinema.flixtor_account import FlixtorUpdate, save_flixtor_settings
+from family_cinema.ha import HAError, PlayerState
 from family_cinema.remote_media import RelayPlaylistMedia, RemoteMedia
+from ingress_identity import VIEWER_ID, identity_headers, ingress_client
 from test_flixtor_cast_api import BODY, HEADERS, RemoteHA, fixture_app
+from test_flixtor_lookup import EMAIL, PASSWORD
 from test_flixtor_playback import MEDIA_URL
+from test_ha import state
+from test_ha_remote_cast import ReplacingFixture
 
 RELAY = "http://127.0.0.1:8100"
 VTT = "https://flixtor.vip/sub/synthetic/{}.vtt"
@@ -23,33 +32,12 @@ def captions():
     ]})
 
 
-def relay_app(settings, relay=True):
-    ha = Receiver()
+def build(settings, relay=True, ha=None):
+    ha = ha or Receiver()
     current = settings.model_copy(update={"plex_cast_url": RELAY if relay else None})
-    app, feed = fixture_app(current, ha)
+    app, feed = fixture_app(current, ha, plex_relay_port=None)
     feed.player_text = captions()
     return app, ha
-
-
-def started(app):
-    client = TestClient(app)
-    client.__enter__()
-    assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
-    return client
-
-
-def build(settings, relay=True):
-    import test_flixtor_cast_api as module
-    original = module.create_app
-
-    def create(*args, **kwargs):
-        return original(*args, plex_relay_port=None, **kwargs)
-
-    module.create_app = create
-    try:
-        return relay_app(settings, relay)
-    finally:
-        module.create_app = original
 
 
 def test_subtitle_options_list_labels_only(settings):
@@ -162,3 +150,209 @@ def test_a_busy_relay_never_blocks_an_optional_subtitle_resume(settings):
         assert response.status_code == 200, response.text
         assert isinstance(ha.media, RemoteMedia)
         assert client.get("/api/flixtor/now-playing").json()[0]["subtitles"]["active"] is None
+
+
+DURATION = 8177.93
+HISTORY = "/api/progress/history"
+
+
+def receiver_app(settings):
+    fixture = ReplacingFixture(status="idle")
+    app, _ = build(settings, ha=fixture.adapter())
+    return app, fixture
+
+
+def played(fixture):
+    return [body["media_content_id"] for _, path, body in fixture.posts() if path.endswith("/play_media")]
+
+
+def seeks(fixture):
+    return [body["seek_position"] for _, path, body in fixture.posts() if path.endswith("/media_seek")]
+
+
+def observe(client, app, fixture, **attrs):
+    current = state(**attrs)
+    fixture.states[0] = current
+    client.portal.call(app.state.playback_service.observe, PlayerState.from_ha(current, BODY["registry_id"]))
+
+
+def playing(url, position, duration=DURATION):
+    return {"status": "playing", "content": url, "media_position": position, "media_duration": duration}
+
+
+def change_path(client):
+    session, = client.get("/api/flixtor/now-playing").json()
+    return session["id"], f"/api/flixtor/now-playing/{session['id']}/subtitles"
+
+
+def cast_english(client):
+    assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+    response = client.post("/api/flixtor/cast", json={**BODY, "subtitles": "English"}, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    return response.json()["session_id"]
+
+
+def test_changing_subtitles_restarts_at_the_current_spot(settings):
+    app, fixture = receiver_app(settings)
+    with TestClient(app) as client:
+        session_id = cast_english(client)
+        first, = played(fixture)
+        observe(client, app, fixture, **playing(first, 600))
+        _, path = change_path(client)
+        response = client.post(path, json={"subtitles": "French"}, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"status": "requested", "session_id": session_id}
+        assert [call[1].rsplit("/", 1)[1] for call in fixture.posts()] == ["play_media", "media_stop", "play_media"]
+        second = played(fixture)[1]
+        assert second.startswith(RELAY) and second != first
+        assert seeks(fixture) == []
+
+        observe(client, app, fixture, **playing(second, 0, 8177.928))
+        seek, = seeks(fixture)
+        assert 600 <= seek <= 602
+        view, = client.get("/api/flixtor/now-playing").json()
+        assert view["id"] == session_id
+        assert view["subtitles"] == {"available": True, "active": "French", "choices": ["English", "French"]}
+        with TestClient(app.state.plex_relay.app) as relay:
+            assert relay.get(first.removeprefix(RELAY)).status_code == 404
+            assert 'NAME="French"' in relay.get(second.removeprefix(RELAY)).text
+
+
+def test_turning_subtitles_off_uses_the_direct_stream(settings):
+    app, fixture = receiver_app(settings)
+    with TestClient(app) as client:
+        cast_english(client)
+        first, = played(fixture)
+        observe(client, app, fixture, **playing(first, 600))
+        _, path = change_path(client)
+        assert client.post(path, json={"subtitles": None}, headers=HEADERS).status_code == 200
+        assert played(fixture)[1] == MEDIA_URL
+        assert client.get("/api/flixtor/now-playing").json()[0]["subtitles"]["active"] is None
+        with TestClient(app.state.plex_relay.app) as relay:
+            assert relay.get(first.removeprefix(RELAY)).status_code == 404
+
+
+def test_change_before_playback_starts_keeps_the_resume_point(settings):
+    app, fixture = receiver_app(settings)
+    with TestClient(app) as client:
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        assert client.post("/api/flixtor/cast", json=BODY, headers=HEADERS).status_code == 200
+        observe(client, app, fixture, **playing(MEDIA_URL, 60))
+        observe(client, app, fixture)
+        assert client.get(HISTORY).json()["items"][0]["position"] == 60
+
+        assert client.post("/api/flixtor/cast", json={**BODY, "resume": True}, headers=HEADERS).status_code == 200
+        _, path = change_path(client)
+        assert client.post(path, json={"subtitles": "French"}, headers=HEADERS).status_code == 200
+        restarted = played(fixture)[-1]
+        assert restarted.startswith(RELAY)
+        observe(client, app, fixture, **playing(restarted, 0, 8177.928))
+        assert seeks(fixture) == [60]
+
+
+def test_change_before_playback_keeps_a_start_from_the_beginning(settings):
+    app, fixture = receiver_app(settings)
+    with TestClient(app) as client:
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        assert client.post("/api/flixtor/cast", json=BODY, headers=HEADERS).status_code == 200
+        observe(client, app, fixture, **playing(MEDIA_URL, 60))
+        observe(client, app, fixture)
+
+        assert client.post("/api/flixtor/cast", json={**BODY, "resume": False}, headers=HEADERS).status_code == 200
+        _, path = change_path(client)
+        assert client.post(path, json={"subtitles": "French"}, headers=HEADERS).status_code == 200
+        observe(client, app, fixture, **playing(played(fixture)[-1], 0, 8177.928))
+        assert seeks(fixture) == []
+
+
+def test_concurrent_changes_are_refused(settings):
+    fixture = ReplacingFixture(status="idle")
+    adapter = fixture.adapter()
+    app, _ = build(settings, ha=adapter)
+    entered, release = threading.Event(), threading.Event()
+    original, held = adapter.play_remote_media, []
+
+    async def hold(*args, **kwargs):
+        if held:
+            entered.set()
+            await asyncio.to_thread(release.wait, 10)
+        held.append(True)
+        return await original(*args, **kwargs)
+
+    adapter.play_remote_media = hold
+    with TestClient(app) as client:
+        cast_english(client)
+        observe(client, app, fixture, **playing(played(fixture)[0], 600))
+        session_id, path = change_path(client)
+        pool = ThreadPoolExecutor(1)
+        try:
+            first = pool.submit(client.post, path, json={"subtitles": "French"}, headers=HEADERS)
+            assert entered.wait(10)
+            restarting, = client.get("/api/flixtor/now-playing").json()
+            assert (restarting["id"], restarting["status"], restarting["message"]) == (
+                session_id, "requested", "Waiting for the TV to confirm playback.")
+            second = client.post(path, json={"subtitles": None}, headers=HEADERS)
+        finally:
+            release.set()
+            pool.shutdown(wait=False)
+        assert first.result(10).status_code == 200
+        assert second.status_code == 409
+        assert second.json()["detail"] == "Receiver playback verification already in progress"
+        assert len(played(fixture)) == 2
+
+
+def test_restart_point_is_not_saved_as_progress(settings):
+    app, fixture = receiver_app(settings)
+    with TestClient(app) as client:
+        cast_english(client)
+        observe(client, app, fixture, **playing(played(fixture)[0], 600))
+        assert client.get(HISTORY).json()["items"][0]["position"] == 600
+        _, path = change_path(client)
+        assert client.post(path, json={"subtitles": "French"}, headers=HEADERS).status_code == 200
+        second = played(fixture)[1]
+        observe(client, app, fixture, **playing(second, 0, 8177.928))
+        assert len(seeks(fixture)) == 1
+        observe(client, app, fixture, **playing(second, 5, 8177.928))
+        observe(client, app, fixture, **playing(second, 598, 8177.928))
+        assert client.get(HISTORY).json()["items"][0]["position"] == 600
+        observe(client, app, fixture, **playing(second, 601, 8177.928))
+        assert client.get(HISTORY).json()["items"][0]["position"] == 601
+
+
+def test_other_profiles_cannot_change_subtitles(settings):
+    fixture = ReplacingFixture(status="idle")
+    app, _ = build(settings.model_copy(update={"ingress_only": True}), ha=fixture.adapter())
+    app.dependency_overrides.clear()
+    viewer = identity_headers(VIEWER_ID, admin=False)
+    with ingress_client(app) as client:
+        with app.state.session_factory.begin() as session:
+            save_flixtor_settings(session, app.state.settings.data_dir, FlixtorUpdate(
+                enabled=True, email=EMAIL, password=SecretStr(PASSWORD)), '"none"')
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        launched = client.post("/api/flixtor/cast", json={**BODY, "subtitles": "English"},
+                               headers={**viewer, **HEADERS})
+        assert launched.status_code == 200, launched.text
+        path = f"/api/flixtor/now-playing/{launched.json()['session_id']}/subtitles"
+        before = fixture.posts()
+        response = client.post(path, json={"subtitles": "French"}, headers=HEADERS)
+        assert response.status_code == 409
+        assert response.json()["detail"] == "Cast session not found"
+        assert fixture.posts() == before
+
+
+def test_changing_episode_subtitles_keeps_the_exact_episode(settings):
+    from test_flixtor_episode_cast_api import EPISODE, EPISODE_REF, fixture_app as episode_app
+    fixture = ReplacingFixture(status="idle")
+    app, feed = episode_app(settings, fixture.adapter())
+    with TestClient(app) as client:
+        assert client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"}).is_success
+        assert client.post("/api/flixtor/cast", json=EPISODE, headers=HEADERS).status_code == 200
+        observe(client, app, fixture, **playing(MEDIA_URL, 600))
+        session_id, path = change_path(client)
+        response = client.post(path, json={"subtitles": None}, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        assert feed.player_calls == ["/ajax/v4/e/555/2/6"] * 2
+        observe(client, app, fixture, **playing(MEDIA_URL, 0))
+        assert 600 <= seeks(fixture)[0] <= 602
+        view, = client.get("/api/flixtor/now-playing").json()
+        assert (view["id"], view["ref"]) == (session_id, EPISODE_REF)

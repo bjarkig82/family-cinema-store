@@ -50,11 +50,11 @@ def local_settings(settings):
     })
 
 
-def fixture_app(settings, ha=None, *, configured=True):
+def fixture_app(settings, ha=None, *, configured=True, **create_kwargs):
     feed = PlaybackFeed()
     current = local_settings(settings) if configured else settings
     app = create_app(current, tmdb_transport=httpx.MockTransport(tmdb_detail),
-                     flixtor_transport=httpx.MockTransport(feed), ha_adapter=ha or RemoteHA())
+                     flixtor_transport=httpx.MockTransport(feed), ha_adapter=ha or RemoteHA(), **create_kwargs)
     app.dependency_overrides[can_manage] = lambda: True
     return app, feed
 
