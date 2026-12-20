@@ -92,7 +92,7 @@ class PlexRelay:
             self.listener = socket.create_server(("0.0.0.0", port))
         except OSError:
             self.origin = None
-            LOGGER.warning("Plex Cast media relay could not start")
+            LOGGER.warning("Cast media relay could not start")
             return
         self.server = MediaServer(Config(self.app, proxy_headers=False, access_log=False,
                                          lifespan="off", log_config=None, timeout_graceful_shutdown=3))
@@ -127,7 +127,7 @@ class PlexRelay:
 
     async def issue(self, source: PlexStream, native_player: bool, valid: Callable[[], bool]):
         if not self.origin or self.client is None:
-            raise PlexRelayError("Configure the Plex Cast media relay in the Home Assistant app settings.")
+            raise PlexRelayError("Configure the Cast media relay in the Home Assistant app settings.")
         for key, lease in list(self.leases.items()):
             if not lease.available():
                 self.leases.pop(key)

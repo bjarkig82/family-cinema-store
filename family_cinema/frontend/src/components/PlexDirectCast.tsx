@@ -98,7 +98,7 @@ export default function PlexDirectCast({ media, matches, preferred, requireResum
   if (!access.data?.can_cast) {
     switch (access.data?.reason) {
       case "relay_unavailable":
-        return <p className="hint">Check the Plex Cast media relay in the Home Assistant Family Cinema app configuration.</p>;
+        return <p className="hint">Check the Cast media relay in the Home Assistant Family Cinema app configuration.</p>;
       case "plex_connection_required":
         return <p className="hint"><AdminHint viewer="Plex isn't connected yet. Ask a household admin to connect it.">
           Connect Plex under Plex account in <Link to="/settings">Settings</Link> to cast.</AdminHint></p>;

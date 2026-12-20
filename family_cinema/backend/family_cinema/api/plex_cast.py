@@ -80,7 +80,7 @@ def cast_access(request: Request, admin: Admin):
 def _resolve(request: Request, owner: str, selection: PlexCast):
     state = request.app.state
     if not state.plex_relay.origin:
-        raise HTTPException(409, "Configure the Plex Cast relay in the Home Assistant app settings.")
+        raise HTTPException(409, "Configure the Cast media relay in the Home Assistant app settings.")
     with state.session_factory() as session:
         row = session.get(PlexAccount, 1)
         if not _allows(row, owner):
