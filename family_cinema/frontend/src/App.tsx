@@ -53,7 +53,25 @@ function useLastTv(profileScope: string) {
       /* Private browsing: remember for this visit only. */
     }
   }, [key]);
-  return useMemo(() => ({ lastTv, remember }), [lastTv, remember]);
+  const subtitlesKey = "family-cinema:last-subtitles:" + profileScope;
+  const [lastSubtitles, setSubtitles] = useState<string | null>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(subtitlesKey) ?? "null");
+      return typeof saved === "string" ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const rememberSubtitles = useCallback((label: string | null) => {
+    setSubtitles(label);
+    try {
+      localStorage.setItem(subtitlesKey, JSON.stringify(label));
+    } catch {
+      /* Private browsing: remember for this visit only. */
+    }
+  }, [subtitlesKey]);
+  return useMemo(() => ({ lastTv, remember, lastSubtitles, rememberSubtitles }),
+    [lastTv, remember, lastSubtitles, rememberSubtitles]);
 }
 function PageError() {
   return (

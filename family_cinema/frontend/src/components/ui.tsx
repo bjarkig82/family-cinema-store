@@ -203,7 +203,10 @@ export const ProfileContext = createContext({ isAdmin: false });
 export const TvMemoryContext = createContext<{
   lastTv: ReceiverSelection | null;
   remember: (tv: ReceiverSelection) => void;
-}>({ lastTv: null, remember: () => {} });
+  /** The Flixtor subtitle label last cast with; null means Off. */
+  lastSubtitles: string | null;
+  rememberSubtitles: (label: string | null) => void;
+}>({ lastTv: null, remember: () => {}, lastSubtitles: null, rememberSubtitles: () => {} });
 
 export function useTvMemory() {
   return useContext(TvMemoryContext);

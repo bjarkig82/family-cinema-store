@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { errorText } from "../api/client";
 import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
 import { useOpenRemote } from "../useOpenRemote";
-import type { MediaRef, Progress, Receiver, ReceiverSelection } from "../types";
+import type { MediaRef, Progress, Receiver, ReceiverSelection, SubtitleOptions } from "../types";
 import { CastSelector, deviceState, isSelectableCastDevice } from "./CastSelector";
+import SubtitlePicker from "./SubtitlePicker";
 import { Notice, startingTv, time, useTvMemory } from "./ui";
 
 const stopFeature = 4096;
@@ -24,14 +25,34 @@ export default function FlixtorDirectCast({ active, media, preferred }: {
 }) {
   const ref = JSON.stringify(media);
   const { data: progress } = useResource<Progress>(active ? "progress?" + new URLSearchParams({ ref }) : null);
-  return <ProviderCastControls active={active} provider="flixtor" selection={flixtorSelection(media)}
+  const { lastSubtitles, rememberSubtitles } = useTvMemory();
+  const subtitles = useResource<SubtitleOptions>(active ? "flixtor/subtitles/" + subtitlePath(media) : null);
+  const options = Array.isArray(subtitles.data?.choices) ? subtitles.data : undefined;
+  // undefined until the user picks; then their choice wins over the remembered one.
+  const [picked, setPicked] = useState<string | null | undefined>();
+  const remembered = lastSubtitles && options?.choices.some(choice => choice.label === lastSubtitles)
+    ? lastSubtitles : null;
+  const chosen = options?.available ? (picked === undefined ? remembered : picked) : null;
+  const sendable = picked !== undefined ? picked : options?.available ? remembered : null;
+  return <ProviderCastControls active={active} provider="flixtor"
+    selection={{ ...flixtorSelection(media), ...(sendable ? { subtitles: sendable } : {}) }}
     label={"series" in media ? "Cast episode (experimental)" : "Cast movie (experimental)"} preferred={preferred}
     savedPosition={progress?.status === "partial" && (progress.source == null || progress.source === "flixtor")
-      ? progress.position : null} />;
+      ? progress.position : null}
+    onCast={() => rememberSubtitles(sendable)}
+    extra={<SubtitlePicker value={chosen} onChange={setPicked} options={options}
+      loading={subtitles.loading} error={subtitles.error} /> } />;
+}
+
+function subtitlePath(media: MediaRef) {
+  return "series" in media
+    ? "tv/" + media.series.tmdb_id + "?" + new URLSearchParams({
+      season: String(media.season), episode: String(media.episode) })
+    : media.kind + "/" + media.tmdb_id;
 }
 
 export function ProviderCastControls({
-  active, provider, selection, label, preferred, savedPosition, requireResume, onBusyChange,
+  active, provider, selection, label, preferred, savedPosition, requireResume, onBusyChange, onCast, extra,
 }: {
   active: boolean;
   provider: "flixtor" | "plex";
@@ -41,6 +62,10 @@ export function ProviderCastControls({
   savedPosition?: number | null;
   requireResume?: boolean;
   onBusyChange?: (busy: boolean) => void;
+  /** Called after a cast was accepted. */
+  onCast?: () => void;
+  /** Extra controls shown above the cast button. */
+  extra?: ReactNode;
 }) {
   const openRemote = useOpenRemote();
   const { lastTv, remember: rememberTv } = useTvMemory();
@@ -78,6 +103,7 @@ export function ProviderCastControls({
       });
       if (result.status !== "requested" || !result.session_id) throw new Error("Unexpected Cast response.");
       rememberTv(selected);
+      onCast?.();
       openRemote(result.session_id);
     } catch (cause) {
       setError(errorText(cause));
@@ -118,6 +144,7 @@ export function ProviderCastControls({
         <label><input type="checkbox" checked={resume} disabled={busy}
           onChange={event => setResume(event.target.checked)} /> Resume from {time(savedPosition)}</label>
       )}
+      {extra}
       <div className="button-row">
         <button type="button" className="primary" disabled={!canCast} onClick={() => void cast()}>
           {busy ? "Preparing Cast…" : canReplace ? (requireResume ? "Stop playback and resume" : "Stop playback and cast") : label}

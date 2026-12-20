@@ -8,7 +8,7 @@ import { remotePath } from "../useOpenRemote";
 import { ProviderCastControls, flixtorSelection } from "./FlixtorDirectCast";
 import PlexDirectCast, { usePlexAvailability } from "./PlexDirectCast";
 import { ReceiverPicker, useCast, type Cast } from "./ReceiverPicker";
-import { dateTime, Icon, Loading, Notice, time } from "./ui";
+import { dateTime, Icon, Loading, Notice, time, useTvMemory } from "./ui";
 import "./watch-history.css";
 
 function label(entry: WatchHistoryEntry) {
@@ -104,6 +104,7 @@ export function ResumeDialog({ entry, preferred, close, chooseAnother }: {
   const heading = useId();
   const [choice, setChoice] = useState("");
   const [providerBusy, setProviderBusy] = useState(false);
+  const { lastSubtitles } = useTvMemory();
   const key = refKey(entry.ref);
   const title = titleOf(entry.ref);
   const legacyMovie = entry.source == null && title.kind === "movie";
@@ -148,7 +149,8 @@ export function ResumeDialog({ entry, preferred, close, chooseAnother }: {
       </label>}
       {showLocal && <LocalResumeControls candidates={candidates} cast={cast} libraryError={library.error} />}
       {!checking && source === "flixtor" && <ProviderCastControls active provider="flixtor"
-        selection={flixtorSelection(entry.ref)} label="Resume on Flixtor" preferred={preferred}
+        selection={{ ...flixtorSelection(entry.ref), ...(lastSubtitles == null ? {} : { subtitles: lastSubtitles, subtitles_optional: true }) }}
+        label="Resume on Flixtor" preferred={preferred}
         requireResume onBusyChange={setProviderBusy} />}
       {source === "plex" && <PlexResume entry={entry} preferred={preferred} onBusyChange={setProviderBusy} />}
       {noSource && <Notice message={legacyMovie

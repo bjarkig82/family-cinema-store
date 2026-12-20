@@ -216,3 +216,16 @@ export interface PublicSettings {
   common_sense_media?: CommonSenseSync;
   acquisition: { flixtor: string; third_party: string };
 }
+
+/** Caption languages Flixtor offers for one title; labels only, never URLs. */
+export interface SubtitleOptions {
+  available: boolean;
+  choices: { label: string; default: boolean }[];
+}
+
+/** The subtitles state of a Flixtor cast on a receiver. `active` null means Off. */
+export interface SubtitleState {
+  available: boolean;
+  active: string | null;
+  choices: string[];
+}

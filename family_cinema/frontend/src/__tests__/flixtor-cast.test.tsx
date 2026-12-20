@@ -136,3 +136,80 @@ it("shows a safe failure and permits an explicit retry", async () => {
   expect(window.location.hash).toBe("#/title/movie/42");
   expect(calls.filter(call => call.path === "flixtor/cast")).toHaveLength(1);
 });
+
+const subtitleKey = "family-cinema:last-subtitles:fixture:true:";
+const subtitlePath = "flixtor/subtitles/movie/42";
+const offered = { available: true, choices: [{ label: "English", default: true }, { label: "French", default: false }] };
+
+async function pickTv(card: ReturnType<typeof within>, select: HTMLElement) {
+  fireEvent.change(select, { target: { value: receiver.registry_id } });
+  const button = card.getByRole("button", { name: "Cast movie (experimental)" }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  return button;
+}
+
+it("starts at the remembered subtitles and sends them", async () => {
+  localStorage.setItem(subtitleKey, JSON.stringify("French"));
+  const { calls, card, select } = await openCast(path => {
+    if (path === subtitlePath) return offered;
+    if (path === "flixtor/cast") return launch;
+  });
+  const picker = await card.findByLabelText("Subtitles") as HTMLSelectElement;
+  await waitFor(() => expect(picker.value).toBe("French"));
+  fireEvent.click(await pickTv(card, select));
+  await screen.findByRole("heading", { name: "Now Playing" });
+  expect(JSON.parse(String(calls.find(call => call.path === "flixtor/cast")!.init.body))).toMatchObject({
+    subtitles: "French",
+  });
+});
+
+it("falls back to Off when the remembered label isn't offered", async () => {
+  localStorage.setItem(subtitleKey, JSON.stringify("German"));
+  const { calls, card, select } = await openCast(path => {
+    if (path === subtitlePath) return offered;
+    if (path === "flixtor/cast") return launch;
+  });
+  const picker = await card.findByLabelText("Subtitles") as HTMLSelectElement;
+  await card.findByRole("option", { name: "French" });
+  expect(picker.value).toBe("");
+  fireEvent.click(await pickTv(card, select));
+  await screen.findByRole("heading", { name: "Now Playing" });
+  expect(JSON.parse(String(calls.find(call => call.path === "flixtor/cast")!.init.body))).not.toHaveProperty("subtitles");
+});
+
+it("disables the picker with the relay hint when subtitles aren't available", async () => {
+  const { card } = await openCast(path => path === subtitlePath ? { available: false, choices: [] } : undefined);
+  const picker = await card.findByLabelText("Subtitles") as HTMLSelectElement;
+  await card.findByText("Subtitles need the Cast media relay. Ask an administrator to set it up.");
+  expect(picker.disabled).toBe(true);
+});
+
+it("shows No subtitles from Flixtor when the list is empty", async () => {
+  const { card } = await openCast(path => path === subtitlePath ? { available: true, choices: [] } : undefined);
+  await card.findByText("No subtitles from Flixtor");
+});
+
+it("remembers the choice after a successful cast", async () => {
+  const { card, select } = await openCast(path => {
+    if (path === subtitlePath) return offered;
+    if (path === "flixtor/cast") return launch;
+  });
+  const picker = await card.findByLabelText("Subtitles");
+  await card.findByRole("option", { name: "French" });
+  fireEvent.change(picker, { target: { value: "English" } });
+  fireEvent.click(await pickTv(card, select));
+  await screen.findByRole("heading", { name: "Now Playing" });
+  expect(localStorage.getItem(subtitleKey)).toBe(JSON.stringify("English"));
+});
+
+it("keeps Cast available while subtitles load and sends no subtitles", async () => {
+  localStorage.setItem(subtitleKey, JSON.stringify("French"));
+  const { calls, card, select } = await openCast(path => {
+    if (path === subtitlePath) return new Promise(() => {});
+    if (path === "flixtor/cast") return launch;
+  });
+  await card.findByText("Loading subtitles…");
+  fireEvent.click(await pickTv(card, select));
+  await screen.findByRole("heading", { name: "Now Playing" });
+  expect(JSON.parse(String(calls.find(call => call.path === "flixtor/cast")!.init.body))).not.toHaveProperty("subtitles");
+});

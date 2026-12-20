@@ -204,3 +204,21 @@ it("plays from the start on a TV that can't seek, and offers the title's own cho
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(screen.getByRole("region", { name: "Watch on TV" })).toBeTruthy();
 });
+
+it("Flixtor resume sends the remembered subtitles as optional", async () => {
+  localStorage.setItem("family-cinema:last-subtitles:fixture:true:", JSON.stringify("English"));
+  const calls = mount("/history", path => {
+    if (path === "progress/history") return { items: [{ ...partial, source: "flixtor" }], next_cursor: null };
+    if (path === "settings") return { ...settings, preferred_receiver: receiver };
+    if (path === "flixtor/cast") return launch;
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Resume Fixture movie" }));
+  const dialog = within(screen.getByRole("dialog"));
+  await dialog.findByRole("option", { name: /Lounge TV/ });
+  expect(dialog.queryByLabelText("Subtitles")).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "Resume on Flixtor" }));
+  await screen.findByRole("heading", { name: "Now Playing" });
+  expect(JSON.parse(String(calls.find(call => call.path === "flixtor/cast")?.init.body))).toMatchObject({
+    subtitles: "English", subtitles_optional: true,
+  });
+});
