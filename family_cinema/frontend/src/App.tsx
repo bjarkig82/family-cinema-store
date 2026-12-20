@@ -239,7 +239,8 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, rec
           {isAdmin && <Route
             path="/settings"
             element={
-                <Settings settings={settings.data} loading={settings.loading} reload={settings.reload} canManageAgeLimits={canManageAgeLimits} />
+                <Settings settings={settings.data} loading={settings.loading} reload={settings.reload}
+                  canManageAgeLimits={canManageAgeLimits} />
             }
           />}
           {!isAdmin && <Route path="/settings" element={<ManagedSettings />} />}
