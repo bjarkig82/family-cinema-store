@@ -21,7 +21,7 @@ from .library import REF
 from .media_reference import MediaBinding
 from .progress import HOUSEHOLD, ProgressService, position_stamp, same_duration, valid_sample
 from .models import CastSession, CastSessionRecord, DownloadJobRecord, EpisodeRef, LibraryRecord, TitleRef
-from .remote_cast import RemoteAction, RemoteCast, RemoteCastView, RemoteProvider
+from .remote_cast import RemoteAction, RemoteCast, RemoteCastView, RemoteProvider, SubtitleState
 from .remote_media import PlexRelayMedia, RelayPlaylistMedia, RemoteCastIdentity, RemoteMedia, media_digest
 from .settings import load_public_settings
 from .storage import STORAGE_LOCK, StorageError
@@ -327,7 +327,8 @@ class PlaybackService:
                              owner: str, ref: TitleRef | EpisodeRef, provider: RemoteProvider = "flixtor",
                              replace_playback: bool = False, resume: bool | None = False,
                              before_send: Callable[[], None] | None = None,
-                             revoke: Callable[[], None] | None = None) -> str:
+                             revoke: Callable[[], None] | None = None,
+                             subtitles: SubtitleState | None = None) -> str:
         """Serialize a provider start with managed starts and keep the claim in memory."""
         with self._reserve_start(receiver_id):
             async with self._commands:
@@ -362,7 +363,7 @@ class PlaybackService:
                 previous = self._remote_casts.get(receiver_id)
                 if previous is not None:
                     previous.release_media()
-                cast = RemoteCast(owner, ref, receiver_id, identity, provider, revoke, checkpoint)
+                cast = RemoteCast(owner, ref, receiver_id, identity, provider, revoke, checkpoint, subtitles)
                 self._remote_casts[receiver_id] = cast
                 return cast.view.id
 

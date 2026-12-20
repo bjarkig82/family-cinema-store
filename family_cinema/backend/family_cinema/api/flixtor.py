@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Path, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -14,10 +14,12 @@ from ..ha import HACommandUncertain, HAError
 from ..identity import CurrentProfile, account
 from ..models import EpisodeRef, TitleKind, TitleRef
 from ..playback import PlaybackError
+from ..plex_relay import PlexRelayError
 from ..providers.budget import ProviderBudget
+from ..providers.flixtor_subtitles import CaptionChoice, choose_caption, subtitle_master, subtitle_playlist
 from ..providers.flixtor import FlixtorLookup, FlixtorUnavailable, RESOLUTION_SECONDS, load_credentials
 from ..providers.tmdb import TMDBProvider
-from ..remote_cast import RemoteCastView, RemoteControl
+from ..remote_cast import RemoteCastView, RemoteControl, SubtitleState
 from ..settings import get_provider_key
 from .catalogue import AgePolicy, recheck_age_limit
 from .playback import ItemId, ReceiverId
@@ -41,6 +43,9 @@ class FlixtorCast(BaseModel):
     # Omission keeps ordinary Cast's automatic resume when a checkpoint exists.
     # An explicit resume request must have a checkpoint for this source.
     resume: bool | None = None
+    # A caption label from the subtitle list. Optional means "use it if still offered".
+    subtitles: str | None = Field(default=None, min_length=1, max_length=64)
+    subtitles_optional: bool = False
 
     @model_validator(mode="after")
     def exact_item(self):
@@ -56,6 +61,14 @@ class FlixtorCast(BaseModel):
         if self.kind == "tv":
             return EpisodeRef(series=title, season=self.season, episode=self.episode)
         return title
+
+
+class SubtitleOptions(BaseModel):
+    available: bool
+    choices: list[CaptionChoice]
+
+
+NO_SUBTITLES = "These subtitles are no longer offered. Choose again."
 
 
 def _imdb_id(request: Request, session, ref: TitleRef, *, deadline: float | None = None,
@@ -115,6 +128,8 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, profile_id: C
     ref = query.ref()
     await asyncio.to_thread(age.require, ref)
 
+    relay = request.app.state.plex_relay
+
     def resolve():
         deadline = monotonic() + RESOLUTION_SECONDS
         with request.app.state.session_factory() as session:
@@ -122,21 +137,50 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, profile_id: C
             if credentials is None:
                 raise HTTPException(409, "Save and enable a Flixtor account before casting")
             title = ref.series if isinstance(ref, EpisodeRef) else ref
-            media = request.app.state.flixtor.playback(
+            stream = request.app.state.flixtor.cast_stream(
                 ref, _imdb_id(request, session, title, deadline=deadline, required=True), credentials,
                 _sign_in_recorder(session), deadline=deadline, native_player=query.native_player)
-            if media is None:
+            if stream is None:
                 raise HTTPException(
                     409, "Flixtor did not provide a compatible Cast-enabled stream. Use its own player.")
-            return credentials.revision, media
+            track = None
+            if query.subtitles:
+                track = choose_caption(list(stream.captions), query.subtitles)
+                if track is None and not query.subtitles_optional:
+                    raise HTTPException(409, NO_SUBTITLES)
+                if track is not None and relay.origin is None:
+                    if not query.subtitles_optional:
+                        raise HTTPException(409, str(PlexRelayError("Subtitles need the Cast media relay. "
+                                                                    "Ask an administrator to set it up.")))
+                    track = None
+            return credentials.revision, stream, track
 
     try:
-        revision, media = await asyncio.to_thread(resolve)
+        revision, stream, track = await asyncio.to_thread(resolve)
     except FlixtorUnavailable:
         raise HTTPException(
             503, "Flixtor or its media host is temporarily unavailable. Try again later or use its own player.") from None
     except (FlixtorCredentialError, SQLAlchemyError):
         raise HTTPException(503, "Flixtor account storage is unavailable") from None
+
+    def valid() -> bool:
+        try:
+            with request.app.state.session_factory() as session:
+                current = load_credentials(session, request.app.state.settings)
+                return current is not None and current.revision == revision
+        except Exception:
+            return False
+
+    media, revoke = stream.media, (lambda: None)
+    if track is not None:
+        try:
+            media, revoke = await relay.issue_playlists(
+                subtitle_master(stream.playlist, stream.media.url, track.label),
+                subtitle_playlist(track.url, stream.duration), query.native_player, valid)
+        except PlexRelayError as error:
+            raise HTTPException(409, str(error)) from None
+    subtitles = SubtitleState(available=relay.origin is not None, active=track.label if track else None,
+                              choices=tuple(item.label for item in stream.captions))
 
     def revalidate_account():
         recheck_age_limit(request, age)
@@ -145,11 +189,16 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, profile_id: C
             if current is None or current.revision != revision:
                 raise HTTPException(409, "The Flixtor account changed. Choose the receiver again.")
 
+    keep_lease = False
     try:
         session_id = await request.app.state.playback_service.request_remote(
             query.receiver_id, query.registry_id, media, replace_playback=query.replace_playback,
-            owner=profile_id, ref=ref, before_send=revalidate_account, resume=query.resume)
+            owner=profile_id, ref=ref, before_send=revalidate_account, resume=query.resume,
+            revoke=revoke, subtitles=subtitles)
+        keep_lease = True
     except HACommandUncertain:
+        # The receiver may already have received the command.
+        keep_lease = True
         raise HTTPException(
             502, "Home Assistant could not confirm the request. Check the TV before retrying.") from None
     except HAError as error:
@@ -159,7 +208,37 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, profile_id: C
         raise HTTPException(409, str(error)) from None
     except (FlixtorCredentialError, SQLAlchemyError):
         raise HTTPException(503, "Flixtor account storage is unavailable") from None
+    finally:
+        if not keep_lease:
+            revoke()
     return {"status": "requested", "session_id": session_id}
+
+
+@router.get("/subtitles/{kind}/{tmdb_id}", response_model=SubtitleOptions)
+def subtitle_options(kind: TitleKind, tmdb_id: TMDBID, request: Request, age: AgePolicy,
+                     season: Annotated[int | None, Query(ge=0, le=2**31 - 1)] = None,
+                     episode: Annotated[int | None, Query(gt=0, le=2**31 - 1)] = None):
+    if (kind == "movie") != (season is None and episode is None) or (kind == "tv" and (season is None or episode is None)):
+        raise HTTPException(422, "Select an exact episode for a series; movies have no season or episode")
+    item = TitleRef(kind=kind, tmdb_id=tmdb_id)
+    ref = EpisodeRef(series=item, season=season, episode=episode) if kind == "tv" else item
+    age.require(ref)
+    available = request.app.state.plex_relay.origin is not None
+    try:
+        with request.app.state.session_factory() as session:
+            credentials = load_credentials(session, request.app.state.settings)
+            if credentials is None:
+                return SubtitleOptions(available=False, choices=[])
+            deadline = monotonic() + RESOLUTION_SECONDS
+            choices = request.app.state.flixtor.caption_choices(
+                ref, _imdb_id(request, session, item, deadline=deadline, required=True), credentials,
+                _sign_in_recorder(session), deadline=deadline)
+    except FlixtorUnavailable:
+        raise HTTPException(
+            503, "Flixtor or its media host is temporarily unavailable. Try again later or use its own player.") from None
+    except (FlixtorCredentialError, SQLAlchemyError):
+        raise HTTPException(503, "Flixtor account storage is unavailable") from None
+    return SubtitleOptions(available=available, choices=choices)
 
 
 @router.get("/now-playing", response_model=list[RemoteCastView])

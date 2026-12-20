@@ -34,6 +34,13 @@ class RemoteControl(BaseModel):
         return self
 
 
+class SubtitleState(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    available: bool
+    active: str | None = None
+    choices: tuple[str, ...] = ()
+
+
 class RemoteCastView(BaseModel):
     id: str
     ref: TitleRef | EpisodeRef
@@ -45,6 +52,7 @@ class RemoteCastView(BaseModel):
     muted: bool | None = None
     controls: tuple[RemoteAction, ...] = ()
     message: str | None = None
+    subtitles: SubtitleState | None = None
 
 
 class RemoteCast:
@@ -52,7 +60,7 @@ class RemoteCast:
 
     def __init__(self, owner: str, ref: TitleRef | EpisodeRef, receiver_id: str, identity: RemoteCastIdentity,
                  provider: RemoteProvider = "flixtor", revoke: Callable[[], None] | None = None,
-                 checkpoint: WatchProgress | None = None):
+                 checkpoint: WatchProgress | None = None, subtitles: SubtitleState | None = None):
         self.owner = owner
         self.receiver_id = receiver_id
         self.identity = identity
@@ -65,7 +73,7 @@ class RemoteCast:
         self.progress_observed_at: datetime | None = None
         self.progress_ended = False
         self.view = RemoteCastView(id=uuid4().hex, ref=ref, receiver_name=receiver_id, status="requested",
-                                   message="Waiting for the TV to confirm playback.")
+                                   message="Waiting for the TV to confirm playback.", subtitles=subtitles)
         self._started = monotonic()
         self._last_read = -OBSERVATION_INTERVAL
         self.observed_at: datetime | None = None
@@ -78,7 +86,7 @@ class RemoteCast:
 
     def _status(self, status: RemoteStatus, message: str) -> None:
         self.view = RemoteCastView(id=self.view.id, ref=self.view.ref, receiver_name=self.view.receiver_name,
-                                   status=status, message=message)
+                                   status=status, message=message, subtitles=self.view.subtitles)
         if status == "ended":
             self._ended = monotonic()
             self.release_media()
@@ -138,7 +146,7 @@ class RemoteCast:
                 self.view = RemoteCastView(id=self.view.id, ref=self.view.ref, receiver_name=self.view.receiver_name,
                                            status=state.state, position=position, duration=duration,
                                            volume=state.volume, muted=state.muted, controls=tuple(controls),
-                                           message=self.resume_message)
+                                           message=self.resume_message, subtitles=self.view.subtitles)
             elif self.observed_at is not None:
                 if stamp is None or stamp < self.observed_at:
                     self._status("unavailable", "Playback on the TV could not be verified.")
