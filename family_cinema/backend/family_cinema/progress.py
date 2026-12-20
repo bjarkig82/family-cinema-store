@@ -58,6 +58,14 @@ def position_stamp(cast, event, observed):
     return stamp
 
 
+DURATION_TOLERANCE = 0.5
+
+
+def same_duration(a, b):
+    """Stream durations from re-encoded playlists differ by microseconds."""
+    return a is not None and b is not None and abs(a - b) <= DURATION_TOLERANCE
+
+
 def valid_sample(position, duration):
     return (position is not None and duration is not None and math.isfinite(position) and
             math.isfinite(duration) and 0 <= position <= duration and duration > 0)

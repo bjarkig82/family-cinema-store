@@ -130,7 +130,7 @@ def test_regular_ingress_user_can_cast_and_control_their_own_movie(settings, mon
         assert ended["controls"] == []
 
 
-@pytest.mark.parametrize(("resume_duration", "legacy"), [(120, False), (140, False), (120, True)])
+@pytest.mark.parametrize(("resume_duration", "legacy"), [(120, False), (140, False), (120, True), (120.000007, False)])
 def test_flixtor_checkpoint_survives_restart_and_resumes_only_matching_duration(settings, resume_duration, legacy):
     settings = settings.model_copy(update={"ingress_only": True})
     viewer = identity_headers(VIEWER_ID, admin=False)
@@ -176,7 +176,7 @@ def test_flixtor_checkpoint_survives_restart_and_resumes_only_matching_duration(
                                                    media_position=0, media_duration=resume_duration))
         assert client.get(history, headers=viewer).json()["items"] == [saved]
         seek_calls = [body for _, path, body in receiver.posts() if path.endswith("/media_seek")]
-        if resume_duration == 120:
+        if resume_duration != 140:
             assert seek_calls == [{"entity_id": BODY["receiver_id"], "seek_position": 60}]
             observe(client, receiver, restarted, state(status="playing", content=MEDIA_URL,
                                                        media_position=61, media_duration=120))

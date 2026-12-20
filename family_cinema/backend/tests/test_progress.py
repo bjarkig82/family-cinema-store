@@ -6,7 +6,7 @@ import pytest
 
 from family_cinema.ha import HACommandUncertain, PlayerState
 from family_cinema.models import EpisodeRef, TitleRef
-from family_cinema.progress import ProgressService
+from family_cinema.progress import ProgressService, same_duration
 from family_cinema.settings import SettingsPatch, patch_public_settings
 from test_playback import playback, REF
 from test_ha import CAST, state
@@ -408,3 +408,10 @@ def test_resume_lost_seek_support_preserves_initial_checkpoint_but_not_future_pr
         await service.observe(observed(fake,116,duration=120))
         assert get(factory).position == 116 and get(factory).status == 'watched'
     asyncio.run(run())
+
+
+def test_same_duration_allows_half_a_second():
+    assert same_duration(8177.927993, 8177.928)
+    assert same_duration(120, 120.5)
+    assert not same_duration(120, 120.6)
+    assert not same_duration(None, 120)

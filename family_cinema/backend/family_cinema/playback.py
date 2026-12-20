@@ -19,7 +19,7 @@ from .ha import (HAAdapter, HAError, HACommandUncertain, PlayerState, ACTIVE_STA
                  FEATURES, ContentProof, MAX_PROOF_BYTES, PROOF_CHUNK, PROOF_TIMEOUT, local_path, matches_media)
 from .library import REF
 from .media_reference import MediaBinding
-from .progress import HOUSEHOLD, ProgressService, position_stamp, valid_sample
+from .progress import HOUSEHOLD, ProgressService, position_stamp, same_duration, valid_sample
 from .models import CastSession, CastSessionRecord, DownloadJobRecord, EpisodeRef, LibraryRecord, TitleRef
 from .remote_cast import RemoteAction, RemoteCast, RemoteCastView, RemoteProvider
 from .remote_media import PlexRelayMedia, RemoteCastIdentity, RemoteMedia, media_digest
@@ -404,7 +404,7 @@ class PlaybackService:
                 cast.resume_message = "The saved position changed. Playback continued on the TV."
                 return
             cast.resume_attempted = True
-            if event.duration != saved.duration or not event.supported_features & FEATURES["seek"]:
+            if not same_duration(event.duration, saved.duration) or not event.supported_features & FEATURES["seek"]:
                 cast.resume_message = "The TV could not resume this stream. Your saved position is still available."
                 return
             try:
@@ -424,7 +424,7 @@ class PlaybackService:
         if saved is not None:
             # Keep the checkpoint through startup or a failed seek. A manual
             # seek can override it, and naturally reaching it can advance it.
-            if event.duration != saved.duration or event.position < saved.position - 1:
+            if not same_duration(event.duration, saved.duration) or event.position < saved.position - 1:
                 return
             cast.checkpoint = None
             cast.resume_message = None

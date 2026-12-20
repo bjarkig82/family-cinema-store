@@ -571,7 +571,8 @@ class HAAdapter:
             raise HAError('The TV is no longer confirmed to be playing this movie')
         if observed_at is not None and (current.updated_at is None or current.updated_at < observed_at):
             raise HAError('The TV sent an older playback update')
-        if expected_duration is not None and current.duration != expected_duration:
+        from .progress import same_duration  # progress imports ha, so import lazily
+        if expected_duration is not None and not same_duration(current.duration, expected_duration):
             raise HAError('The TV reported a different media duration')
         await self._confirm_registry(receiver_id, identity.registry_id)
         value: float | bool | None = position
