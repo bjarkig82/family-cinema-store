@@ -157,7 +157,11 @@ it("shows Continue watching as posters and resumes the exact Plex episode from i
   await waitFor(() => expect(links[0].querySelector("img")?.getAttribute("src"))
     .toBe("https://image.tmdb.org/t/p/w500/series.jpg"));
   expect(links[0].getAttribute("href")).toMatch(/\/title\/tv\/42\?season=1&episode=2$/);
-  expect(shelf.getByRole("link", { name: "View watch history" })).toBeTruthy();
+  expect(shelf.getByRole("link", { name: "See all watch history" }).getAttribute("href")).toMatch(/\/history$/);
+  // Like the other rows, the card shows only the name; the episode and time left show on hover.
+  expect(shelf.queryByText("S1 E2 · 9:00 left")).toBeNull();
+  fireEvent.mouseEnter(links[0].closest("li")!);
+  expect(shelf.getByText("S1 E2 · 9:00 left")).toBeTruthy();
 
   fireEvent.click(links[0]);
   fireEvent.click(await screen.findByRole("button", { name: "Resume on TV" }, { timeout: 3000 }));

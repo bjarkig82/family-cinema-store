@@ -1,9 +1,8 @@
 import { useId } from "react";
 import { Link } from "react-router-dom";
 import { useResource } from "../api/useResource";
-import { BrowseTitleLink } from "../browseHistory";
 import { refKey, refLabel, titleOf, titlePath, type Title, type WatchHistoryEntry } from "../types";
-import { RowStrip } from "./DiscoverRows";
+import { RowCard, RowStrip } from "./DiscoverRows";
 import { Artwork } from "./PosterCard";
 import { Icon, time } from "./ui";
 
@@ -22,10 +21,12 @@ function ContinueCard({ entry }: { entry: WatchHistoryEntry }) {
   const known = position !== null && duration !== null && duration > 0;
   const left = known ? time(duration - position) + " left" : "";
   const meta = [episode, left].filter(Boolean).join(" · ");
+  // Like the other rows, the card shows the poster and name; the episode and time left show on hover.
   return (
-    <li className="row-card continue-card">
-      <BrowseTitleLink to={entryPath(entry)} item={"continue:" + refKey(entry.ref)} className="row-card-link"
-        aria-label={[name, meta].filter(Boolean).join(" · ")}>
+    <RowCard className="continue-card" to={entryPath(entry)} item={"continue:" + refKey(entry.ref)}
+      name={name} label={[name, meta].filter(Boolean).join(" · ")}
+      preview={meta && <span className="row-card-preview-meta">{meta}</span>}
+      art={
         <span className="continue-card-art">
           {detail.data ? <Artwork title={detail.data} portrait />
             : <span className={"artwork" + (detail.loading ? " loading" : "")}>
@@ -37,10 +38,7 @@ function ContinueCard({ entry }: { entry: WatchHistoryEntry }) {
             </span>
           )}
         </span>
-        <span className="row-card-title">{name}</span>
-        {meta && <span className="row-card-meta">{meta}</span>}
-      </BrowseTitleLink>
-    </li>
+      } />
   );
 }
 
@@ -62,7 +60,7 @@ export function ContinueWatching({ entries }: { entries: WatchHistoryEntry[] }) 
     <section className="discover-row continue-watching" aria-labelledby={heading}>
       <div className="discover-row-head">
         <h2 id={heading}>Continue watching</h2>
-        <Link to="/history">View watch history</Link>
+        <Link to="/history" className="row-see-all" aria-label="See all watch history">See all</Link>
       </div>
       <RowStrip label="Continue watching" count={cards.length}>
         {cards.map(entry => <ContinueCard key={refKey(entry.ref)} entry={entry} />)}

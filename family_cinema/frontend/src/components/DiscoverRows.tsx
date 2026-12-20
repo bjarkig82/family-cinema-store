@@ -94,28 +94,44 @@ function Hero({ title, onArtworkError }: { title: Title; onArtworkError: () => v
   );
 }
 
-function RowCard({ title, row }: { title: Title; row: string }) {
+/** A poster in a row that grows on hover or focus and shows `preview` over its lower edge. */
+export function RowCard({ to, item, label, name, art, preview, className = "" }: {
+  to: string;
+  /** The browse-history key that Back uses to restore focus. */
+  item: string;
+  label: string;
+  name: string;
+  art: ReactNode;
+  preview?: ReactNode;
+  className?: string;
+}) {
   const [active, setActive] = useState(false);
-  const key = titlePath(title.ref);
   return (
-    <li className={"row-card" + (active ? " active" : "")}
+    <li className={["row-card", className, active ? "active" : ""].filter(Boolean).join(" ")}
       onMouseEnter={() => setActive(true)} onMouseLeave={() => setActive(false)}
       onFocus={() => setActive(true)}
       onBlur={event => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setActive(false);
       }}>
-      <BrowseTitleLink to={"/title/" + key} item={row + ":" + key} className="row-card-link"
-        aria-label={title.title + (title.year ? " (" + title.year + ")" : "")}>
-        <Artwork title={title} portrait />
-        <span className="row-card-title">{title.title}</span>
+      <BrowseTitleLink to={to} item={item} className="row-card-link" aria-label={label}>
+        {art}
+        <span className="row-card-title">{name}</span>
       </BrowseTitleLink>
-      {active && (
-        <div className="row-card-preview">
-          {title.year && <span className="discover-year">{title.year}</span>}
-          <RatingScores title={title} />
-        </div>
-      )}
+      {active && preview && <div className="row-card-preview">{preview}</div>}
     </li>
+  );
+}
+
+function TitleRowCard({ title, row }: { title: Title; row: string }) {
+  const key = titlePath(title.ref);
+  return (
+    <RowCard to={"/title/" + key} item={row + ":" + key} name={title.title}
+      label={title.title + (title.year ? " (" + title.year + ")" : "")}
+      art={<Artwork title={title} portrait />}
+      preview={<>
+        {title.year && <span className="discover-year">{title.year}</span>}
+        <RatingScores title={title} />
+      </>} />
   );
 }
 
@@ -185,7 +201,7 @@ function Row({ preset, resource, onSeeAll, onSettled, rowRef }: {
       {!resource.error && (
         <RowStrip label={label} count={items.length} busy={resource.loading}>
           {resource.data
-            ? items.map(title => <RowCard key={titlePath(title.ref)} title={title} row={label} />)
+            ? items.map(title => <TitleRowCard key={titlePath(title.ref)} title={title} row={label} />)
             : Array.from({ length: 7 }, (_, index) => <li key={index} className="row-card placeholder" aria-hidden="true" />)}
         </RowStrip>
       )}

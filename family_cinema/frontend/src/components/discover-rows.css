@@ -199,13 +199,15 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.row-card-meta {
-  margin-top: -4px;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 0.78rem;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+/* A link that looks like the other rows' "See all" button. */
+.row-see-all {
+  min-height: 30px;
+  padding: 0.25rem 0;
+  color: var(--accent);
+  font-weight: 590;
+  line-height: 1.25;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .continue-card-art {
   position: relative;
@@ -220,6 +222,8 @@
 }
 .continue-card-progress {
   position: absolute;
+  /* Above the hover preview, which leaves room for it. */
+  z-index: 1;
   inset: auto 8px 8px;
   height: 4px;
   overflow: hidden;
@@ -251,8 +255,12 @@
   /* Clicks anywhere on the poster open the title. */
   pointer-events: none;
 }
-.row-card-preview .discover-year {
+.row-card-preview .discover-year,
+.row-card-preview-meta {
   color: rgb(255 255 255 / 0.85);
+}
+.continue-card .row-card-preview {
+  padding-bottom: 20px;
 }
 .row-card-preview .discover-ratings {
   flex-wrap: wrap;
