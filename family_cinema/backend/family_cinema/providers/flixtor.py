@@ -10,7 +10,7 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import html
@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from ..flixtor_account import FlixtorAccount, load_flixtor_credentials
 from ..models import EpisodeRef, TitleRef
 from ..remote_media import HLS, RemoteMedia
+from .flixtor_subtitles import CaptionChoice, CaptionTrack, caption_tracks
 from .flixtor_tracks import address_summary, summarize_player, summarize_playlist
 from .private_http import private_http
 
@@ -48,6 +49,7 @@ MAX_PAGE_BYTES = 2 * 1024 * 1024
 FOUND_TTL = timedelta(hours=6)
 MISSING_TTL = timedelta(minutes=15)
 UNAVAILABLE_TTL = timedelta(minutes=2)
+CAPTION_TTL = timedelta(minutes=5)
 
 
 class FlixtorLookup(BaseModel):
@@ -300,9 +302,38 @@ def _read_manifest(client: httpx.Client, url: str, deadline: float | None, *, re
     return text
 
 
+@dataclass(frozen=True)
+class ValidatedHls:
+    playlist: str = field(repr=False)
+    duration: float
+
+
+@dataclass(frozen=True)
+class FlixtorStream:
+    media: RemoteMedia
+    playlist: str = field(repr=False)
+    duration: float
+    captions: tuple[CaptionTrack, ...]
+
+
+def _extinf(line: str) -> float:
+    try:
+        value = float(line.partition(":")[2].partition(",")[0])
+    except ValueError:
+        raise _FlixtorFailure("manifest_format") from None
+    if not 0 <= value < 1e7:
+        raise _FlixtorFailure("manifest_format")
+    return value
+
+
 def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | None = None, *,
-                  require_cors: bool = True) -> None:
-    """Bound playlists, reject encryption and approve every referenced host."""
+                  require_cors: bool = True) -> ValidatedHls:
+    """Bound playlists, reject encryption and approve every referenced host.
+
+    Returns the top-level playlist text and the total duration of the first media playlist read.
+    """
+    top: str | None = None
+    duration: float | None = None
     pending = [(media.url, 0)]
     seen: set[str] = set()
     resource_tags = (
@@ -319,6 +350,9 @@ def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | No
             raise _FlixtorFailure("manifest_limit")
         seen.add(url)
         text = _read_manifest(client, url, deadline, require_cors=require_cors)
+        if top is None:
+            top = text
+        total = 0.0
         variants: list[str] = []
         expect_variant = False
         ended = False
@@ -334,6 +368,8 @@ def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | No
             if line.startswith("#"):
                 if upper.startswith("#EXT-X-ENDLIST"):
                     ended = True
+                if upper.startswith("#EXTINF:"):
+                    total += _extinf(line)
                 if upper.startswith("#EXT-X-SESSION-KEY:"):
                     raise _FlixtorFailure("manifest_encryption")
                 if upper.startswith(("#EXT-X-CONTENT-STEERING:", "#EXT-X-RENDITION-REPORT:")):
@@ -361,7 +397,12 @@ def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | No
             raise _FlixtorFailure("manifest_format")
         if variants and depth >= 2:
             raise _FlixtorFailure("manifest_limit")
+        if not variants and duration is None:
+            duration = total
         pending.extend((variant, depth + 1) for variant in variants)
+    if top is None or duration is None:
+        raise _FlixtorFailure("manifest_format")
+    return ValidatedHls(top, duration)
 
 
 class FlixtorService:
@@ -379,6 +420,7 @@ class FlixtorService:
         self._client_revision: str | None = None
         self._signed_in_revision: str | None = None
         self._cache: dict[tuple[str, int, str], tuple[datetime, FlixtorLookup]] = {}
+        self._captions: dict[tuple[str, str], tuple[datetime, list[CaptionChoice]]] = {}
 
     def lookup(self, ref: TitleRef, imdb_id: str | None, credentials: FlixtorCredentials,
                on_signed_in: Callable[[], None] | None = None, *,
@@ -414,7 +456,15 @@ class FlixtorService:
     def playback(self, ref: TitleRef | EpisodeRef, imdb_id: str | None, credentials: FlixtorCredentials,
                  on_signed_in: Callable[[], None] | None = None, *,
                  deadline: float | None = None, native_player: bool = False) -> RemoteMedia | None:
-        """Resolve one cast-enabled movie or exact-episode HLS URL without caching its signature.
+        """Resolve one cast-enabled movie or exact-episode HLS URL without caching its signature."""
+        stream = self.cast_stream(ref, imdb_id, credentials, on_signed_in,
+                                  deadline=deadline, native_player=native_player)
+        return stream.media if stream else None
+
+    def cast_stream(self, ref: TitleRef | EpisodeRef, imdb_id: str | None, credentials: FlixtorCredentials,
+                    on_signed_in: Callable[[], None] | None = None, *,
+                    deadline: float | None = None, native_player: bool = False) -> FlixtorStream | None:
+        """Resolve the validated stream with its top-level playlist, duration and caption tracks.
 
         For an episode, ``imdb_id`` identifies the series.
         """
@@ -432,8 +482,10 @@ class FlixtorService:
             try:
                 client, payload = self._player(found, credentials, on_signed_in, deadline, episode)
                 media = _hls_url(payload["file"], cast_enabled=True)
-                _validate_hls(client, media, deadline, require_cors=not native_player)
-                return replace(media, native_player=True) if native_player else media
+                checked = _validate_hls(client, media, deadline, require_cors=not native_player)
+                return FlixtorStream(
+                    replace(media, native_player=True) if native_player else media,
+                    checked.playlist, checked.duration, tuple(caption_tracks(payload, self.base_url)))
             except (_FlixtorUnavailable, _SessionExpired, httpx.HTTPError, TimeoutError, OSError):
                 raise FlixtorUnavailable() from None
             except _FlixtorFailure as error:
@@ -442,6 +494,37 @@ class FlixtorService:
             except (ValueError, RecursionError):
                 logger.warning("Flixtor Cast rejected %s reason=unsupported", subject)
                 return None
+
+    def caption_choices(self, ref: TitleRef | EpisodeRef, imdb_id: str | None, credentials: FlixtorCredentials,
+                        on_signed_in: Callable[[], None] | None = None, *,
+                        deadline: float | None = None) -> list[CaptionChoice]:
+        """List caption labels from the player response only; cached for five minutes."""
+        episode = ref if isinstance(ref, EpisodeRef) else None
+        title = episode.series if episode else ref
+        key = (_cast_subject(ref), credentials.revision)
+        deadline = monotonic() + RESOLUTION_SECONDS if deadline is None else deadline
+        with self._lock:
+            cached = self._captions.get(key)
+            if cached is not None and cached[0] > self._clock():
+                return list(cached[1])
+            found = self._found_url(title, imdb_id, credentials, on_signed_in, deadline)
+            choices: list[CaptionChoice] = []
+            if found is not None:
+                try:
+                    _, payload = self._player(found, credentials, on_signed_in, deadline, episode)
+                    choices = [CaptionChoice(label=track.label, default=track.default)
+                               for track in caption_tracks(payload, self.base_url)]
+                except (_FlixtorUnavailable, _SessionExpired, httpx.HTTPError, TimeoutError, OSError):
+                    raise FlixtorUnavailable() from None
+                except (_FlixtorFailure, ValueError, RecursionError):
+                    choices = []
+            now = self._clock()
+            if len(self._captions) >= 512:
+                self._captions = {k: v for k, v in self._captions.items() if v[0] > now}
+                if len(self._captions) >= 512:
+                    self._captions.clear()
+            self._captions[key] = (now + CAPTION_TTL, choices)
+            return list(choices)
 
     def track_report(self, ref: TitleRef | EpisodeRef, imdb_id: str | None, credentials: FlixtorCredentials, *,
                      deadline: float | None = None) -> dict:

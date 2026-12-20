@@ -10,6 +10,8 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
 
+from pydantic import BaseModel, ConfigDict
+
 from .flixtor_tracks import clean_text
 
 SUBTITLE_PLAYLIST = "subtitles.m3u8"
@@ -23,6 +25,13 @@ class CaptionTrack:
     label: str
     default: bool
     url: str = field(repr=False)
+
+
+class CaptionChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str
+    default: bool
 
 
 def _allowed_url(value: object, origin: str) -> bool:

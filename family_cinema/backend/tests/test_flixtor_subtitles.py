@@ -1,11 +1,21 @@
+import json
+
+import httpx
+
+from family_cinema.models import TitleRef
+from family_cinema.providers.flixtor import FlixtorService
 from family_cinema.providers.flixtor_subtitles import (
     SUBTITLE_PLAYLIST,
+    CaptionChoice,
     caption_tracks,
     choose_caption,
     subtitle_master,
     subtitle_playlist,
 )
 from family_cinema.providers.flixtor_tracks import _attributes
+from test_flixtor_episode_playback import EpisodeFeed, episode
+from test_flixtor_lookup import credentials
+from test_flixtor_playback import MEDIA_URL, PlaybackFeed
 
 ORIGIN = "https://flixtor.vip"
 MASTER_URL = "https://media.xcdn.to/hls/master?vp=1&sig=synthetic"
@@ -120,3 +130,70 @@ def test_subtitle_playlist_is_one_vod_segment():
         "#EXTINF:8177.928,", VTT, "#EXT-X-ENDLIST",
     ]
     assert out.endswith("#EXT-X-ENDLIST\n")
+
+
+# --- service: cast_stream and caption_choices ---
+
+SERVICE_CAPTIONS = [
+    {"kind": "captions", "label": "English", "file": "https://flixtor.vip/sub/a/en.vtt", "default": True},
+    {"kind": "captions", "label": "French", "file": "https://flixtor.vip/sub/a/fr.vtt"},
+]
+
+
+def captioned(feed):
+    feed.player_text = json.dumps({"file": MEDIA_URL, "tracks": SERVICE_CAPTIONS})
+    return feed
+
+
+def subject(feed):
+    return FlixtorService("https://flixtor.vip", transport=httpx.MockTransport(feed))
+
+
+MOVIE = TitleRef(kind="movie", tmdb_id=42)
+
+
+def test_cast_stream_returns_captions_and_duration():
+    feed = captioned(PlaybackFeed())
+    service = subject(feed)
+    try:
+        stream = service.cast_stream(MOVIE, "tt1160419", credentials())
+    finally:
+        service.close()
+    assert stream.duration == 4.0
+    assert [c.label for c in stream.captions] == ["English", "French"]
+    assert stream.playlist.startswith("#EXTM3U")
+    assert "sig=" not in repr(stream)
+
+
+def test_caption_choices_lists_labels_without_reading_playlists():
+    feed = captioned(PlaybackFeed())
+    service = subject(feed)
+    try:
+        choices = service.caption_choices(MOVIE, "tt1160419", credentials())
+    finally:
+        service.close()
+    assert feed.manifest_calls == []
+    assert choices == [CaptionChoice(label="English", default=True),
+                       CaptionChoice(label="French", default=False)]
+
+
+def test_caption_choices_are_cached_per_revision():
+    feed = captioned(EpisodeFeed())
+    service = subject(feed)
+    try:
+        service.caption_choices(episode(), "tt0203259", credentials())
+        service.caption_choices(episode(), "tt0203259", credentials())
+    finally:
+        service.close()
+    assert feed.player_calls == ["/ajax/v4/e/555/2/6"]
+
+
+def test_caption_choices_for_an_episode_use_the_episode_player():
+    feed = captioned(EpisodeFeed())
+    service = subject(feed)
+    try:
+        choices = service.caption_choices(episode(), "tt0203259", credentials())
+    finally:
+        service.close()
+    assert feed.player_calls == ["/ajax/v4/e/555/2/6"]
+    assert [c.label for c in choices] == ["English", "French"]
