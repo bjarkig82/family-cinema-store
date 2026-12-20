@@ -1,0 +1,103 @@
+"""Caption tracks from a Flixtor player response and the HLS text that serves them.
+
+Pure functions: no network or storage. Caption URLs stay inside CaptionTrack.url
+(hidden from repr) and are only written into the subtitle playlist.
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+from urllib.parse import urljoin, urlsplit
+
+from .flixtor_tracks import clean_text
+
+SUBTITLE_PLAYLIST = "subtitles.m3u8"
+GROUP_ID = "fc-subs"
+SUBTITLES_ATTRIBUTE = re.compile(r',SUBTITLES=("[^"]*"|[^,]*)', re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class CaptionTrack:
+    label: str
+    default: bool
+    url: str = field(repr=False)
+
+
+def _allowed_url(value: object, origin: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        parts = urlsplit(value.strip())
+        host = urlsplit(origin).hostname
+        return (
+            parts.scheme == "https" and host is not None and parts.hostname == host
+            and parts.path.lower().endswith(".vtt") and not parts.username and not parts.password
+            and not parts.query and not parts.fragment and "?" not in value and "#" not in value
+        )
+    except ValueError:
+        return False
+
+
+def caption_tracks(payload: dict, origin: str) -> list[CaptionTrack]:
+    tracks: list[CaptionTrack] = []
+    seen: set[str] = set()
+    items = payload.get("tracks")
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or item.get("kind") != "captions":
+            continue
+        label = clean_text(item.get("label"))
+        url = item.get("file")
+        if label is None or label in seen or not _allowed_url(url, origin):
+            continue
+        seen.add(label)
+        tracks.append(CaptionTrack(label=label, default=item.get("default") is True, url=url.strip()))
+    return tracks
+
+
+def choose_caption(tracks: list[CaptionTrack], label: str) -> CaptionTrack | None:
+    return next((track for track in tracks if track.label == label), None)
+
+
+def _media_line(label: str) -> str:
+    return (f'#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="{GROUP_ID}",NAME="{label}",'
+            f'DEFAULT=YES,AUTOSELECT=YES,URI="{SUBTITLE_PLAYLIST}"')
+
+
+def subtitle_master(playlist: str, playlist_url: str, label: str) -> str:
+    # Defensive: a label from caption_tracks is already clean, but this text is a tag.
+    label = clean_text(label) or "Subtitles"
+    lines = [line.strip() for line in playlist.splitlines()]
+    if not any(line.upper().startswith("#EXT-X-STREAM-INF:") for line in lines):
+        return "\n".join(["#EXTM3U", _media_line(label),
+                          f'#EXT-X-STREAM-INF:BANDWIDTH=1,SUBTITLES="{GROUP_ID}"', playlist_url]) + "\n"
+    out: list[str] = []
+    inserted = False
+    after_variant = False
+    for line in lines:
+        upper = line.upper()
+        if upper.startswith("#EXT-X-MEDIA:") and "TYPE=SUBTITLES" in upper:
+            continue
+        if upper.startswith("#EXT-X-STREAM-INF:"):
+            if not inserted:
+                out.append(_media_line(label))
+                inserted = True
+            out.append(SUBTITLES_ATTRIBUTE.sub("", line) + f',SUBTITLES="{GROUP_ID}"')
+            after_variant = True
+            continue
+        if after_variant and line and not line.startswith("#"):
+            out.append(urljoin(playlist_url, line))
+            after_variant = False
+            continue
+        if line or out:
+            out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    return "\n".join(out) + "\n"
+
+
+def subtitle_playlist(vtt_url: str, duration: float) -> str:
+    return "\n".join([
+        "#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD",
+        f"#EXT-X-TARGETDURATION:{math.ceil(duration)}", f"#EXTINF:{duration:.3f},", vtt_url, "#EXT-X-ENDLIST",
+    ]) + "\n"

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 MAX_TEXT = 64
 MAX_ITEMS = 50
-CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+CONTROL = re.compile(r'[\x00-\x1f\x7f"]')
 ATTRIBUTE = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)')
 ITEM_TEXT_KEYS = ("kind", "type", "label", "name", "language", "lang", "srclang")
 ITEM_FLAG_KEYS = ("default", "autoselect", "forced")
@@ -20,7 +20,8 @@ ITEM_URL_KEYS = ("file", "src", "url")
 EXTENSION = re.compile(r"\.([A-Za-z0-9]{1,8})$")
 
 
-def _text(value: Any) -> str | None:
+def clean_text(value: Any) -> str | None:
+    """Strip control characters and double quotes, trim and cut to 64 characters."""
     if not isinstance(value, str):
         return None
     return CONTROL.sub("", value).strip()[:MAX_TEXT] or None
@@ -35,13 +36,13 @@ def address_summary(value: Any) -> dict[str, str | None] | None:
     except ValueError:
         return {"host": None, "extension": None}
     extension = EXTENSION.search(parts.path)
-    return {"host": _text(parts.hostname), "extension": extension.group(1).lower() if extension else None}
+    return {"host": clean_text(parts.hostname), "extension": extension.group(1).lower() if extension else None}
 
 
 def _item(raw: dict) -> dict[str, Any]:
     item: dict[str, Any] = {}
     for key in ITEM_TEXT_KEYS:
-        text = _text(raw.get(key))
+        text = clean_text(raw.get(key))
         if text is not None:
             item[key] = text
     for key in ITEM_FLAG_KEYS:
@@ -59,8 +60,8 @@ def summarize_player(payload: dict) -> dict[str, Any]:
     lists = {}
     for key, value in payload.items():
         if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
-            lists[_text(key) or "?"] = [_item(item) for item in value[:MAX_ITEMS]]
-    return {"keys": sorted(_text(key) or "?" for key in payload), "lists": lists}
+            lists[clean_text(key) or "?"] = [_item(item) for item in value[:MAX_ITEMS]]
+    return {"keys": sorted(clean_text(key) or "?" for key in payload), "lists": lists}
 
 
 def _attributes(line: str) -> dict[str, str]:
@@ -83,8 +84,8 @@ def summarize_playlist(text: str) -> dict[str, Any]:
         if upper.startswith("#EXT-X-MEDIA:") and len(renditions) < MAX_ITEMS:
             attributes = _attributes(line)
             renditions.append({
-                "type": _text(attributes.get("TYPE")), "group": _text(attributes.get("GROUP-ID")),
-                "language": _text(attributes.get("LANGUAGE")), "name": _text(attributes.get("NAME")),
+                "type": clean_text(attributes.get("TYPE")), "group": clean_text(attributes.get("GROUP-ID")),
+                "language": clean_text(attributes.get("LANGUAGE")), "name": clean_text(attributes.get("NAME")),
                 "default": _flag(attributes, "DEFAULT"), "autoselect": _flag(attributes, "AUTOSELECT"),
                 "forced": _flag(attributes, "FORCED"), "has_uri": "URI" in attributes,
             })
@@ -93,7 +94,7 @@ def summarize_playlist(text: str) -> dict[str, Any]:
             bandwidth = attributes.get("BANDWIDTH", "")
             variants.append({
                 "bandwidth": int(bandwidth) if bandwidth.isdigit() else None,
-                "resolution": _text(attributes.get("RESOLUTION")), "codecs": _text(attributes.get("CODECS")),
-                "audio": _text(attributes.get("AUDIO")), "subtitles": _text(attributes.get("SUBTITLES")),
+                "resolution": clean_text(attributes.get("RESOLUTION")), "codecs": clean_text(attributes.get("CODECS")),
+                "audio": clean_text(attributes.get("AUDIO")), "subtitles": clean_text(attributes.get("SUBTITLES")),
             })
     return {"kind": "master" if variants else "media", "renditions": renditions, "variants": variants}
