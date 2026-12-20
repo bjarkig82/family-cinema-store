@@ -178,7 +178,10 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, profile_id: C
                 subtitle_master(stream.playlist, stream.media.url, track.label),
                 subtitle_playlist(track.url, stream.duration), query.native_player, valid)
         except PlexRelayError as error:
-            raise HTTPException(409, str(error)) from None
+            if not query.subtitles_optional:
+                raise HTTPException(409, str(error)) from None
+            # A remembered choice never blocks a resume; no lease was issued.
+            track = None
     subtitles = SubtitleState(available=relay.origin is not None, active=track.label if track else None,
                               choices=tuple(item.label for item in stream.captions))
 

@@ -142,3 +142,23 @@ def test_optional_subtitles_fall_back_to_off(settings):
             assert response.status_code == 200, response.text
             assert isinstance(ha.media, RemoteMedia)
             assert client.get("/api/flixtor/now-playing").json()[0]["subtitles"]["active"] is None
+
+
+def test_a_busy_relay_never_blocks_an_optional_subtitle_resume(settings):
+    from family_cinema.plex_relay import PlexRelayError
+    app, ha = build(settings)
+    with TestClient(app) as client:
+        client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"})
+
+        async def busy(*args, **kwargs):
+            raise PlexRelayError("Too many streams are active.")
+
+        app.state.plex_relay.issue_playlists = busy
+        refused = client.post("/api/flixtor/cast", json={**BODY, "subtitles": "English"}, headers=HEADERS)
+        assert refused.status_code == 409 and refused.json()["detail"] == "Too many streams are active."
+        assert ha.sent is False
+        response = client.post("/api/flixtor/cast", headers=HEADERS,
+                               json={**BODY, "subtitles": "English", "subtitles_optional": True})
+        assert response.status_code == 200, response.text
+        assert isinstance(ha.media, RemoteMedia)
+        assert client.get("/api/flixtor/now-playing").json()[0]["subtitles"]["active"] is None
