@@ -165,3 +165,15 @@ def test_timeout_and_transport_failures_are_distinguished():
         JellyfinClient(transport=httpx.MockTransport(slow)).server_info(ORIGIN, ProviderBudget())
     with pytest.raises(JellyfinUnavailable):
         JellyfinClient(transport=httpx.MockTransport(broken)).server_info(ORIGIN, ProviderBudget())
+
+
+def test_client_version_matches_the_app_manifest():
+    from pathlib import Path
+
+    import yaml
+
+    from family_cinema.providers import jellyfin
+
+    app_dir = Path(__file__).resolve().parents[2]
+    config = yaml.safe_load((app_dir / "config.yaml").read_text())
+    assert jellyfin.APP_VERSION == config["version"]
