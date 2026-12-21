@@ -17,7 +17,7 @@ from .plex import ids_match
 from .private_http import private_http
 
 MAX_URL_LENGTH = 2048
-ADDRESS_MESSAGE = "Enter the full Jellyfin address, starting with http or https and including the port, such as 192.168.1.10:8096."
+ADDRESS_MESSAGE = "Enter the full Jellyfin address, with http or https at the start and the port at the end."
 LOCAL_ONLY_MESSAGE = "Use a secure https address for a Jellyfin server outside your local network."
 NOT_FOUND_MESSAGE = "Family Cinema couldn't find that Jellyfin server."
 

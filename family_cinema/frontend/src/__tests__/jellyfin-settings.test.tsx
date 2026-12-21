@@ -199,3 +199,16 @@ it("shows the address refusal from a failed sign-in", async () => {
   expect((await jellyfin.findByRole("alert")).textContent)
     .toBe("Use a secure https address for a Jellyfin server outside your local network.");
 });
+
+it("keeps the check message when the check turns the account into a sign-in again", async () => {
+  mount("/settings", (url) => {
+    if (url === path + "/check")
+      return { result: "different_server", view: { ...disconnected, status: "reauthorization_required", server_url: connected.server_url } };
+    if (url === path) return connected;
+  });
+  const jellyfin = await card();
+  fireEvent.click(await jellyfin.findByRole("button", { name: "Check Jellyfin connection" }));
+  await jellyfin.findByText("A different Jellyfin server answered at this address. Sign in again.");
+  expect(jellyfin.getByText("Jellyfin needs you to sign in again.")).toBeTruthy();
+  expect(jellyfin.getByRole("button", { name: "Sign in" })).toBeTruthy();
+});

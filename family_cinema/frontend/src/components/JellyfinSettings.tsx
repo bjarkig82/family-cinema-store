@@ -162,6 +162,7 @@ function Controls({ initial }: { initial: JellyfinSettingsView }) {
   return (
     <>
       {view.status === "reauthorization_required" && <p role="status">Jellyfin needs you to sign in again.</p>}
+      {message && <p role="status">{message}</p>}
       {code ? (
         <>
           <p role="status">Enter code <strong>{code}</strong> in Jellyfin under your user's <strong>Quick Connect</strong> page.</p>
