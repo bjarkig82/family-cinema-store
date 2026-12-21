@@ -72,7 +72,7 @@ Tick **Auto-play next episode** in **Now Playing** to start the next episode by 
 
 ### Jellyfin server
 
-As a Home Assistant administrator, open **Settings → Jellyfin server**, enter the **Server address** with `http://` or `https://` at the start and the port at the end, such as `http://192.168.1.20:8096`, then enter a Jellyfin **Username** and **Password** and choose **Sign in**. Or choose **Use Quick Connect** and enter the code shown in Jellyfin under your user's **Quick Connect** page. Family Cinema never stores the password. Choose **Check Jellyfin connection** at any time to test the saved sign-in.
+As a Home Assistant administrator, open **Settings → Jellyfin server**, enter the **Server address** with `http://` or `https://` at the start and the port at the end, such as `http://192.168.1.20:8096`, then enter a Jellyfin **Username** and **Password** and choose **Sign in**. Or choose **Use Quick Connect**, then enter the code Family Cinema shows in Jellyfin, under your user's **Quick Connect** page. Family Cinema never stores the password. Choose **Check Jellyfin connection** at any time to test the saved sign-in.
 
 Plain `http://` works only for addresses on your local network: private, loopback or link-local addresses. Family Cinema checks this on every connection, so a name that later points outside your network is refused. Addresses such as Tailscale's 100.64.x.x to 100.127.x.x range, and anything else outside the local network, need `https://`. An `http://` connection isn't encrypted, so the password and sign-in token cross your network unprotected. Settings shows **Not encrypted (local network)** while you use one.
 
