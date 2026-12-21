@@ -185,7 +185,7 @@ Saving a cleanup policy enables background deletion. **Preview** reads candidate
 
 ## Age limits
 
-Home Assistant administrators can open **Settings → Age limits**, choose an account and save one maximum age for movies and TV. Set the limit before the user first visits Family Cinema. If the account list is unavailable, copy the user ID from **Home Assistant Settings → People → Users** and choose **Enter a user ID**. Use separate Home Assistant sign-ins for people with different limits.
+Home Assistant administrators can open **Settings → Age limits**, which lists every Home Assistant account with its current **Maximum age**. On an account's row, choose an age from 0 to 18 or **No age limit**, then select **Save age limit**. Each account has its own limit for movies and TV. Set the limit before the user first visits Family Cinema. If the account list is unavailable, copy the user ID from **Home Assistant Settings → People → Users** and paste it into **Home Assistant user ID** under **Add by user ID**. Use separate Home Assistant sign-ins for people with different limits.
 
 Restricted accounts can see titles with usable Content guidance at or below the limit. Family Cinema uses the Common Sense Says editorial age and the youngest age in the Screenwise range. When both supply an age, the higher one applies. When only one supplies an age, that age applies. Titles without usable ages stay hidden, including from saved lists and watch history. Direct links, viewing options and playback started from Family Cinema apply the same limit. TV episodes use the series guidance. Streaming apps manage access in their own catalogues.
 
