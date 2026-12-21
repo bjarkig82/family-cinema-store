@@ -81,6 +81,7 @@ class JellyfinFixture:
         self.direct_play = True
         self.container = "mp4"  # the stored file's container; direct play also needs the profile to list it
         self.redirect_next = False
+        self.timeout = False  # every request times out, as an unresponsive server would
         self.page_size: int | None = None  # caps `Limit` on GET /Items, as a server may
         self.failing_items: set[str] = set()  # GET /Items/{id} answers 500 for these
         # (method, path, query params) of every request, in order.
@@ -90,6 +91,8 @@ class JellyfinFixture:
         method, path = request.method, request.url.path
         params = dict(request.url.params)
         self.calls.append((method, path, params))
+        if self.timeout:
+            raise httpx.ReadTimeout("fixture timeout", request=request)
         route = path.lower()
         if self.redirect_next:
             self.redirect_next = False

@@ -8,6 +8,7 @@ from sqlalchemy import event, func, select, text
 
 from family_cinema import state_transfer as transfer
 from family_cinema.db import create_database, make_session_factory, migrate
+from family_cinema.jellyfin_account import JellyfinAccount
 from family_cinema.models import HouseholdProfile, TitleRef, TitleSummary, WatchlistRecord, WatchProgressRecord
 from family_cinema.providers.mock import GRANT
 from family_cinema.settings import ProviderKey, SettingRecord, SettingsPatch, load_public_settings, patch_public_settings
@@ -137,6 +138,22 @@ def test_credentials_name_only_and_matching_destination_authorization(pair):
     with dst() as session:
         assert session.get(ProviderKey, "omdb").key == "fake-target"
         assert session.get(SettingRecord, GRANT).value == "fake-nonexportable-grant"
+
+
+def test_export_excludes_jellyfin_account(pair):
+    src, dst, settings = pair
+    with src() as session:
+        sample(session)
+        session.add(JellyfinAccount(
+            id=1, device_id="d" * 32, server_url="http://192.168.1.10:8096", server_id="fixtureserver", user_name="fixture-family",
+            token_ciphertext=b"synthetic-TOKEN-ciphertext",
+        ))
+        session.commit()
+    blob = dump(src, settings)
+    assert b"jellyfin_account" not in blob and b"TOKEN" not in blob and b"192.168.1.10" not in blob
+    assert apply(dst, settings, blob)["counts"]["watchlist"] == 1
+    with dst() as session:
+        assert session.scalar(select(func.count()).select_from(JellyfinAccount)) == 0
 
 
 @pytest.mark.parametrize("change", ["bad_type", "extra", "duplicate_title", "signed_url", "reference",

@@ -4,6 +4,7 @@ import json
 from functools import partial
 import os
 import logging
+import socket
 import stat
 from time import monotonic
 from contextlib import asynccontextmanager, nullcontext
@@ -24,6 +25,7 @@ from .api.connections import router as connections_router
 from .api.discover_availability import create_service as create_discover_availability, library_interval, router as discover_router
 from .api.flixtor import router as flixtor_router
 from .api.flixtor_settings import router as flixtor_settings_router
+from .api.jellyfin import JellyfinFlow, router as jellyfin_router
 from .api.plex import PlexAuthorization, router as plex_router
 from .api.plex_cast import router as plex_cast_router
 from .api.next_episode import AutoPlay, router as next_episode_router
@@ -58,6 +60,7 @@ from .api.progress import router as progress_router
 from .ratings import RatingAdapter
 from .providers.commonsense import CommonSenseSync, PROVIDER as COMMON_SENSE, public_sync_state
 from .providers.flixtor import FlixtorService
+from .providers.jellyfin import JellyfinClient
 from .providers.plex import PlexClient
 from .providers.screenwise import ScreenwiseClient
 from .providers.tmdb import TMDBOptionsCache
@@ -82,12 +85,16 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                flixtor_transport: httpx.BaseTransport | None = None,
                plex_transport: httpx.BaseTransport | None = None,
                plex_relay_port: int | None = None,
+               jellyfin_transport: httpx.BaseTransport | None = None,
+               jellyfin_resolve: Callable | None = None,
                relay_detect: Callable[[HAAdapter], Awaitable[RelayProbe]] | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.flixtor = FlixtorService(settings.flixtor_url, transport=flixtor_transport)
         app.state.plex = PlexClient(plex_transport)
         app.state.plex_authorization = PlexAuthorization()
+        app.state.jellyfin = JellyfinClient(jellyfin_transport, jellyfin_resolve or socket.getaddrinfo)
+        app.state.jellyfin_flow = JellyfinFlow()
         app.state.plex_relay = PlexRelay(settings.plex_cast_url,
             plex_transport if isinstance(plex_transport, httpx.AsyncBaseTransport) else None)
         engine = create_database(settings.data_dir)
@@ -196,6 +203,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
             await app.state.plex_relay.close()
             app.state.flixtor.close()
             app.state.plex.close()
+            app.state.jellyfin.close()
             engine.dispose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -337,6 +345,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     app.include_router(flixtor_settings_router)
     app.include_router(plex_router)
     app.include_router(plex_cast_router)
+    app.include_router(jellyfin_router)
     app.include_router(next_episode_router)
     app.include_router(imdb_cache_router)
     app.include_router(state_transfer_router)
