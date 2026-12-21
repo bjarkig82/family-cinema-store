@@ -1055,6 +1055,63 @@ td button {
 .secondary-settings {
   margin-top: 20px;
 }
+.age-limits-panel {
+  grid-column: 1 / -1;
+}
+.age-limits-panel > p {
+  max-width: 70ch;
+}
+.age-limits-panel .table-wrap,
+.age-limits-panel fieldset {
+  max-width: 760px;
+}
+.age-limits-panel .table-wrap {
+  margin-top: 12px;
+}
+.age-limits-panel table {
+  table-layout: auto;
+}
+.age-limits-panel tbody th {
+  width: 100%;
+  overflow-wrap: normal;
+}
+.age-limits-panel .account-name {
+  font-weight: 650;
+}
+.age-limits-panel .account-id {
+  color: var(--muted);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+.age-limits-panel td {
+  white-space: nowrap;
+}
+.age-limits-panel select {
+  min-width: 140px;
+}
+.age-limits-panel td .button-row {
+  flex-direction: row;
+  align-items: center;
+}
+.age-limits-panel fieldset {
+  margin-top: 18px;
+}
+.age-limits-panel legend {
+  font-weight: 650;
+  margin-bottom: 6px;
+  padding: 0;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
 dialog {
   max-width: min(460px, 92vw);
   padding: 24px;

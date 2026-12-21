@@ -35,7 +35,11 @@ function LimitRow({ account, reload }: { account: Account; reload: () => void })
 
   return (
     <tr>
-      <th scope="row">{label}</th>
+      <th scope="row">
+        {account.name === account.id ? <span className="account-id">{account.id}</span> : (
+          <><span className="account-name">{account.name}</span><span className="account-id"> · {account.id.slice(-6)}</span></>
+        )}
+      </th>
       <td>
         <select aria-label={`Maximum age for ${label}`} value={limit} disabled={busy}
           onChange={(event) => { setLimit(event.target.value); setMessage(""); setError(""); }}>
@@ -47,7 +51,7 @@ function LimitRow({ account, reload }: { account: Account; reload: () => void })
         <form id={formId} onSubmit={save}>
           <div className="button-row">
             <button type="submit" className="primary" disabled={busy || limit === savedLimit}
-              aria-label={`Save age limit for ${label}`}>Save age limit</button>
+              aria-label={`Save age limit for ${label}`}>Save</button>
             {message && <span role="status">{message}</span>}
           </div>
           <Notice message={error} />
@@ -78,7 +82,7 @@ export default function AgeLimitSettings() {
     rows.push({ id: identifier, name: identifier, age_limit: null });
   }
   return (
-    <section className="panel" aria-labelledby="age-limits-heading">
+    <section className="panel age-limits-panel" aria-labelledby="age-limits-heading">
       <h2 id="age-limits-heading"><Icon name="shield" />Age limits</h2>
       <p>Set one limit for movies and TV per Home Assistant account. Restricted accounts only see titles with age guidance within their limit.</p>
       {loading && <Loading label="Loading Home Assistant accounts…" />}
@@ -92,7 +96,7 @@ export default function AgeLimitSettings() {
             <div className="table-wrap">
               <table>
                 <thead>
-                  <tr><th scope="col">Account</th><th scope="col">Maximum age</th><th scope="col">Save</th></tr>
+                  <tr><th scope="col">Account</th><th scope="col">Maximum age</th><th scope="col"><span className="visually-hidden">Save</span></th></tr>
                 </thead>
                 <tbody>
                   {rows.map((account) => <LimitRow key={account.id} account={account} reload={reload} />)}
