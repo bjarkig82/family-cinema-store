@@ -28,7 +28,7 @@ WARM_SECONDS = 25
 WARM_TITLES = 12
 WARM_TICK_SECONDS = 15
 
-Provider = Literal["tmdb", "plex", "flixtor"]
+Provider = Literal["tmdb", "plex", "flixtor", "jellyfin"]
 PERSISTED: frozenset[Provider] = frozenset({"flixtor"})
 
 
@@ -113,7 +113,8 @@ class DiscoverAvailability:
         self.inflight: dict[CacheKey, asyncio.Task[Observation]] = {}
         self.runs: OrderedDict[str, Run] = OrderedDict()
         self.recent: OrderedDict[TitleRef, float] = OrderedDict()
-        self.limits = {"tmdb": asyncio.Semaphore(1), "plex": asyncio.Semaphore(3), "flixtor": asyncio.Semaphore(1)}
+        self.limits = {"tmdb": asyncio.Semaphore(1), "plex": asyncio.Semaphore(3),
+                       "flixtor": asyncio.Semaphore(1), "jellyfin": asyncio.Semaphore(3)}
         self.closed = False
 
     async def load(self) -> None:
@@ -166,7 +167,7 @@ class DiscoverAvailability:
                 if self.clock() >= deadline:
                     return UNVERIFIED
                 if observation.seconds > 0:
-                    # Zero-second results (Plex) stay out, so they cannot evict results worth keeping.
+                    # Zero-second results (Plex, Jellyfin) stay out, so they cannot evict results worth keeping.
                     self.cache[key] = (self.clock() + observation.seconds, observation)
                     self.cache.move_to_end(key)
                     self._trim(self.cache, CACHE_SIZE)

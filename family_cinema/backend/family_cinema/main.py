@@ -51,6 +51,7 @@ from .identity import Account, SUPERVISOR_PEER, SupervisorVersion, account, ingr
 from .models import HouseholdProfile
 from .playback import PlaybackService
 from .availability_store import AvailabilityStore
+from .jellyfin_library import JellyfinLibrary
 from .plex_library import PlexLibrary
 from .plex_relay import CAST_PORT, PlexRelay
 from .relay_discovery import RelayProbe, detect_relay_origin
@@ -135,6 +136,8 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
             app.state.job_service.reconcile()
             app.state.retention_service = RetentionService(app.state.session_factory, library_factory)
             app.state.plex_library = PlexLibrary(app.state.session_factory, app.state.plex, settings.data_dir)
+            app.state.jellyfin_library = JellyfinLibrary(
+                app.state.session_factory, app.state.jellyfin, settings.data_dir)
             app.state.availability_store = AvailabilityStore(app.state.session_factory)
             app.state.discover_availability = create_discover_availability(app.state)
             try:
@@ -144,6 +147,8 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
             availability_worker = asyncio.create_task(app.state.discover_availability.worker())
             library_worker = asyncio.create_task(
                 app.state.plex_library.worker(partial(library_interval, app.state)))
+            jellyfin_library_worker = asyncio.create_task(
+                app.state.jellyfin_library.worker(partial(library_interval, app.state)))
             retention_worker = asyncio.create_task(app.state.retention_service.worker())
             worker = asyncio.create_task(app.state.job_service.run_worker())
             monitor = (asyncio.create_task(app.state.playback_service.monitor())
@@ -162,6 +167,8 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                 await app.state.autoplay.close()
                 library_worker.cancel()
                 await asyncio.gather(library_worker, return_exceptions=True)
+                jellyfin_library_worker.cancel()
+                await asyncio.gather(jellyfin_library_worker, return_exceptions=True)
                 relay_worker.cancel()
                 await asyncio.gather(relay_worker, return_exceptions=True)
                 await app.state.discover_availability.close()

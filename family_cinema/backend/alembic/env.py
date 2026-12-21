@@ -3,8 +3,8 @@ from sqlalchemy import engine_from_config, pool
 
 from family_cinema.db import Base
 from family_cinema import (  # register ORM tables
-    availability, availability_store, flixtor_account, jellyfin_account, models, plex_account, plex_library,
-    settings,
+    availability, availability_store, flixtor_account, jellyfin_account, jellyfin_library, models, plex_account,
+    plex_library, settings,
 )
 from family_cinema.providers import commonsense  # register the partner review table
 

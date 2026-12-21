@@ -9,7 +9,7 @@ from pydantic import SecretStr
 from sqlalchemy.exc import SQLAlchemyError
 
 from family_cinema import discover_availability
-from family_cinema.api.discover_availability import check_source, warm_settings
+from family_cinema.api.discover_availability import check_source, current_context, warm_settings
 from family_cinema.availability_store import AvailabilityStore
 from family_cinema.discover_availability import PAGE_SECONDS, DiscoverAvailability, Observation, Source
 from family_cinema.availability import utc_now
@@ -22,6 +22,8 @@ from family_cinema.settings import SettingsPatch, StreamingPreferences, load_pub
 from family_cinema.settings import save_streaming_preferences, store_provider_key
 from ingress_identity import VIEWER_ID, identity_headers, ingress_client
 from test_flixtor_lookup import EMAIL, PASSWORD, Feed
+from jellyfin_app import app_client as jellyfin_client, connect as connect_jellyfin, store_titles as store_titles_jellyfin
+from jellyfin_fixture import JellyfinFixture
 from test_plex import ACCOUNT_TOKEN, SERVER_TOKEN, PlexFixture, connect, container, store_titles
 
 API = "/api/discover/availability"
@@ -473,3 +475,27 @@ def test_worker_prunes_saved_results_when_warming_is_off(settings, monkeypatch):
 
     assert asyncio.run(prune_with((FLIXTOR,), [SERIES]))
     assert asyncio.run(prune_with((), []))
+
+
+def test_jellyfin_source_reads_stored_copy(settings):
+    fake = JellyfinFixture()
+    with jellyfin_client(settings, fake) as client:
+        app = client.app
+        store_titles_jellyfin(app)
+        assert all(source.provider != "jellyfin" for source in current_context(app.state, VIEWER_ID)[1])
+        connect_jellyfin(client)
+        sources = current_context(app.state, VIEWER_ID)[1]
+        assert [source.provider for source in sources] == ["jellyfin"]
+        assert all(source.provider != "jellyfin" for source in warm_settings(app.state)[1])
+        body = {"titles": [MOVIE.model_dump(), SERIES.model_dump()]}
+        cold = wait_for_page(client, client.post(API, json=body, headers=VIEWER), VIEWER)
+        assert [item["unverified"] for item in cold["items"]] == [True, True]
+        assert app.state.jellyfin_library.sync(ProviderBudget()) is True
+        fake.calls.clear()
+        page = wait_for_page(client, client.post(API, json=body, headers=VIEWER), VIEWER)
+        assert all(item["included"] for item in page["items"])
+        assert fake.calls == []
+        # Stored results are not cached in memory, so a later sync shows up on the next check.
+        assert not any(source.provider == "jellyfin" for source, _ in app.state.discover_availability.cache)
+        absent = check_source(app.state, sources[0], TitleRef(kind="movie", tmdb_id=555), False, False, monotonic() + 12)
+        assert absent == Observation(seconds=0)

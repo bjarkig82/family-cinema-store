@@ -20,8 +20,11 @@ def test_fresh_upgrade_creates_stored_availability_tables(tmp_path):
             tables = set(inspect(connection).get_table_names())
             version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
             indexes = {item["name"] for item in inspect(connection).get_indexes("plex_library_items")}
+            jellyfin_indexes = {item["name"] for item in inspect(connection).get_indexes("jellyfin_library_items")}
         assert {"plex_library_items", "plex_library_sync", "discover_availability"} <= tables
-        assert version == "0021_jellyfin_account"
+        assert {"jellyfin_library_items", "jellyfin_library_sync"} <= tables
+        assert {"ix_jellyfin_library_tmdb", "ix_jellyfin_library_imdb", "ix_jellyfin_library_tvdb"} <= jellyfin_indexes
+        assert version == "0022_jellyfin_library"
         assert {"ix_plex_library_tmdb", "ix_plex_library_imdb", "ix_plex_library_tvdb"} <= indexes
     finally:
         engine.dispose()

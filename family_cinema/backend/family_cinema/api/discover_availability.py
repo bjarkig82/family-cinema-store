@@ -16,6 +16,7 @@ from ..discover_availability import (
 )
 from ..flixtor_account import FlixtorAccount
 from ..identity import account
+from ..jellyfin_account import JellyfinAccount
 from ..models import HouseholdProfile, TitleRef
 from ..plex_account import PlexAccount
 from ..plex_library import REFRESH_SYNC_BUDGET_SECONDS, REFRESH_SYNC_SECONDS, token_revision
@@ -53,6 +54,9 @@ def provider_sources(state, session, public: PublicSettings) -> tuple[Source, ..
     plex = session.get(PlexAccount, 1)
     if plex and plex.status == "connected":
         sources.append(Source("plex", token_revision(plex.token_ciphertext)))
+    jellyfin = session.get(JellyfinAccount, 1)
+    if jellyfin and jellyfin.status == "connected":
+        sources.append(Source("jellyfin", token_revision(jellyfin.token_ciphertext)))
     flixtor = session.get(FlixtorAccount, 1)
     if flixtor and flixtor.enabled:
         sources.append(Source("flixtor", sha256(flixtor.password_ciphertext).hexdigest()))
@@ -107,8 +111,8 @@ def check_source(state, source: Source, ref: TitleRef, refresh: bool, background
         if source.provider == "tmdb":
             return _regional(state, session, ref, public, budget, refresh)
         catalogue = catalogue_for(state, session, budget)
-        if source.provider == "plex":
-            library = state.plex_library
+        if source.provider in ("plex", "jellyfin"):
+            library = state.plex_library if source.provider == "plex" else state.jellyfin_library
             # Once a refresh sync was cut short, the worker owns the full sync; the other titles
             # on the page answer from the stored copy instead of starting another one.
             if refresh and not background and not library.sync_requested:
@@ -119,7 +123,7 @@ def check_source(state, source: Source, ref: TitleRef, refresh: bool, background
                     library.request_sync()
                 # The sync can outlast this title's lookup budget; restart it for the detail fetch below.
                 budget.deadline = max(budget.deadline, monotonic() + LOOKUP_SECONDS)
-            # seconds=0 keeps Plex out of the in-memory cache, so each check reads the latest sync.
+            # seconds=0 keeps Plex and Jellyfin out of the in-memory cache, so each check reads the latest sync.
             detail = catalogue.get_cached_detail(ref)
             status = library.lookup(ref, detail, source.revision)
             if status != "found" and detail is None and library.has_items_without_tmdb(ref.kind, source.revision):
@@ -127,7 +131,7 @@ def check_source(state, source: Source, ref: TitleRef, refresh: bool, background
                 status = library.lookup(ref, catalogue.detail(ref), source.revision)
             if status == "found":
                 return Observation(included=True, seconds=0)
-            # A stored lookup is cheap, so an unverified Plex result is not cached either.
+            # A stored lookup is cheap, so an unverified Plex or Jellyfin result is not cached either.
             return Observation(seconds=0) if status == "not_found" else Observation(unverified=True, seconds=0)
         credentials = load_credentials(session, state.settings)
         if credentials is None:
@@ -148,14 +152,14 @@ def warm_settings(state) -> tuple[int, tuple[Source, ...]]:
         settings = load_public_settings(session)
         # Sources are returned even without warming, so saved results are pruned against them.
         sources = tuple(source for source in provider_sources(state, session, settings)
-                        if source.provider not in ("tmdb", "plex"))
+                        if source.provider not in ("tmdb", "plex", "jellyfin"))
         if not settings.availability_warming_enabled:
             return 0, sources
         return 60 * settings.availability_warming_interval_minutes, sources
 
 
 def library_interval(state) -> int:
-    """Seconds between Plex library syncs; 0 when warming is off."""
+    """Seconds between Plex and Jellyfin library syncs; 0 when warming is off."""
     with state.session_factory() as session:
         settings = load_public_settings(session)
         return 60 * settings.availability_warming_interval_minutes if settings.availability_warming_enabled else 0

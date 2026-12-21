@@ -6,26 +6,32 @@ from threading import Lock
 from time import monotonic
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import text, update
 from sqlalchemy.exc import SQLAlchemyError
 
+from ..catalogue import CatalogueService, ProviderError
 from ..identity import Admin, account
 from ..jellyfin_account import (
     JellyfinAccount, JellyfinCredentialError, JellyfinStatus, expire_jellyfin_token, jellyfin_device_id,
     read_jellyfin_token, save_jellyfin_token,
 )
+from ..models import EpisodeRef, TitleKind, TitleRef
+from ..plex_library import token_revision
 from ..providers.budget import ProviderBudget, QUEUE_SECONDS
 from ..providers.jellyfin import (
     MINIMUM_VERSION, JellyfinAddressError, JellyfinOutdated, JellyfinQuickConnectDisabled,
     JellyfinQuickConnectExpired, JellyfinTimeout, JellyfinUnauthorized, JellyfinUnavailable, QuickConnect,
     ServerInfo, SignedIn, UserPolicy, is_encrypted, normalize_browser_url, normalize_server_url,
 )
+from .catalogue import AgePolicy, Service, TMDBID
 
 router = APIRouter(prefix="/api")
 SETTINGS = "/settings/jellyfin"
 STORAGE_UNAVAILABLE = "Jellyfin credential storage is unavailable."
+Season = Annotated[int, Path(ge=0, le=2**31 - 1)]
+Episode = Annotated[int, Path(gt=0, le=2**31 - 1)]
 CheckResult = Literal["ok", "rejected", "unreachable", "timeout", "different_server", "outdated", "address_refused"]
 
 
@@ -327,3 +333,65 @@ def disconnect(request: Request):
             ))
         flow.pending = None
         return _view(state, owner, None)
+
+
+class JellyfinMatch(BaseModel):
+    item_id: str
+    library: str
+    url: str
+
+
+class JellyfinLookup(BaseModel):
+    status: Literal["found", "not_found", "disconnected", "unavailable"]
+    matches: list[JellyfinMatch] = Field(default_factory=list)
+
+
+def lookup_jellyfin(state, service: CatalogueService, ref: TitleRef, episode: EpisodeRef | None = None, *,
+                    budget: ProviderBudget | None = None) -> JellyfinLookup:
+    try:
+        with state.session_factory() as session:
+            row = session.get(JellyfinAccount, 1)
+            if row is None or row.token_ciphertext is None:
+                return JellyfinLookup(status="disconnected")
+            token = read_jellyfin_token(row, state.settings.data_dir)
+            session.expunge(row)
+        detail = service.get_cached_detail(ref) or service.detail(ref)
+        candidates = state.jellyfin_library.candidates(ref, detail, token_revision(row.token_ciphertext))
+        try:
+            items, incomplete = state.jellyfin.lookup(
+                row.server_url, row.device_id, token, row.user_id, detail, episode, candidates,
+                budget or ProviderBudget(),
+            )
+        except JellyfinUnauthorized:
+            with state.session_factory.begin() as session:
+                expire_jellyfin_token(session, row.token_ciphertext)
+            return JellyfinLookup(status="disconnected")
+        with state.session_factory() as session:
+            current = session.get(JellyfinAccount, 1)
+            if (current is None or current.token_ciphertext != row.token_ciphertext
+                    or current.server_id != row.server_id):
+                return JellyfinLookup(status="disconnected")
+        if items:
+            base = (row.browser_url or row.server_url).rstrip("/")
+            return JellyfinLookup(status="found", matches=[JellyfinMatch(
+                item_id=item.item_id, library=item.library,
+                url=f"{base}/web/#/details?id={item.item_id}&serverId={row.server_id}",
+            ) for item in items])
+        return JellyfinLookup(status="unavailable" if incomplete else "not_found")
+    except (JellyfinCredentialError, JellyfinUnavailable, JellyfinAddressError, ProviderError, SQLAlchemyError):
+        return JellyfinLookup(status="unavailable")
+
+
+@router.get("/jellyfin/title/{kind}/{tmdb_id}", response_model=JellyfinLookup)
+def title(request: Request, kind: TitleKind, tmdb_id: TMDBID, service: Service, age: AgePolicy):
+    ref = TitleRef(kind=kind, tmdb_id=tmdb_id)
+    age.require(ref)
+    return lookup_jellyfin(request.app.state, service, ref)
+
+
+@router.get("/jellyfin/title/tv/{tmdb_id}/{season}/{episode}", response_model=JellyfinLookup)
+def episode_title(request: Request, tmdb_id: TMDBID, season: Season, episode: Episode,
+                  service: Service, age: AgePolicy):
+    ref = TitleRef(kind="tv", tmdb_id=tmdb_id)
+    age.require(ref)
+    return lookup_jellyfin(request.app.state, service, ref, EpisodeRef(series=ref, season=season, episode=episode))
