@@ -30,6 +30,7 @@ import {
 } from "../components/ui";
 import AvailabilityPanel from "../components/AvailabilityPanel";
 import { ResumeDialog } from "../components/WatchHistoryEntries";
+import type { JellyfinCache } from "../components/JellyfinDirectCast";
 import type { PlexCache } from "../components/PlexDirectCast";
 import { isTitlePath, titleLink } from "../titleLinks";
 
@@ -124,10 +125,12 @@ function DetailsRatings({ heading, path, ratings, onUpdated }: {
 export default function TitleDetails({
   configured,
   plexCache,
+  jellyfinCache,
   preferred,
 }: {
   configured?: boolean;
   plexCache: PlexCache;
+  jellyfinCache: JellyfinCache;
   preferred?: ReceiverSelection | null;
 }) {
   const { kind, id } = useParams();
@@ -290,7 +293,7 @@ export default function TitleDetails({
                   title: title.title,
                 }} />
               )}
-              <AvailabilityPanel key={refKey(media)} media={media} plexCache={plexCache} preferred={preferred}
+              <AvailabilityPanel key={refKey(media)} media={media} plexCache={plexCache} jellyfinCache={jellyfinCache} preferred={preferred}
                 open={watchOpen} onOpenChange={setWatchOpen}
                 sources={{ selected: source, select: setSource, target, selectTarget: setTarget }}>
                 <button onClick={toggle} disabled={busy || !watchlist.data}>

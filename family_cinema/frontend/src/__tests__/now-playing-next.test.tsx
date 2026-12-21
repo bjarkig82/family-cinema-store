@@ -97,3 +97,21 @@ it("movies have no Up next card or auto-play checkbox", async () => {
   expect(screen.queryByText("Up next")).toBeNull();
   expect(screen.queryByLabelText("Auto-play next episode")).toBeNull();
 });
+
+it("shows a Jellyfin cast and sends controls to the Jellyfin route", async () => {
+  const calls = mount("/now-playing?session=" + id, path => {
+    if (path === "jellyfin/now-playing") return [cast({ position: 2500 })];
+    if (path === "flixtor/now-playing" || path === "plex/now-playing") return [];
+    if (path === nextPath) return { ref: following, title: "Seven", reason: null };
+    if (path === "profile/autoplay") return { enabled: false };
+    if (path === "titles/tv/42") return { ...item, title: "Fixture series" };
+    if (path === "jellyfin/now-playing/" + id + "/control" || path === "jellyfin/now-playing/" + id + "/next")
+      return { status: "requested", session_id: id };
+  });
+  await screen.findByText("Lounge TV · Playing");
+  fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+  await waitFor(() => expect(calls.some(call => call.path === "jellyfin/now-playing/" + id + "/control")).toBe(true));
+  expect(JSON.parse(String(calls.find(call => call.path.endsWith("/control"))!.init.body))).toEqual({ action: "pause" });
+  fireEvent.click(await screen.findByRole("button", { name: /Play next episode/ }));
+  await waitFor(() => expect(calls.some(call => call.path === "jellyfin/now-playing/" + id + "/next")).toBe(true));
+});

@@ -488,3 +488,29 @@ it("selects the only season of a series but leaves a choice of several to the vi
     ? {...movie, ref: series, seasons: [{season: 1, name: "Season 1"}, {season: 2, name: "Season 2"}]} : undefined);
   expect(((await screen.findByLabelText("Season")) as HTMLSelectElement).value).toBe("");
 });
+
+it("lists Jellyfin and links each copy", async () => {
+  const id = (char: string) => char.repeat(32);
+  const copy = (char: string, library: string) => ({
+    item_id: id(char), library,
+    url: "https://media.example.test/jf/web/#/details?id=" + id(char) + "&serverId=" + id("9"),
+  });
+  const matches = [copy("a", "Movies"), copy("b", "Family")];
+  const {panel, select} = await openStreaming(true, path => {
+    if (path === "jellyfin/title/movie/42") return {status: "found", matches};
+    if (path === "jellyfin/cast-access") return {can_cast: true};
+  });
+  await panel.findByRole("option", {name: "Jellyfin"});
+  choose(select, "jellyfin");
+  expect(panel.getByText("Plays from your Jellyfin server on a Cast device on your network.")).toBeTruthy();
+  const links = panel.getAllByRole("link", {name: /^Open in Jellyfin/});
+  expect(links.map(link => link.textContent)).toEqual(["Open in Jellyfin · Movies", "Open in Jellyfin · Family"]);
+  expect(links.map(link => link.getAttribute("href"))).toEqual(matches.map(match => match.url));
+  expect(links.every(link => link.getAttribute("target") === "_blank"
+    && link.getAttribute("rel") === "noopener noreferrer")).toBe(true);
+});
+
+it("says when Jellyfin couldn't finish checking its libraries", async () => {
+  await openStreaming(true, path => path === "jellyfin/title/movie/42" ? {status: "unavailable", matches: []} : undefined);
+  expect(await screen.findByText("Jellyfin couldn’t finish checking its libraries.")).toBeTruthy();
+});

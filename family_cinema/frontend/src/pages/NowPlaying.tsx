@@ -37,7 +37,7 @@ interface NextEpisode {
   title: string | null;
   reason: string | null;
 }
-type ProviderCast = Cast & { provider: "flixtor" | "plex" };
+type ProviderCast = Cast & { provider: "flixtor" | "plex" | "jellyfin" };
 
 const stateLabel: Record<Status, string> = {
   requested: "Connecting",
@@ -77,6 +77,7 @@ function latestCast(id: string, casts: Cast[]) {
 export default function NowPlaying() {
   const sessions = useResource<Cast[]>("flixtor/now-playing", 2000);
   const plex = useResource<Cast[]>("plex/now-playing", 2000);
+  const jellyfin = useResource<Cast[]>("jellyfin/now-playing", 2000);
   const [params] = useSearchParams();
   const [selected, setSelected] = useBrowseState(params.get("session") ?? "");
   const localId = selected.startsWith("local:") ? selected.slice(6) : undefined;
@@ -84,6 +85,7 @@ export default function NowPlaying() {
   const all: ProviderCast[] = [
     ...(sessions.data ?? []).map(cast => ({ ...cast, provider: "flixtor" as const })),
     ...(plex.data ?? []).map(cast => ({ ...cast, provider: "plex" as const })),
+    ...(jellyfin.data ?? []).map(cast => ({ ...cast, provider: "jellyfin" as const })),
   ];
   const localSessions = (local.sessions.data ?? []).filter(session => session.active);
   const snapshot = local.snapshot;
@@ -105,9 +107,9 @@ export default function NowPlaying() {
   const selectedId = followed || all.find(cast => cast.status !== "ended")?.id || localTargets[0]?.id || all[0]?.id;
   const session = all.find(cast => cast.id === selectedId);
   const localSession = localSessions.find(cast => "local:" + cast.id === selectedId);
-  const loading = sessions.loading || plex.loading || local.sessions.loading || local.statusLoading;
+  const loading = sessions.loading || plex.loading || jellyfin.loading || local.sessions.loading || local.statusLoading;
   useRestoreBrowsePosition(!loading);
-  const providerResource = session?.provider === "plex" ? plex : sessions;
+  const providerResource = session?.provider === "plex" ? plex : session?.provider === "jellyfin" ? jellyfin : sessions;
   const missing = !session && !localSession;
 
   return (
@@ -115,6 +117,7 @@ export default function NowPlaying() {
       <Heading id="now-playing-heading" icon="cast" title="Now Playing" sub="Control what's playing on your TVs" />
       <Notice message={sessions.error} retry={sessions.reload} />
       <Notice message={plex.error} retry={plex.reload} />
+      <Notice message={jellyfin.error} retry={jellyfin.reload} />
       {!localSession && <Notice message={local.statusError || local.sessions.error}
         retry={local.statusError ? local.checkStatus : local.sessions.reload} />}
       {(targets.length > 1 || (missing && targets.length > 0)) && (

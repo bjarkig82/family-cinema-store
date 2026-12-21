@@ -155,7 +155,7 @@ export interface Progress {
   status: string;
   position: number | null;
   duration: number | null;
-  source?: "local" | "flixtor" | "plex" | null;
+  source?: "local" | "flixtor" | "plex" | "jellyfin" | null;
 }
 export interface WatchHistoryEntry extends Progress {
   ref: MediaRef;

@@ -14,6 +14,7 @@ import { resolveTheme, embeddingTheme, type Theme } from "./theme";
 import { syncTitleRoute } from "./titleLinks";
 import type { PublicSettings, ReceiverSelection } from "./types";
 import { Empty, ErrorBoundary, Heading, Icon, Loading, Notice, ProfileContext, TvMemoryContext, type IconName } from "./components/ui";
+import { createJellyfinCache } from "./components/JellyfinDirectCast";
 import { createPlexCache } from "./components/PlexDirectCast";
 import Discover from "./pages/Discover";
 import TitleDetails from "./pages/TitleDetails";
@@ -100,6 +101,7 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, rec
   connectionError?: string; reconnect: () => void;
 }) {
   const [plexCache] = useState(() => createPlexCache(profileScope));
+  const [jellyfinCache] = useState(() => createJellyfinCache(profileScope));
   const tvMemory = useLastTv(profileScope);
   const [pollSync, setPollSync] = useState(false);
   const settings = useResource<PublicSettings>("settings", pollSync ? 4000 : 0);
@@ -226,6 +228,7 @@ function Shell({ isAdmin, canManageAgeLimits, profileScope, connectionError, rec
                 key={location.pathname}
                 configured={settings.data?.provider_keys.tmdb}
                 plexCache={plexCache}
+                jellyfinCache={jellyfinCache}
                 preferred={preferred}
               />
             }

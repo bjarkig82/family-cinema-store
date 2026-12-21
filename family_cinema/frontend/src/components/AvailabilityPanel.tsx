@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import LibraryCopies from "./LibraryCopies";
 import QueueSource from "./QueueSource";
 import StreamingChoices, { type SourceSelection } from "./StreamingChoices";
+import { useJellyfinAvailability, type JellyfinCache } from "./JellyfinDirectCast";
 import { usePlexAvailability, type PlexCache } from "./PlexDirectCast";
 import { useAvailabilityExpiry } from "../api/useAvailabilityExpiry";
 import { useResource } from "../api/useResource";
@@ -57,6 +58,7 @@ export function availabilityPath(ref: MediaRef) {
 export default function AvailabilityPanel({
   media,
   plexCache,
+  jellyfinCache,
   children,
   preferred,
   open: watchOpen,
@@ -65,6 +67,7 @@ export default function AvailabilityPanel({
 }: {
   media: MediaRef;
   plexCache: PlexCache;
+  jellyfinCache: JellyfinCache;
   children?: ReactNode;
   preferred?: ReceiverSelection | null;
   /** Owned by the title page so choosing another episode keeps the panel and its choices. */
@@ -78,6 +81,7 @@ export default function AvailabilityPanel({
   const checkOnOpen = useRef(watchOpen);
   const result = useResource<Availability[]>(availabilityPath(media));
   const plex = usePlexAvailability(media, plexCache);
+  const jellyfin = useJellyfinAvailability(media, jellyfinCache);
   const [updated, setUpdated] = useState<Availability[]>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -133,6 +137,7 @@ export default function AvailabilityPanel({
             media={media}
             sources={sources}
             plexAvailability={plex}
+            jellyfinAvailability={jellyfin}
             preferred={preferred}
             lookup={canChoose && !busy && !result.loading && !error
               ? { ...availabilityArgs(media), region: regional.region } : null}

@@ -5,6 +5,7 @@ import { useResource } from "../api/useResource";
 import { External, Loading, Notice, safeLink } from "./ui";
 import { CastSelector } from "./CastSelector";
 import FlixtorDirectCast from "./FlixtorDirectCast";
+import JellyfinDirectCast, { type JellyfinMatch, type useJellyfinAvailability } from "./JellyfinDirectCast";
 import PlexDirectCast, { type PlexMatch, type usePlexAvailability } from "./PlexDirectCast";
 import { refKey, titleOf, titlePath, type FlixtorLookup, type MediaRef, type ReceiverSelection, type TitleRef } from "../types";
 
@@ -144,8 +145,9 @@ function OfferDetails({ choice, lookup, admin, canUseReceiver, receiver, reload 
   );
 }
 
-function Listings({ lookup, fallback, flixtor, plex, plexLoading, media, title, selected, select, target, selectTarget, reload, preferred }: {
-  lookup: Lookup | null; fallback: ReactNode; flixtor?: string; plex: PlexMatch[]; plexLoading: boolean; media: MediaRef; title: TitleRef;
+function Listings({ lookup, fallback, flixtor, plex, plexLoading, jellyfin, jellyfinLoading, media, title, selected, select, target, selectTarget, reload, preferred }: {
+  lookup: Lookup | null; fallback: ReactNode; flixtor?: string; plex: PlexMatch[]; plexLoading: boolean;
+  jellyfin: JellyfinMatch[]; jellyfinLoading: boolean; media: MediaRef; title: TitleRef;
   selected: string; select: (value: string) => void; target: string; selectTarget: (id: string) => void; reload: () => void;
   preferred?: ReceiverSelection | null;
 }) {
@@ -156,13 +158,14 @@ function Listings({ lookup, fallback, flixtor, plex, plexLoading, media, title, 
   const flixtorSelected = !!flixtor && selected === "flixtor";
   const plexSelected = plex.length > 0 && selected === "plex";
   const canUseReceiver = regional?.can_use_receiver ?? regional?.can_manage ?? false;
-  const eligible = canUseReceiver && choices.length > 0 && !flixtorSelected && !plexSelected;
+  const jellyfinSelected = jellyfin.length > 0 && selected === "jellyfin";
+  const eligible = canUseReceiver && choices.length > 0 && !flixtorSelected && !plexSelected && !jellyfinSelected;
   const receivers = useResource<StreamingReceiver[]>(eligible ? "streaming/receivers" : null, 30000);
-  const empty = !flixtor && plex.length === 0 && choices.length === 0;
+  const empty = !flixtor && plex.length === 0 && jellyfin.length === 0 && choices.length === 0;
   const optionsError = options.error && <Notice message={options.error} retry={options.reload} />;
   const emptyMessage = !lookup ? fallback : options.loading ? <Loading />
     : optionsError || <p>No current service choices for this selection in {lookup.region}.</p>;
-  if (empty && !plexLoading) return emptyMessage;
+  if (empty && !plexLoading && !jellyfinLoading) return emptyMessage;
   const choice = choices.find(c => String(c.provider_id) === selected);
   // Start from the household TV when it is free; any choice the viewer makes wins.
   const preferredTarget = receivers.data?.find(r => r.entity_id === preferred?.entity_id &&
@@ -174,13 +177,16 @@ function Listings({ lookup, fallback, flixtor, plex, plexLoading, media, title, 
   return (
     <>
       <div className="watch-tv-selectors"><label>Streaming service
-        <span className="streaming-service-select" data-plex-loading={plexLoading || undefined}>
-          <select value={choice || flixtorSelected || plexSelected ? selected : ""} onChange={event => select(event.target.value)}>
+        <span className="streaming-service-select" data-plex-loading={plexLoading || jellyfinLoading || undefined}>
+          <select value={choice || flixtorSelected || plexSelected || jellyfinSelected ? selected : ""} onChange={event => select(event.target.value)}>
             <option value="">Choose a service</option>
-            {(flixtor || plex.length > 0 || plexLoading) && <optgroup label="Play on a TV from here">
+            {(flixtor || plex.length > 0 || plexLoading || jellyfin.length > 0 || jellyfinLoading) && <optgroup label="Play on a TV from here">
               {flixtor && <option value="flixtor">Flixtor</option>}
               {(plex.length > 0 || plexLoading) && <option value="plex" disabled={plexLoading}>
                 {plexLoading ? "Plex · Checking…" : "Plex"}
+              </option>}
+              {(jellyfin.length > 0 || jellyfinLoading) && <option value="jellyfin" disabled={jellyfinLoading}>
+                {jellyfinLoading ? "Jellyfin · Checking…" : "Jellyfin"}
               </option>}
             </optgroup>}
             {([["Streaming apps", sorted.filter(included)], ["Rent or buy", sorted.filter(c => !included(c))]] as const)
@@ -205,6 +211,7 @@ function Listings({ lookup, fallback, flixtor, plex, plexLoading, media, title, 
         Family Cinema finds the stream and sends it to a Cast device. It works best on receivers running mpv or VLC.
         If nothing plays within a minute, open it on Flixtor instead.</p>}
       {plexSelected && <p className="hint">Plays from a Plex library on a Cast device on your network.</p>}
+      {jellyfinSelected && <p className="hint">Plays from your Jellyfin server on a Cast device on your network.</p>}
       {flixtorSelected && <p><a href={flixtor} target="_blank" rel="noopener noreferrer">
         {title.kind === "tv" ? "Open series on Flixtor" : "Open on Flixtor"}
       </a></p>}
@@ -215,6 +222,12 @@ function Listings({ lookup, fallback, flixtor, plex, plexLoading, media, title, 
       {plexSelected && plex.map(match => <p key={match.url}>
         <a href={match.url} target="_blank" rel="noopener noreferrer">
           Open in Plex{plex.length > 1 && " · " + match.server}
+        </a>
+      </p>)}
+      {jellyfinSelected && <JellyfinDirectCast key={refKey(media)} media={media} matches={jellyfin} preferred={preferred} />}
+      {jellyfinSelected && jellyfin.map(match => <p key={match.url}>
+        <a href={match.url} target="_blank" rel="noopener noreferrer">
+          Open in Jellyfin{jellyfin.length > 1 && " · " + match.library}
         </a>
       </p>)}
       {choice && lookup && regional && <OfferDetails key={lookup.region + ":" + choice.provider_id} choice={choice} lookup={lookup}
@@ -228,9 +241,10 @@ export type SourceSelection = {
   selected: string; select: (value: string) => void; target: string; selectTarget: (id: string) => void;
 };
 
-export default function StreamingChoices({ media, lookup, fallback, preferred, plexAvailability, sources }: {
+export default function StreamingChoices({ media, lookup, fallback, preferred, plexAvailability, jellyfinAvailability, sources }: {
   media: MediaRef; lookup: Lookup | null; fallback: ReactNode; preferred?: ReceiverSelection | null;
   plexAvailability: ReturnType<typeof usePlexAvailability>;
+  jellyfinAvailability: ReturnType<typeof useJellyfinAvailability>;
   /** Lifted by the title page so a source survives an episode change. */
   sources?: SourceSelection;
 }) {
@@ -247,9 +261,11 @@ export default function StreamingChoices({ media, lookup, fallback, preferred, p
     <div className="streaming-choices">
       <Listings key={revision} lookup={lookup} fallback={fallback} flixtor={flixtor} media={media} title={title}
         plex={plexAvailability.matches} plexLoading={plexAvailability.loading}
+        jellyfin={jellyfinAvailability.matches} jellyfinLoading={jellyfinAvailability.loading}
         preferred={preferred} selected={selected} select={select} target={target} selectTarget={selectTarget}
         reload={() => setRevision(n => n + 1)} />
       {plexAvailability.unavailable && <p className="hint">Plex couldn’t finish checking its libraries.</p>}
+      {jellyfinAvailability.unavailable && <p className="hint">Jellyfin couldn’t finish checking its libraries.</p>}
     </div>
   );
 }

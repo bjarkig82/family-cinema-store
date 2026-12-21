@@ -55,7 +55,7 @@ export function ProviderCastControls({
   active, provider, selection, label, preferred, savedPosition, requireResume, onBusyChange, onCast, extra,
 }: {
   active: boolean;
-  provider: "flixtor" | "plex";
+  provider: "flixtor" | "plex" | "jellyfin";
   selection: Record<string, unknown>;
   label: string;
   preferred?: ReceiverSelection | null;
@@ -98,8 +98,8 @@ export function ProviderCastControls({
         native_player: true,
         ...(canReplace ? { replace_playback: true } : {}),
         ...(requireResume ? { resume: true } : savedPosition == null ? {}
-          // Flixtor resumes by default; Plex only when asked.
-          : provider === "plex" ? (resume ? { resume: true } : {}) : (!resume ? { resume: false } : {})),
+          // Flixtor resumes by default; Plex and Jellyfin only when asked.
+          : provider !== "flixtor" ? (resume ? { resume: true } : {}) : (!resume ? { resume: false } : {})),
       });
       if (result.status !== "requested" || !result.session_id) throw new Error("Unexpected Cast response.");
       rememberTv(selected);

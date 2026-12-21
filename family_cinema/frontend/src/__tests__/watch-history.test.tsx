@@ -222,3 +222,34 @@ it("Flixtor resume sends the remembered subtitles as optional", async () => {
     subtitles: "English", subtitles_optional: true,
   });
 });
+
+it("offers Jellyfin resume for jellyfin progress", async () => {
+  const jellyfinId = "a".repeat(32);
+  const calls = mount("/history", path => {
+    if (path === "progress/history") return { items: [{ ...partial, source: "jellyfin" }], next_cursor: null };
+    if (path === "jellyfin/title/movie/42") return { status: "found", matches: [{
+      item_id: jellyfinId, library: "Movies",
+      url: "http://192.0.2.10:8096/web/#/details?id=" + jellyfinId + "&serverId=" + "b".repeat(32),
+    }] };
+    if (path === "jellyfin/cast-access") return { can_cast: true };
+    if (path === "jellyfin/cast") return launch;
+    if (path === "settings") return { ...settings, preferred_receiver: receiver };
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Resume Fixture movie" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  await dialog.findByRole("option", { name: /Lounge TV/ });
+  fireEvent.click(dialog.getByRole("button", { name: "Resume on Jellyfin" }));
+  await screen.findByRole("heading", { name: "Now Playing" });
+  expect(JSON.parse(String(calls.find(call => call.path === "jellyfin/cast")?.init.body))).toMatchObject({
+    ref: item.ref, item_id: jellyfinId, resume: true,
+  });
+});
+
+it("explains when no Jellyfin stream matches a Jellyfin resume", async () => {
+  mount("/history", path => {
+    if (path === "progress/history") return { items: [{ ...partial, source: "jellyfin" }], next_cursor: null };
+    if (path === "jellyfin/title/movie/42") return { status: "not_found", matches: [] };
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Resume Fixture movie" }));
+  expect(await screen.findByText("A matching Jellyfin stream is currently unavailable.")).toBeTruthy();
+});

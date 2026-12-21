@@ -6,6 +6,7 @@ import { refKey, refLabel, titleOf, titlePath } from "../types";
 import type { FlixtorLookup, LibraryItem, ReceiverSelection, WatchHistoryEntry } from "../types";
 import { remotePath } from "../useOpenRemote";
 import { ProviderCastControls, flixtorSelection } from "./FlixtorDirectCast";
+import JellyfinDirectCast, { useJellyfinAvailability } from "./JellyfinDirectCast";
 import PlexDirectCast, { usePlexAvailability } from "./PlexDirectCast";
 import { ReceiverPicker, useCast, type Cast } from "./ReceiverPicker";
 import { dateTime, Icon, Loading, Notice, time, useTvMemory } from "./ui";
@@ -93,6 +94,20 @@ function PlexResume({ entry, preferred, onBusyChange }: {
     requireResume onBusyChange={onBusyChange} />;
 }
 
+function JellyfinResume({ entry, preferred, onBusyChange }: {
+  entry: WatchHistoryEntry;
+  preferred?: ReceiverSelection | null;
+  onBusyChange: (busy: boolean) => void;
+}) {
+  const jellyfin = useJellyfinAvailability(entry.ref);
+  if (jellyfin.loading) return <Loading label="Checking Jellyfin…" />;
+  if (jellyfin.error || jellyfin.unavailable || jellyfin.matches.length === 0) {
+    return <Notice message={jellyfin.error ?? "A matching Jellyfin stream is currently unavailable."} retry={jellyfin.reload} />;
+  }
+  return <JellyfinDirectCast media={entry.ref} matches={jellyfin.matches} preferred={preferred}
+    requireResume onBusyChange={onBusyChange} />;
+}
+
 export function ResumeDialog({ entry, preferred, close, chooseAnother }: {
   entry: WatchHistoryEntry;
   preferred?: ReceiverSelection | null;
@@ -153,6 +168,7 @@ export function ResumeDialog({ entry, preferred, close, chooseAnother }: {
         label="Resume on Flixtor" preferred={preferred}
         requireResume onBusyChange={setProviderBusy} />}
       {source === "plex" && <PlexResume entry={entry} preferred={preferred} onBusyChange={setProviderBusy} />}
+      {source === "jellyfin" && <JellyfinResume entry={entry} preferred={preferred} onBusyChange={setProviderBusy} />}
       {noSource && <Notice message={legacyMovie
         ? "No source is currently available for this saved position."
         : "No Cast-compatible local file is available. Your saved position is still in Watch history."}
