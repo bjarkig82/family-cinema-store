@@ -438,10 +438,16 @@ def test_worker_resyncs_after_the_token_is_saved_again_in_place(settings, monkey
 def test_a_failed_refresh_sync_makes_the_worker_sync_on_its_next_tick(settings, monkeypatch):
     worker = idle_app_worker(monkeypatch)
     fake = PlexFixture()
-    failing = False
+    # Fail only the refresh's own server request. Failing until the test flips a flag let the
+    # worker pick up the requested sync in between and fail its only retry.
+    failures_left = 0
+    failed = []
 
     def transport(request):
-        if failing and request.url.host == "clients.plex.tv":
+        nonlocal failures_left
+        if failures_left and request.url.host == "clients.plex.tv":
+            failures_left -= 1
+            failed.append(request.url.path)
             return httpx.Response(503)
         return fake(request)
 
@@ -451,21 +457,22 @@ def test_a_failed_refresh_sync_makes_the_worker_sync_on_its_next_tick(settings, 
         library = app.state.plex_library
 
         async def scenario():
-            nonlocal failing
+            nonlocal failures_left
             task = asyncio.create_task(worker(library, lambda: 0))
             try:
                 assert await wait_for(lambda: row_counts(app) == (3, 2))
                 # Age the worker's sync so the refresh does not skip it.
                 library.clock = lambda: utc_now() + timedelta(seconds=REFRESH_SYNC_SECONDS + 1)
-                failing = True
+                failures_left = 1
                 fake.calls.clear()
                 observation = await asyncio.to_thread(
                     check_source, app.state, Source("plex", revision(app)), MOVIE_42, True, False,
                     time.monotonic() + 12)
                 assert observation.included
-                assert listings(fake) == []
-                failing = False
+                # The refresh's sync stopped at its failed server request, so any listing is the worker's.
+                assert failed == ["/api/v2/resources"]
                 assert await wait_for(lambda: len(listings(fake)) == 3)
+                assert fake.calls[0][:2] == ("clients.plex.tv", "/api/v2/resources")
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
