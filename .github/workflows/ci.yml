@@ -44,5 +44,23 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npm run e2e
-      - name: Build amd64 image
-        run: docker build --platform linux/amd64 --build-arg BUILD_FROM=ghcr.io/home-assistant/base:latest -t family-cinema:dev family_cinema
+
+  image:
+    name: Build ${{ matrix.arch }} image
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: aarch64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build --platform ${{ matrix.platform }} --build-arg BUILD_FROM=ghcr.io/home-assistant/base:latest -t family-cinema:dev family_cinema
+      - name: Import the app and its native dependencies
+        run: docker run --rm family-cinema:dev python -c "import family_cinema.main, cryptography.hazmat.bindings._rust, pydantic_core"

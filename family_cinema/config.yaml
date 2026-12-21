@@ -5,6 +5,7 @@ description: Household movie and series discovery and authorized local media com
 url: https://github.com/bjarkig82/family-cinema-store
 arch:
   - amd64
+  - aarch64
 init: false
 startup: application
 boot: manual

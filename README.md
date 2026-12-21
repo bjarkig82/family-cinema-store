@@ -1,15 +1,15 @@
 # Family Cinema
 
-Family Cinema is an experimental amd64 Home Assistant OS app for browsing movies and series, checking regional availability, and managing a household watchlist and local media library. Administrators can import authorized video files or try the bundled demo. Cast playback requires a compatible receiver with access to Home Assistant. The automated tests use a simulated receiver.
+Family Cinema is an experimental Home Assistant OS app for browsing movies and series, checking regional availability, and managing a household watchlist and local media library on 64-bit Intel, AMD and ARM systems. Administrators can import authorized video files or try the bundled demo. Cast playback requires a compatible receiver with access to Home Assistant. The automated tests use a simulated receiver.
 
 ## Install Family Cinema
 
-You’ll need **Home Assistant OS** on a **64-bit Intel or AMD system (`amd64`)**, **Supervisor 2026.11.0 or newer**, and a Home Assistant administrator account. You can check your architecture and Supervisor version under **Settings → System → Repairs → ⋮ → System information**.
+You’ll need **Home Assistant OS** on a **64-bit Intel or AMD system (`amd64`)** or a **64-bit ARM system (`aarch64`)** such as a Raspberry Pi 4 or 5, **Supervisor 2026.11.0 or newer**, and a Home Assistant administrator account. You can check your architecture and Supervisor version under **Settings → System → Repairs → ⋮ → System information**.
 
 1. Use the quick link to open Home Assistant and confirm **Add**. [Add Family Cinema to Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fbjarkig82%2Ffamily-cinema-store)
 
    To add it manually, go to **Settings → Apps → Install app → ⋮ → Repositories**, paste `https://github.com/bjarkig82/family-cinema-store`, and select **Add**.
-2. In the app store, select **Family Cinema**, then **Install**. The first installation can take a few minutes while Home Assistant builds the app.
+2. In the app store, select **Family Cinema**, then **Install**. The first installation can take a few minutes while Home Assistant builds the app, and longer on a Raspberry Pi.
 3. Once it’s installed, select **Start**, then **Open Web UI**. Turn on **Show in sidebar** if you want a shortcut and **Start on boot** if you want the app to start with Home Assistant.
 
 ### Try it out
@@ -41,7 +41,7 @@ npm run e2e
 
 On a Linux CI runner, use `npx playwright install --with-deps chromium`. The browser fixture uses temporary databases and a nested Ingress prefix. To explore the built app on loopback, run `python tests/ingress_fixture.py` from the backend with the virtual environment active and open [the local fixture](http://127.0.0.1:8177/api/hassio_ingress/fake-session/). Use synthetic inputs in this development server. The production entry point reads `FLIXTOR_URL`, `FLIXTOR_EMAIL` and `FLIXTOR_PASSWORD` from the process environment when no Home Assistant account is saved. Export them from a private `.env` for local testing and never commit that file.
 
-From the repository root, build the declared architecture with `docker build --platform linux/amd64 -t family-cinema:dev family_cinema`. The CI workflow runs these checks and builds the image on pushes and pull requests.
+From the repository root, build an image with `docker build --platform linux/amd64 -t family-cinema:dev family_cinema`, or use `--platform linux/arm64` for `aarch64`. The CI workflow runs these checks and builds both images on pushes and pull requests.
 
 ## Flixtor status
 
