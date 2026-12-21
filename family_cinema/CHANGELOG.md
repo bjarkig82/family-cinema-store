@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.1
+
+- Show every Home Assistant account in **Settings → Age limits** in one table, each with its own **Maximum age** and **Save age limit**, so you can set different limits for several people at a glance. Accounts with a limit are listed first, and each row shows its own saved, cleared or error message.
+- Add an account the list doesn't show by pasting its ID into **Home Assistant user ID** under **Add by user ID**. An ID that's already in the table says where it is instead of adding a second row.
+- Keep a row and its **Age limit cleared.** message on screen after clearing the limit of an account Home Assistant doesn't list.
+
 ## 0.11.0
 
 - Play the next episode from **Now Playing**. In the last few minutes of a Flixtor or Plex episode, **Up next** shows the following episode and a **Play next episode** button that casts it to the same TV and marks the current episode watched.
