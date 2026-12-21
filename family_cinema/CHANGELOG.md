@@ -2,10 +2,13 @@
 
 ## 0.11.0
 
+- Play the next episode from **Now Playing**. In the last few minutes of a Flixtor or Plex episode, **Up next** shows the following episode and a **Play next episode** button that casts it to the same TV and marks the current episode watched.
+- Tick **Auto-play next episode** in **Now Playing** to start the next episode by itself when one finishes, even with **Now Playing** closed. The setting stays on for your profile. **Stop**, turning the TV off or playing something else never starts the next episode.
 - Set up the **Cast media relay** automatically, so choosing **Plex** under **Watch on TV** shows the device picker without any app configuration. Family Cinema finds Home Assistant's local network address and publishes the relay on host port 8100. Flixtor subtitles use the same relay.
 - `plex_cast_url` is now optional. Set it only if receivers can't reach the address Family Cinema finds, for example when Home Assistant has more than one network.
 - If the relay still can't be used, **Watch on TV → Plex** and **Settings → Plex account** now say whether its network port is turned off or the local address couldn't be found.
 - Upgrade note: the relay's network port now defaults to host port 8100, so it is published even if you never turned it on. A host port you already chose is kept. If another app already uses host port 8100, give the **Cast media relay** a different port under **Network**. To keep the relay off, clear its port there.
+- Upgrade note: startup applies a database migration for the auto-play setting. Take your usual cold backup first; rolling back needs that backup.
 
 ## 0.10.0
 
