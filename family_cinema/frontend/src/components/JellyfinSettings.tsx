@@ -15,7 +15,7 @@ const checkMessages: Record<JellyfinCheckResult, string> = {
   timeout: "Jellyfin took too long to answer. Try again.",
   different_server: "A different Jellyfin server answered at this address. Sign in again.",
   outdated: "This Jellyfin server is too old. Update Jellyfin.",
-  address_refused: "Use https:// for a Jellyfin server outside your local network.",
+  address_refused: "Use a secure https address for a Jellyfin server outside your local network.",
 };
 
 function call<T>(method: string, suffix = "", body?: unknown) {

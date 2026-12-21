@@ -102,7 +102,7 @@ def test_public_http_address_is_refused(settings):
     with app_client(settings, fake) as client:
         refused = client.post(SETTINGS + "/sign-in", json={**SIGN_IN, "server_url": "http://203.0.113.7:8096"})
         assert refused.status_code == 422
-        assert "https://" in refused.json()["detail"]
+        assert "secure https address" in refused.json()["detail"]
         assert fake.calls == []
 
 

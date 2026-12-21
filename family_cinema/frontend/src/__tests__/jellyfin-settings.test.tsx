@@ -142,7 +142,7 @@ it.each([
   ["timeout", "Jellyfin took too long to answer. Try again."],
   ["different_server", "A different Jellyfin server answered at this address. Sign in again."],
   ["outdated", "This Jellyfin server is too old. Update Jellyfin."],
-  ["address_refused", "Use https:// for a Jellyfin server outside your local network."],
+  ["address_refused", "Use a secure https address for a Jellyfin server outside your local network."],
 ])("maps each check result to its message (%s)", async (result, message) => {
   const calls = mount("/settings", (url) => {
     if (url === path + "/check") return { result, view: connected };
@@ -184,4 +184,18 @@ it("non-administrators see status only", async () => {
   await jellyfin.findByText("Connected");
   expect(jellyfin.queryByRole("button")).toBeNull();
   expect(jellyfin.queryByLabelText("Server address")).toBeNull();
+});
+
+it("shows the address refusal from a failed sign-in", async () => {
+  mount("/settings", (url) => {
+    if (url === path + "/sign-in")
+      return Response.json({ detail: "Use a secure https address for a Jellyfin server outside your local network." }, { status: 422 });
+    if (url === path) return disconnected;
+  });
+  const jellyfin = await card();
+  fireEvent.change(await jellyfin.findByLabelText("Server address"), { target: { value: "http://media.example.test" } });
+  fireEvent.change(jellyfin.getByLabelText("Username"), { target: { value: "someone" } });
+  fireEvent.click(jellyfin.getByRole("button", { name: "Sign in" }));
+  expect((await jellyfin.findByRole("alert")).textContent)
+    .toBe("Use a secure https address for a Jellyfin server outside your local network.");
 });

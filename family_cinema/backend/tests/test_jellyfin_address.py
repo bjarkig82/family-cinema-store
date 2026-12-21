@@ -56,13 +56,13 @@ def test_http_allowed_only_for_local_addresses():
     for url in ("http://10.1.2.3", "http://172.30.32.1", "http://127.0.0.1", "http://[fe80::1]"):
         require_allowed(url)
     require_allowed("http://[::ffff:192.168.1.10]")
-    with pytest.raises(JellyfinAddressError, match="Use https://"):
+    with pytest.raises(JellyfinAddressError, match="Use a secure https address"):
         require_allowed("http://203.0.113.7")
 
 
 @pytest.mark.parametrize("url", ["http://100.64.0.1", "http://[2001:db8::1]", "http://[::ffff:203.0.113.7]"])
 def test_http_refused_for_non_local_literals(url):
-    with pytest.raises(JellyfinAddressError, match="Use https://"):
+    with pytest.raises(JellyfinAddressError, match="Use a secure https address"):
         require_allowed(url)
 
 
@@ -73,7 +73,7 @@ def test_require_allowed_needs_http_or_https():
 
 def test_http_hostname_must_resolve_only_to_local_addresses():
     require_allowed("http://jellyfin.home", resolve=addresses("192.168.1.10"))
-    with pytest.raises(JellyfinAddressError, match="Use https://"):
+    with pytest.raises(JellyfinAddressError, match="Use a secure https address"):
         require_allowed("http://jellyfin.home", resolve=addresses("192.168.1.10", "203.0.113.7"))
 
     def missing(*args, **kwargs):
