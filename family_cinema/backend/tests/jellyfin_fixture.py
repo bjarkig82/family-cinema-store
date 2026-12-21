@@ -92,6 +92,7 @@ class JellyfinFixture:
         self.timeout = False  # every request times out, as an unresponsive server would
         self.page_size: int | None = None  # caps `Limit` on GET /Items, as a server may
         self.failing_items: set[str] = set()  # GET /Items/{id} answers 500 for these
+        self.hidden_items: set[str] = set()  # not in the library: absent from listings, 404 when fetched
         # (method, path, query params) of every request, in order.
         self.calls: list[tuple[str, str, dict]] = []
 
@@ -174,7 +175,8 @@ class JellyfinFixture:
         if method == "GET" and route == f"/shows/{SERIES_ID}/episodes":
             lowered = {name.lower(): value for name, value in params.items()}
             items = [item(episode_id, lowered.get("fields", "")) for episode_id in EPISODE_IDS
-                     if "season" not in lowered or str(ITEMS[episode_id]["ParentIndexNumber"]) == lowered["season"]]
+                     if episode_id not in self.hidden_items
+                     and ("season" not in lowered or str(ITEMS[episode_id]["ParentIndexNumber"]) == lowered["season"])]
             return httpx.Response(200, json={"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
         if method == "GET" and len(parts) == 2 and parts[0] == "items":
             return self.one_item(parts[1], params)
@@ -194,7 +196,7 @@ class JellyfinFixture:
         fields = lowered.get("fields", "")
         matches = [
             item(item_id, fields) for item_id, row in ITEMS.items()
-            if row["Type"] in types
+            if row["Type"] in types and item_id not in self.hidden_items
             and lowered.get("parentid", row["ParentId"]) == row["ParentId"]
             and lowered.get("searchterm", "").lower() in row["Name"].lower()
         ]
@@ -207,7 +209,7 @@ class JellyfinFixture:
     def one_item(self, item_id: str, params: dict | None = None) -> httpx.Response:
         if item_id in self.failing_items:
             return httpx.Response(500)
-        if item_id not in ITEMS:
+        if item_id not in ITEMS or item_id in self.hidden_items:
             return httpx.Response(404)
         fields = {name.lower(): value for name, value in (params or {}).items()}.get("fields", "")
         return httpx.Response(200, json={**item(item_id, fields), "MediaSources": [self.source(item_id)]})

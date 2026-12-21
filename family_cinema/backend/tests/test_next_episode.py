@@ -11,6 +11,7 @@ from pydantic import SecretStr
 
 from family_cinema.api import next_episode as api
 from family_cinema.api.plex import PlexLookup
+from family_cinema.jellyfin_account import JellyfinAccount
 from family_cinema.flixtor_account import FlixtorUpdate, save_flixtor_settings
 from family_cinema.ha import PlayerState
 from family_cinema.main import create_app
@@ -27,6 +28,9 @@ from test_flixtor_episode_playback import EpisodeFeed
 from test_flixtor_lookup import EMAIL, PASSWORD
 from test_flixtor_playback import MEDIA_URL
 from test_ha import state
+from jellyfin_app import connect
+from jellyfin_fixture import EPISODE_ID, NEXT_EPISODE_ID
+from test_jellyfin_cast import NOW_PLAYING, PILOT, RECEIVER, STREAMING, VIEWER, Household
 from test_ha_remote_cast import ReplacingFixture
 
 SERIES = TitleRef(kind="tv", tmdb_id=42)
@@ -331,3 +335,108 @@ def test_only_an_episode_cast_moves_on_and_only_once():
     assert service.claim_next(VIEWER_ID, episode.view.id, "flixtor") is episode
     with pytest.raises(PlaybackError, match="not found"):
         service.claim_next("c" * 32, episode.view.id, "flixtor")
+
+
+JELLYFIN_NEXT = "/api/jellyfin/now-playing/{}/next"
+ONE_COPY = "Jellyfin doesn't have one copy of S1 E2 on this server. Choose it from the title page."
+
+
+def show_tmdb(request):
+    path = request.url.path
+    if path == "/3/tv/9/season/1":
+        return httpx.Response(200, json={"season_number": 1, "episodes": [
+            {"id": 91, "episode_number": 1, "season_number": 1, "name": "One", "air_date": "2001-02-06"},
+            {"id": 92, "episode_number": 2, "season_number": 1, "name": "Two", "air_date": "2001-02-13"},
+        ]})
+    return httpx.Response(404, json={"status_message": "not in fixture"})
+
+
+class JellyfinViewer(Household):
+    """The Jellyfin household with catalogue episodes S1E1 and S1E2 and a connected account."""
+
+    def __init__(self, settings, monkeypatch):
+        super().__init__(settings, monkeypatch, tmdb_transport=httpx.MockTransport(show_tmdb))
+
+    def __enter__(self):
+        super().__enter__()
+        assert self.client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"},
+                               headers=identity_headers(VIEWER_ID, admin=True)).is_success
+        connect(self.client)
+        return self
+
+    def episode_cast(self):
+        response = self.cast(PILOT, EPISODE_ID)
+        assert response.is_success, response.text
+        return response.json()["session_id"]
+
+    def next(self, session_id):
+        return self.client.post(JELLYFIN_NEXT.format(session_id), json={}, headers={**VIEWER, **STREAMING})
+
+    def casts(self):
+        return self.client.get(NOW_PLAYING, headers=VIEWER).json()
+
+    def wait_for(self, matches, seconds=5.0):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            found = [cast for cast in self.casts() if matches(cast)]
+            if found:
+                return found[0]
+            time.sleep(0.05)
+        return None
+
+    def finish(self, session_id):
+        self.playing(self.media_url(), position=115)
+        self.receiver(state())
+        return session_id
+
+
+def test_jellyfin_play_next_casts_following_episode(settings, monkeypatch):
+    with JellyfinViewer(settings, monkeypatch) as home:
+        first = home.episode_cast()
+        home.playing(home.media_url(), position=110)
+        response = home.next(first)
+        assert response.is_success, response.text
+        second = response.json()["session_id"]
+        assert second != first
+        cast, = home.casts()
+        assert (cast["id"], cast["previous_id"], cast["ref"]["episode"]) == (second, first, 2)
+        assert home.ha.posts()[-1][1].endswith("/play_media")
+        assert home.ha.posts()[-1][2]["entity_id"] == RECEIVER["receiver_id"]
+        history = {item["ref"]["episode"]: item["status"]
+                   for item in home.client.get("/api/progress/history", headers=VIEWER).json()["items"]}
+        assert history[1] == "watched"
+        assert home.next(first).status_code == 409
+
+
+def test_jellyfin_autoplay_after_natural_finish(settings, monkeypatch):
+    with JellyfinViewer(settings, monkeypatch) as home:
+        assert home.client.put("/api/profile/autoplay", json={"enabled": True}, headers=VIEWER).is_success
+        first = home.finish(home.episode_cast())
+        following = home.wait_for(lambda cast: cast["previous_id"] == first)
+        assert following is not None and following["ref"]["episode"] == 2
+
+
+def test_jellyfin_next_episode_missing_explains(settings, monkeypatch):
+    with JellyfinViewer(settings, monkeypatch) as home:
+        assert home.client.put("/api/profile/autoplay", json={"enabled": True}, headers=VIEWER).is_success
+        first = home.episode_cast()
+        home.fake.hidden_items = {NEXT_EPISODE_ID}
+        refused = home.next(first)
+        assert refused.status_code == 409 and refused.json()["detail"] == ONE_COPY
+        posts = len(home.ha.posts())
+        home.finish(first)
+        message = home.wait_for(lambda cast: cast["id"] == first and cast["autoplay_message"]
+                                and cast["autoplay_message"] != "Starting the next episode…")
+        assert message["autoplay_message"] == f"Couldn't start the next episode. {ONE_COPY}"
+        assert len(home.ha.posts()) == posts
+
+
+def test_jellyfin_next_episode_after_server_change(settings, monkeypatch):
+    with JellyfinViewer(settings, monkeypatch) as home:
+        first = home.episode_cast()
+        with home.app.state.session_factory.begin() as session:
+            session.get(JellyfinAccount, 1).server_id = "otherserver00000000000000000002"
+        posts = len(home.ha.posts())
+        refused = home.next(first)
+        assert refused.status_code == 409 and refused.json()["detail"] == ONE_COPY
+        assert len(home.ha.posts()) == posts

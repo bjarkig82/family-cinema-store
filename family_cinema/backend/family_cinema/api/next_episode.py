@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from ..age_policy import TitleAgePolicy
 from ..catalogue import ProviderError
 from ..identity import CurrentProfile
+from ..jellyfin_account import JellyfinAccount
 from ..models import EpisodeRef, HouseholdProfile
 from ..next_episode import NextEpisode, find_next
 from ..playback import PlaybackError
@@ -23,6 +24,8 @@ from ..providers.budget import ProviderBudget
 from ..remote_cast import RemoteCast, RemoteProvider
 from .catalogue import AgePolicy, Service, catalogue_for, provider_http_error, recheck_age_limit
 from .flixtor import FlixtorCast, _request_cast as cast_flixtor
+from .jellyfin import lookup_jellyfin
+from .jellyfin_cast import JellyfinCast, _can_cast as can_cast_jellyfin, _request_cast as cast_jellyfin
 from .playback import ItemId
 from .plex import lookup_plex
 from .plex_cast import PlexCast, _can_cast, _request_cast as cast_plex
@@ -32,6 +35,7 @@ router = APIRouter(prefix="/api")
 EPISODE = TypeAdapter(EpisodeRef)
 PLEX_ITEM = re.compile(r"/server/([a-zA-Z0-9_-]+)/details\?key=%2Flibrary%2Fmetadata%2F([1-9][0-9]{0,19})$")
 PLEX_UNAVAILABLE = "Plex casting is unavailable for this profile."
+JELLYFIN_UNAVAILABLE = "Jellyfin casting is unavailable."
 log = logging.getLogger(__name__)
 
 
@@ -67,6 +71,23 @@ def _plex_rating_key(state, ref: EpisodeRef, server_id: str | None) -> str:
     return keys.pop()
 
 
+def _jellyfin_item_id(state, ref: EpisodeRef, server_id: str | None) -> str:
+    """The next episode's item on the same Jellyfin server as the current cast."""
+    with state.session_factory() as session:
+        result = lookup_jellyfin(state, catalogue_for(state, session, ProviderBudget()), ref.series, ref)
+        account = session.get(JellyfinAccount, 1)
+        current = account.server_id if account is not None else None
+    if result.status == "disconnected":
+        raise HTTPException(409, "Jellyfin needs you to sign in again before casting.")
+    if result.status == "unavailable":
+        raise HTTPException(503, "Could not check Jellyfin for the next episode. Try again.")
+    ids = {match.item_id for match in result.matches}
+    if server_id is None or current != server_id or len(ids) != 1:
+        raise HTTPException(409, f"Jellyfin doesn't have one copy of S{ref.season} E{ref.episode} on this server. "
+                                 "Choose it from the title page.")
+    return ids.pop()
+
+
 async def _start(state, cast: RemoteCast, *, replace: bool, check: Callable[[], None]) -> str:
     """Cast the episode after cast's episode to the same TV from the same service."""
     try:
@@ -86,6 +107,12 @@ async def _start(state, cast: RemoteCast, *, replace: bool, check: Callable[[], 
         return await cast_flixtor(state, query, cast.owner, check=check, previous_id=cast.view.id)
     if cast.source_id is None:
         raise HTTPException(409, "Choose the next episode from the title page.")
+    if cast.provider == "jellyfin":
+        item_id = await run_in_threadpool(_jellyfin_item_id, state, ref, cast.source_id)
+        chosen = JellyfinCast(ref=ref, item_id=item_id, receiver_id=cast.receiver_id,
+                              registry_id=cast.identity.registry_id, native_player=cast.native_player,
+                              replace_playback=replace)
+        return await cast_jellyfin(state, cast.owner, chosen, check=check, previous_id=cast.view.id)
     rating_key = await run_in_threadpool(_plex_rating_key, state, ref, cast.source_id)
     selection = PlexCast(ref=ref, server_id=cast.source_id, rating_key=rating_key,
                          receiver_id=cast.receiver_id, registry_id=cast.identity.registry_id,
@@ -155,6 +182,8 @@ class AutoPlay:
         try:
             if cast.provider == "plex" and not await _can_cast(state, cast.owner):
                 raise HTTPException(403, PLEX_UNAVAILABLE)
+            if cast.provider == "jellyfin" and not await can_cast_jellyfin(state):
+                raise HTTPException(403, JELLYFIN_UNAVAILABLE)
             limit = await run_in_threadpool(_require_age, state, cast.owner, cast.view.ref)
             await _start(state, cast, replace=False, check=partial(_same_limit, state, cast.owner, limit))
         except HTTPException as error:
@@ -195,6 +224,8 @@ async def play_next(provider: RemoteProvider, session_id: ItemId, request: Reque
     state = request.app.state
     if provider == "plex" and not await _can_cast(state, profile_id):
         raise HTTPException(403, PLEX_UNAVAILABLE)
+    if provider == "jellyfin" and not await can_cast_jellyfin(state):
+        raise HTTPException(403, JELLYFIN_UNAVAILABLE)
     try:
         cast = state.playback_service.claim_next(profile_id, session_id, provider)
     except PlaybackError as error:

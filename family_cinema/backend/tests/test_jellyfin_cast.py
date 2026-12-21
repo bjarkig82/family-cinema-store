@@ -39,13 +39,13 @@ def detector(probe):
 class Household:
     """A connected Jellyfin server, a Cast receiver and the relay at RELAY."""
 
-    def __init__(self, settings, monkeypatch, relay=RELAY):
+    def __init__(self, settings, monkeypatch, relay=RELAY, **options):
         monkeypatch.setattr("family_cinema.remote_cast.OBSERVATION_INTERVAL", 0)
         self.fake = JellyfinFixture()
         self.ha = ReplacingFixture(status="idle")
         self.app = create_app(settings.model_copy(update={"ingress_only": True, "plex_cast_url": relay}),
                               ha_adapter=self.ha.adapter(), jellyfin_transport=httpx.MockTransport(self.fake),
-                              plex_relay_port=None, relay_detect=detector(RelayProbe(None, UNAVAILABLE)))
+                              plex_relay_port=None, relay_detect=detector(RelayProbe(None, UNAVAILABLE)), **options)
 
     def __enter__(self):
         self.client = ingress_client(self.app, headers=HEADERS).__enter__()
