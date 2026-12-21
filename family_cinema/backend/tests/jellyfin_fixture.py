@@ -71,6 +71,7 @@ class JellyfinFixture:
         self.administrator = False
         self.transcoding_allowed = True
         self.direct_play = True
+        self.redirect_next = False
         # (method, path, query params) of every request, in order.
         self.calls: list[tuple[str, str, dict]] = []
 
@@ -79,6 +80,9 @@ class JellyfinFixture:
         params = dict(request.url.params)
         self.calls.append((method, path, params))
         route = path.lower()
+        if self.redirect_next:
+            self.redirect_next = False
+            return httpx.Response(302, headers={"Location": "http://203.0.113.7/System/Info/Public"})
         if route == "/system/info/public":
             return httpx.Response(200, json={
                 "ServerName": "Fixture Jellyfin", "Version": self.version, "Id": self.server_id,

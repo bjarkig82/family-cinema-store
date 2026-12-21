@@ -1,0 +1,167 @@
+import logging
+from time import monotonic
+
+import httpx
+import pytest
+from pydantic import SecretStr
+
+from family_cinema.providers.budget import ProviderBudget
+from family_cinema.providers.jellyfin import (
+    JellyfinAddressError,
+    JellyfinClient,
+    JellyfinQuickConnectDisabled,
+    JellyfinQuickConnectExpired,
+    JellyfinOutdated,
+    JellyfinUnauthorized,
+    JellyfinUnavailable,
+    QuickConnect,
+    ServerInfo,
+    SignedIn,
+    UserPolicy,
+)
+
+from jellyfin_fixture import (
+    ORIGIN, PASSWORD, QUICK_CONNECT_CODE, QUICK_CONNECT_SECRET, SERVER_ID, TOKEN, USER_ID, USERNAME,
+    JellyfinFixture,
+)
+
+DEVICE = "fixture-device-1"
+
+
+def make(fixture=None, **options):
+    fixture = fixture or JellyfinFixture()
+    return fixture, JellyfinClient(transport=httpx.MockTransport(fixture), **options)
+
+
+def test_server_info_reads_id_name_and_version():
+    _, client = make()
+    assert client.server_info(ORIGIN, ProviderBudget()) == ServerInfo(SERVER_ID, "Fixture Jellyfin", (10, 10, 0))
+
+
+def test_outdated_server_is_reported():
+    fixture = JellyfinFixture()
+    fixture.version = "10.0.0"
+    _, client = make(fixture)
+    with pytest.raises(JellyfinOutdated):
+        client.server_info(ORIGIN, ProviderBudget())
+
+
+def test_sign_in_returns_token_and_never_sends_it_in_the_url():
+    fixture, client = make()
+    result = client.sign_in(ORIGIN, DEVICE, USERNAME, SecretStr(PASSWORD), ProviderBudget())
+    assert result == SignedIn(USER_ID, USERNAME, SecretStr(TOKEN))
+    assert TOKEN not in repr(result)
+    for _, path, params in fixture.calls:
+        assert TOKEN not in path and PASSWORD not in path
+        assert TOKEN not in str(params) and PASSWORD not in str(params)
+
+
+def test_requests_carry_the_authorization_header():
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers["authorization"])
+        return JellyfinFixture()(request)
+
+    client = JellyfinClient(transport=httpx.MockTransport(handler))
+    client.sign_in(ORIGIN, DEVICE, USERNAME, SecretStr(PASSWORD), ProviderBudget())
+    client.policy(ORIGIN, DEVICE, SecretStr(TOKEN), USER_ID, ProviderBudget())
+    assert seen[0].startswith('MediaBrowser Client="Family Cinema", Device="Home Assistant", '
+                              f'DeviceId="{DEVICE}", Version="')
+    assert "Token=" not in seen[0]
+    assert seen[1].endswith(f', Token="{TOKEN}"')
+
+
+def test_wrong_password_is_unauthorized():
+    _, client = make()
+    with pytest.raises(JellyfinUnauthorized):
+        client.sign_in(ORIGIN, DEVICE, USERNAME, SecretStr("wrong"), ProviderBudget())
+
+
+def test_quick_connect_flow():
+    fixture, client = make()
+    pending = client.quick_connect_start(ORIGIN, DEVICE, ProviderBudget())
+    assert pending.code == QUICK_CONNECT_CODE
+    assert QUICK_CONNECT_SECRET not in repr(pending)
+    assert pending.expires > monotonic() + 500
+    assert client.quick_connect_poll(ORIGIN, DEVICE, pending, ProviderBudget()) is None
+    fixture.approved = True
+    result = client.quick_connect_poll(ORIGIN, DEVICE, pending, ProviderBudget())
+    assert result == SignedIn(USER_ID, USERNAME, SecretStr(TOKEN))
+
+
+def test_quick_connect_disabled_and_expired():
+    fixture, client = make()
+    fixture.quick_connect_enabled = False
+    with pytest.raises(JellyfinQuickConnectDisabled):
+        client.quick_connect_start(ORIGIN, DEVICE, ProviderBudget())
+    past = QuickConnect(QUICK_CONNECT_SECRET, QUICK_CONNECT_CODE, monotonic() - 1)
+    with pytest.raises(JellyfinQuickConnectExpired):
+        client.quick_connect_poll(ORIGIN, DEVICE, past, ProviderBudget())
+    unknown = QuickConnect("unknown-secret", QUICK_CONNECT_CODE, monotonic() + 100)
+    with pytest.raises(JellyfinQuickConnectExpired):
+        client.quick_connect_poll(ORIGIN, DEVICE, unknown, ProviderBudget())
+
+
+def test_policy_reports_admin_and_transcoding():
+    fixture, client = make()
+    assert client.policy(ORIGIN, DEVICE, SecretStr(TOKEN), USER_ID, ProviderBudget()) == UserPolicy(False, True)
+    fixture.administrator = True
+    fixture.transcoding_allowed = False
+    assert client.policy(ORIGIN, DEVICE, SecretStr(TOKEN), USER_ID, ProviderBudget()) == UserPolicy(True, False)
+
+
+def test_revoked_token_is_unauthorized():
+    fixture, client = make()
+    fixture.revoked = True
+    with pytest.raises(JellyfinUnauthorized):
+        client.policy(ORIGIN, DEVICE, SecretStr(TOKEN), USER_ID, ProviderBudget())
+
+
+def test_sign_out_posts_logout_and_never_raises():
+    fixture, client = make()
+    client.sign_out(ORIGIN, DEVICE, SecretStr(TOKEN), ProviderBudget())
+    assert fixture.calls[-1][:2] == ("POST", "/Sessions/Logout")
+    fixture.revoked = True
+    client.sign_out(ORIGIN, DEVICE, SecretStr(TOKEN), ProviderBudget())
+    client.sign_out("ftp://nowhere", DEVICE, SecretStr(TOKEN), ProviderBudget())
+
+
+def test_http_hostname_that_turns_public_is_refused_before_sending():
+    answers = iter(["192.168.1.10", "203.0.113.7"])
+
+    def resolve(host, port, *args, **kwargs):
+        return [(2, 1, 6, "", (next(answers), port))]
+
+    fixture, client = make(resolve=resolve)
+    client.server_info("http://jellyfin.home:8096", ProviderBudget())
+    with pytest.raises(JellyfinAddressError):
+        client.server_info("http://jellyfin.home:8096", ProviderBudget())
+    assert len(fixture.calls) == 1
+
+
+def test_no_redirects_and_no_secrets_logged(caplog):
+    fixture, client = make()
+    caplog.set_level(logging.DEBUG)
+    fixture.redirect_next = True
+    with pytest.raises(JellyfinUnavailable):
+        client.server_info(ORIGIN, ProviderBudget())
+    assert len(fixture.calls) == 1
+    client.sign_in(ORIGIN, DEVICE, USERNAME, SecretStr(PASSWORD), ProviderBudget())
+    client.policy(ORIGIN, DEVICE, SecretStr(TOKEN), USER_ID, ProviderBudget())
+    assert TOKEN not in caplog.text and PASSWORD not in caplog.text
+
+
+def test_timeout_and_transport_failures_are_distinguished():
+    from family_cinema.providers.jellyfin import JellyfinTimeout
+
+    def slow(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    def broken(request):
+        raise httpx.ConnectError("down", request=request)
+
+    with pytest.raises(JellyfinTimeout):
+        JellyfinClient(transport=httpx.MockTransport(slow)).server_info(ORIGIN, ProviderBudget())
+    with pytest.raises(JellyfinUnavailable):
+        JellyfinClient(transport=httpx.MockTransport(broken)).server_info(ORIGIN, ProviderBudget())
