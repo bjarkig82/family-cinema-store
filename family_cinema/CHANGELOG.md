@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.0
+
+- Install Family Cinema on 64-bit ARM systems (`aarch64`), such as a Raspberry Pi 4 or 5 running 64-bit Home Assistant OS, as well as on 64-bit Intel and AMD systems. Home Assistant builds the app on the device, so the first installation takes longer on a Raspberry Pi.
+- Give **Settings → Age limits** the full width of the settings page, so the table no longer scrolls sideways, account names don't break mid-word and the save buttons aren't cut off. Each row shows the account name with a short ID and a **Save** button.
+
 ## 0.11.1
 
 - Show every Home Assistant account in **Settings → Age limits** in one table, each with its own **Maximum age** and **Save age limit**, so you can set different limits for several people at a glance. Accounts with a limit are listed first, and each row shows its own saved, cleared or error message.
