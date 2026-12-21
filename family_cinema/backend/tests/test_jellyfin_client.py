@@ -9,11 +9,15 @@ from family_cinema.models import Attribution, EpisodeRef, ExternalIds, TitleDeta
 from family_cinema.providers.budget import ProviderBudget
 from family_cinema.providers.jellyfin import (
     JellyfinAddressError,
+    JellyfinCastUnsupported,
     JellyfinClient,
+    JellyfinHls,
     JellyfinItem,
     JellyfinQuickConnectDisabled,
     JellyfinQuickConnectExpired,
     JellyfinOutdated,
+    JellyfinStream,
+    JellyfinTranscodingDenied,
     JellyfinUnauthorized,
     JellyfinUnavailable,
     QuickConnect,
@@ -25,7 +29,7 @@ from family_cinema.providers.jellyfin import (
 from jellyfin_fixture import (
     COPY_MOVIE_ID, IMDB_ONLY_MOVIE_ID, ITEMS, LIBRARIES, LIBRARY_ID, MOVIE_ID, NEXT_EPISODE_ID, OTHER_LIBRARY_ID,
     SERIES_ID,
-    ORIGIN, PASSWORD, QUICK_CONNECT_CODE, QUICK_CONNECT_SECRET, SERVER_ID, TOKEN, USER_ID, USERNAME,
+    ORIGIN, PASSWORD, PLAY_SESSION_ID, QUICK_CONNECT_CODE, QUICK_CONNECT_SECRET, SERVER_ID, TOKEN, USER_ID, USERNAME,
     JellyfinFixture,
 )
 
@@ -282,3 +286,93 @@ def test_lookup_reraises_a_revoked_token():
     fixture.revoked = True
     with pytest.raises(JellyfinUnauthorized):
         lookup(client, detail())
+
+
+def cast(client, native_player=False, item_id=MOVIE_ID):
+    return client.cast_stream(ORIGIN, DEVICE, SecretStr(TOKEN), USER_ID, item_id, native_player, ProviderBudget())
+
+
+def test_direct_play_source_gives_seekable_stream():
+    fixture, client = make()
+    stream = cast(client)
+    assert isinstance(stream, JellyfinStream)
+    assert stream.mime == "video/mp4"
+    assert stream.url == f"{ORIGIN}/Videos/{MOVIE_ID}/stream?static=true&mediaSourceId={MOVIE_ID}"
+    assert TOKEN not in stream.url and TOKEN not in repr(stream)
+    assert stream.params() == {}
+    assert f'Token="{TOKEN}"' in stream.headers()["Authorization"]
+    sent = [call for call in fixture.calls if call[0] == "POST"][-1]
+    assert sent[1] == f"/Items/{MOVIE_ID}/PlaybackInfo"
+
+
+def test_mkv_only_direct_for_native_player():
+    fixture, client = make()
+    fixture.container = "mkv"
+    converted = cast(client, native_player=False)
+    assert isinstance(converted, JellyfinHls)
+    stream = cast(client, native_player=True)
+    assert isinstance(stream, JellyfinStream) and stream.mime == "video/x-matroska"
+
+
+def test_conversion_strips_api_key_from_master_url():
+    fixture, client = make()
+    fixture.direct_play = False
+    hls = cast(client)
+    assert isinstance(hls, JellyfinHls)
+    assert hls.url.startswith(f"{ORIGIN}/videos/{MOVIE_ID}/master.m3u8?")
+    lowered = hls.url.lower()
+    assert "apikey" not in lowered and "api_key" not in lowered and TOKEN not in hls.url
+    assert f"PlaySessionId={PLAY_SESSION_ID}" in hls.url
+    assert hls.play_session_id == PLAY_SESSION_ID
+    assert TOKEN not in repr(hls)
+    assert f'Token="{TOKEN}"' in hls.headers()["Authorization"]
+
+
+def test_conversion_without_permission_is_denied():
+    fixture, client = make()
+    fixture.direct_play = False
+    fixture.transcoding_allowed = False
+    with pytest.raises(JellyfinTranscodingDenied):
+        cast(client)
+
+
+def test_conversion_url_to_another_host_is_refused():
+    fixture = JellyfinFixture()
+    fixture.direct_play = False
+
+    def handler(request):
+        reply = fixture(request)
+        data = reply.json()
+        data["MediaSources"][0]["TranscodingUrl"] = "http://203.0.113.7/videos/x/master.m3u8?ApiKey=1"
+        return httpx.Response(200, json=data)
+
+    client = JellyfinClient(transport=httpx.MockTransport(handler))
+    with pytest.raises(JellyfinUnavailable):
+        cast(client)
+
+
+def test_no_usable_source_is_unsupported():
+    def handler(request):
+        return httpx.Response(200, json={"MediaSources": [], "PlaySessionId": PLAY_SESSION_ID})
+
+    client = JellyfinClient(transport=httpx.MockTransport(handler))
+    with pytest.raises(JellyfinCastUnsupported):
+        cast(client)
+
+
+def test_cast_rejects_malformed_item_id():
+    fixture, client = make()
+    with pytest.raises(JellyfinUnavailable):
+        cast(client, item_id="../Users")
+    assert not fixture.calls
+
+
+def test_stop_encoding_sends_session_and_swallows_errors(caplog):
+    fixture, client = make()
+    caplog.set_level(logging.DEBUG)
+    client.stop_encoding(ORIGIN, DEVICE, SecretStr(TOKEN), PLAY_SESSION_ID)
+    deletes = [call for call in fixture.calls if call[0] == "DELETE"]
+    assert deletes == [("DELETE", "/Videos/ActiveEncodings", {"deviceId": DEVICE, "playSessionId": PLAY_SESSION_ID})]
+    client = JellyfinClient(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
+    client.stop_encoding(ORIGIN, DEVICE, SecretStr(TOKEN), PLAY_SESSION_ID)
+    assert TOKEN not in caplog.text

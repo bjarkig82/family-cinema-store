@@ -6,7 +6,7 @@ import re
 import socket
 from time import monotonic
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 from pydantic import SecretStr
@@ -124,6 +124,22 @@ ITEM_FIELDS = "ProviderIds,ParentId"
 ID_PROVIDERS = ("tmdb", "imdb", "tvdb")
 ITEM_KINDS = {"Movie": "movie", "Series": "tv", "Episode": "episode"}
 UNKNOWN_LIBRARY = "Jellyfin"
+DIRECT_MIME = {"mp4": "video/mp4", "m4v": "video/mp4", "webm": "video/webm"}
+NATIVE_MIME = {"mkv": "video/x-matroska"}
+SECRET_PARAMS = {"apikey", "api_key"}
+# What the Cast receiver can play without conversion; mkv only for a native player.
+CAST_PROFILE = {
+    "Name": "Family Cinema Cast",
+    "DirectPlayProfiles": [
+        {"Type": "Video", "Container": "mp4,m4v", "VideoCodec": "h264,hevc", "AudioCodec": "aac,mp3,ac3,eac3"},
+        {"Type": "Video", "Container": "webm", "VideoCodec": "vp8,vp9,av1", "AudioCodec": "opus,vorbis"},
+    ],
+    "TranscodingProfiles": [
+        {"Type": "Video", "Container": "ts", "Protocol": "hls", "VideoCodec": "h264", "AudioCodec": "aac",
+         "Context": "Streaming"},
+    ],
+}
+NATIVE_PROFILE = {"Type": "Video", "Container": "mkv"}
 
 
 class JellyfinUnavailable(Exception):
@@ -199,6 +215,43 @@ class JellyfinItem:
     episode: int | None = None
 
 
+def _authorization(device_id: str, token: SecretStr | None = None) -> str:
+    if not DEVICE_ID.fullmatch(device_id):
+        raise ValueError("Invalid device ID")
+    header = (f'MediaBrowser Client="Family Cinema", Device="Home Assistant", '
+              f'DeviceId="{device_id}", Version="{APP_VERSION}"')
+    if token is not None:
+        header += f', Token="{token.get_secret_value()}"'
+    return header
+
+
+@dataclass(frozen=True)
+class JellyfinStream:
+    """A direct-play file the Cast relay fetches with byte ranges."""
+    url: str = field(repr=False)
+    token: SecretStr = field(repr=False)
+    device_id: str = field(repr=False)
+    mime: str
+
+    def headers(self) -> dict:
+        return {"Authorization": _authorization(self.device_id, self.token)}
+
+    def params(self) -> dict:
+        return {}
+
+
+@dataclass(frozen=True)
+class JellyfinHls:
+    """A converted stream: the absolute master playlist URL, without any API key."""
+    url: str = field(repr=False)
+    token: SecretStr = field(repr=False)
+    device_id: str = field(repr=False)
+    play_session_id: str
+
+    def headers(self) -> dict:
+        return {"Authorization": _authorization(self.device_id, self.token)}
+
+
 def _text(value) -> str:
     if not isinstance(value, str) or not value:
         raise JellyfinUnavailable
@@ -219,10 +272,7 @@ class JellyfinClient:
         require_allowed(url, self.resolve)
         if not DEVICE_ID.fullmatch(device_id):
             raise ValueError("Invalid device ID")
-        authorization = (f'MediaBrowser Client="Family Cinema", Device="Home Assistant", '
-                         f'DeviceId="{device_id}", Version="{APP_VERSION}"')
-        if token is not None:
-            authorization += f', Token="{token.get_secret_value()}"'
+        authorization = _authorization(device_id, token)
         try:
             with private_http(), self.http.stream(
                 method, url + path, headers={"Accept": "application/json", "Authorization": authorization},
@@ -303,6 +353,48 @@ class JellyfinClient:
     def sign_out(self, url: str, device_id: str, token: SecretStr, budget: ProviderBudget) -> None:
         try:
             self._json("POST", url, "/Sessions/Logout", device_id, budget, token=token)
+        except Exception:
+            pass
+
+    def cast_stream(self, url: str, device_id: str, token: SecretStr, user_id: str, item_id: str,
+                    native_player: bool, budget: ProviderBudget) -> JellyfinStream | JellyfinHls:
+        """Direct play when a version allows it, otherwise a converted (HLS) stream."""
+        if not ITEM_ID.fullmatch(item_id):
+            raise JellyfinUnavailable
+        profile = {**CAST_PROFILE, "DirectPlayProfiles": [
+            *CAST_PROFILE["DirectPlayProfiles"], *([NATIVE_PROFILE] if native_player else [])]}
+        payload = self._json("POST", url, f"/Items/{item_id}/PlaybackInfo", device_id, budget, token=token, body={
+            "UserId": user_id, "EnableDirectPlay": True, "EnableDirectStream": False,
+            "EnableTranscoding": True, "DeviceProfile": profile,
+        })
+        if not isinstance(payload, dict):
+            raise JellyfinUnavailable
+        sources = payload.get("MediaSources")
+        if not isinstance(sources, list):
+            sources = []
+        sources = [source for source in sources if isinstance(source, dict)]
+        for source in sources:
+            mime, source_id = _direct_mime(source, native_player), source.get("Id")
+            if source.get("SupportsDirectPlay") is True and mime and isinstance(source_id, str) and source_id:
+                return JellyfinStream(
+                    f"{url}/Videos/{item_id}/stream?static=true&mediaSourceId={quote(source_id, safe='')}",
+                    token, device_id, mime)
+        for source in sources:
+            converted = source.get("TranscodingUrl")
+            if isinstance(converted, str) and converted:
+                session = payload.get("PlaySessionId")
+                if not isinstance(session, str) or not session:
+                    raise JellyfinUnavailable
+                return JellyfinHls(_same_server_url(url, converted), token, device_id, session)
+        if payload.get("ErrorCode") == "NotAllowed":
+            raise JellyfinTranscodingDenied
+        raise JellyfinCastUnsupported
+
+    def stop_encoding(self, url: str, device_id: str, token: SecretStr, play_session_id: str) -> None:
+        """Ask Jellyfin to stop converting; never raises."""
+        try:
+            self._json("DELETE", url, "/Videos/ActiveEncodings", device_id, ProviderBudget(), token=token,
+                       params={"deviceId": device_id, "playSessionId": play_session_id}, phase_limit=5)
         except Exception:
             pass
 
@@ -415,6 +507,37 @@ class JellyfinClient:
             except JellyfinUnavailable:
                 incomplete = True
         return sorted(episodes, key=lambda item: item.item_id), incomplete
+
+
+def _direct_mime(source: dict, native_player: bool) -> str | None:
+    container = source.get("Container")
+    for name in (container.lower().split(",") if isinstance(container, str) else ()):
+        name = name.strip()
+        if name in DIRECT_MIME:
+            return DIRECT_MIME[name]
+        if native_player and name in NATIVE_MIME:
+            return NATIVE_MIME[name]
+    return None
+
+
+def _same_server_url(server: str, relative: str) -> str:
+    """The conversion URL as an absolute address on the same server, without API keys."""
+    if relative.startswith("/") and not relative.startswith("//"):
+        joined = server + relative
+    elif urlsplit(relative).scheme:
+        joined = relative
+    else:
+        raise JellyfinUnavailable
+    try:
+        base, parts = urlsplit(server), urlsplit(joined)
+        same = (parts.scheme, parts.hostname, parts.port) == (base.scheme, base.hostname, base.port)
+    except ValueError:
+        raise JellyfinUnavailable from None
+    if not same or parts.username is not None or parts.password is not None:
+        raise JellyfinUnavailable
+    query = [(name, value) for name, value in parse_qsl(parts.query, keep_blank_values=True)
+             if name.lower() not in SECRET_PARAMS]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
 
 
 def _is_int(value, expected: int) -> bool:

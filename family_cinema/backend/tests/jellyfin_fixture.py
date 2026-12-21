@@ -79,6 +79,7 @@ class JellyfinFixture:
         self.administrator = False
         self.transcoding_allowed = True
         self.direct_play = True
+        self.container = "mp4"  # the stored file's container; direct play also needs the profile to list it
         self.redirect_next = False
         self.page_size: int | None = None  # caps `Limit` on GET /Items, as a server may
         self.failing_items: set[str] = set()  # GET /Items/{id} answers 500 for these
@@ -167,7 +168,7 @@ class JellyfinFixture:
         if method == "GET" and len(parts) == 2 and parts[0] == "items":
             return self.one_item(parts[1], params)
         if method == "POST" and len(parts) == 3 and parts[0] == "items" and parts[2] == "playbackinfo":
-            return self.playback_info(parts[1])
+            return self.playback_info(parts[1], request)
         if method == "GET" and len(parts) == 3 and parts[0] == "videos" and parts[2] == "stream":
             return self.stream(request, parts[1])
         if method == "DELETE" and route == "/videos/activeencodings":
@@ -200,10 +201,11 @@ class JellyfinFixture:
         fields = {name.lower(): value for name, value in (params or {}).items()}.get("fields", "")
         return httpx.Response(200, json={**item(item_id, fields), "MediaSources": [self.source(item_id)]})
 
-    def source(self, item_id: str) -> dict:
+    def source(self, item_id: str, direct_play: bool | None = None) -> dict:
+        direct_play = self.direct_play if direct_play is None else direct_play
         return {
-            "Id": item_id, "Container": "mkv", "Size": len(STREAM_BYTES),
-            "SupportsDirectPlay": self.direct_play, "SupportsDirectStream": self.direct_play,
+            "Id": item_id, "Container": self.container, "Size": len(STREAM_BYTES),
+            "SupportsDirectPlay": direct_play, "SupportsDirectStream": direct_play,
             "SupportsTranscoding": self.transcoding_allowed,
             "MediaStreams": [
                 {"Type": "Video", "Codec": "h264", "Index": 0},
@@ -211,12 +213,16 @@ class JellyfinFixture:
             ],
         }
 
-    def playback_info(self, item_id: str) -> httpx.Response:
+    def playback_info(self, item_id: str, request: httpx.Request) -> httpx.Response:
         if item_id not in ITEMS:
             return httpx.Response(404)
-        source = self.source(item_id)
-        body: dict = {"MediaSources": [source], "PlaySessionId": PLAY_SESSION_ID}
-        if not self.direct_play:
+        body = json.loads(request.content)
+        listed = {name for profile in body.get("DeviceProfile", {}).get("DirectPlayProfiles", [])
+                  for name in profile.get("Container", "").split(",")}
+        direct = self.direct_play and body.get("EnableDirectPlay") is True and self.container in listed
+        source = self.source(item_id, direct)
+        reply: dict = {"MediaSources": [source], "PlaySessionId": PLAY_SESSION_ID}
+        if not direct:
             if self.transcoding_allowed:
                 source["TranscodingSubProtocol"] = "hls"
                 source["TranscodingContainer"] = "ts"
@@ -225,8 +231,8 @@ class JellyfinFixture:
                     f"&PlaySessionId={PLAY_SESSION_ID}&ApiKey={TOKEN}"
                 )
             else:
-                body["ErrorCode"] = "NotAllowed"
-        return httpx.Response(200, json=body)
+                reply["ErrorCode"] = "NotAllowed"
+        return httpx.Response(200, json=reply)
 
     def stream(self, request: httpx.Request, item_id: str) -> httpx.Response:
         if item_id not in ITEMS:
