@@ -7,6 +7,7 @@
 - Subtitles need the **Cast media relay** (the `plex_cast_url` option and its network port) that Plex casting already uses. Without it the picker is disabled and casting works without subtitles.
 - **Resume on Flixtor** in **Watch history** now uses the subtitle choice this browser remembers. If Flixtor no longer offers it or the relay is off, it resumes without subtitles.
 - The Plex Cast media relay port is now called **Cast media relay**.
+- Show **Continue watching** posters like the other Discover rows: they grow and show a preview with the episode and time left when you point at them, and the progress bar stays visible.
 
 ## 0.9.1
 
