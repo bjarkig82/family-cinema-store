@@ -1,0 +1,247 @@
+"""A fake Jellyfin server for httpx.MockTransport, with a small synthetic library.
+
+Use `JellyfinFixture()` as the handler (`httpx.MockTransport(fixture)`), flip its flags to
+change what the server does, and read `fixture.calls` (method, path, query params) to see
+what the code under test sent.
+"""
+import json
+
+import httpx
+
+ORIGIN = "http://192.168.1.10:8096"
+TOKEN = "synthetic-jellyfin-token"
+SERVER_ID = "fixtureserver0000000000000000001"
+USER_ID = "fixtureuser00000000000000000001"
+PASSWORD = "synthetic-password"
+USERNAME = "fixture-family"
+MOVIE_ID = "a" * 32
+SERIES_ID = "b" * 32
+EPISODE_ID = "c" * 32
+NEXT_EPISODE_ID = "d" * 32
+COPY_MOVIE_ID = "e" * 32
+IMDB_ONLY_MOVIE_ID = "f" * 32
+LIBRARY_ID = "1" * 32
+OTHER_LIBRARY_ID = "2" * 32
+PLAY_SESSION_ID = "fixture-play-session"
+QUICK_CONNECT_SECRET = "fixture-quick-connect-secret"
+QUICK_CONNECT_CODE = "123456"
+STREAM_BYTES = bytes(range(256)) * 4
+SEGMENT_BYTES = b"synthetic-ts-segment-"
+
+ITEMS = {
+    MOVIE_ID: {
+        "Name": "Fixture Film", "Type": "Movie", "ParentId": LIBRARY_ID, "ProductionYear": 2001,
+        "ProviderIds": {"Tmdb": "42", "Imdb": "tt0000042"},
+    },
+    SERIES_ID: {
+        "Name": "Fixture Show", "Type": "Series", "ParentId": LIBRARY_ID, "ProductionYear": 2005,
+        "ProviderIds": {"Tmdb": "9", "Tvdb": "900"},
+    },
+    IMDB_ONLY_MOVIE_ID: {
+        "Name": "Fixture Imdb Only", "Type": "Movie", "ParentId": LIBRARY_ID, "ProductionYear": 2003,
+        "ProviderIds": {"Imdb": "tt0000077"},
+    },
+    COPY_MOVIE_ID: {
+        "Name": "Fixture Film", "Type": "Movie", "ParentId": OTHER_LIBRARY_ID, "ProductionYear": 2001,
+        "ProviderIds": {"Tmdb": "42", "Imdb": "tt0000042"},
+    },
+    EPISODE_ID: {
+        "Name": "Fixture Pilot", "Type": "Episode", "ParentId": "3" * 32, "SeriesId": SERIES_ID,
+        "SeriesName": "Fixture Show", "ParentIndexNumber": 1, "IndexNumber": 1,
+    },
+    NEXT_EPISODE_ID: {
+        "Name": "Fixture Second", "Type": "Episode", "ParentId": "3" * 32, "SeriesId": SERIES_ID,
+        "SeriesName": "Fixture Show", "ParentIndexNumber": 1, "IndexNumber": 2,
+    },
+}
+EPISODE_IDS = [EPISODE_ID, NEXT_EPISODE_ID]
+
+
+def item(item_id: str) -> dict:
+    return {"Id": item_id, "ServerId": SERVER_ID, "RunTimeTicks": 54_000_000_000, **ITEMS[item_id]}
+
+
+class JellyfinFixture:
+    def __init__(self):
+        self.version = "10.10.0"
+        self.server_id = SERVER_ID
+        self.quick_connect_enabled = True
+        self.approved = False
+        self.revoked = False
+        self.administrator = False
+        self.transcoding_allowed = True
+        self.direct_play = True
+        # (method, path, query params) of every request, in order.
+        self.calls: list[tuple[str, str, dict]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        method, path = request.method, request.url.path
+        params = dict(request.url.params)
+        self.calls.append((method, path, params))
+        route = path.lower()
+        if route == "/system/info/public":
+            return httpx.Response(200, json={
+                "ServerName": "Fixture Jellyfin", "Version": self.version, "Id": self.server_id,
+                "ProductName": "Jellyfin Server", "StartupWizardCompleted": True,
+            })
+        if route == "/users/authenticatebyname":
+            body = json.loads(request.content)
+            if body.get("Username") != USERNAME or body.get("Pw") != PASSWORD:
+                return httpx.Response(401)
+            return self.signed_in()
+        if route == "/quickconnect/initiate":
+            if not self.quick_connect_enabled:
+                return httpx.Response(401, text="Quick connect is not active on this server.")
+            return httpx.Response(200, json={
+                "Secret": QUICK_CONNECT_SECRET, "Code": QUICK_CONNECT_CODE, "Authenticated": False,
+            })
+        if route == "/quickconnect/connect":
+            if params.get("secret") != QUICK_CONNECT_SECRET:
+                return httpx.Response(404)
+            return httpx.Response(200, json={
+                "Secret": QUICK_CONNECT_SECRET, "Code": QUICK_CONNECT_CODE, "Authenticated": self.approved,
+            })
+        if route == "/users/authenticatewithquickconnect":
+            body = json.loads(request.content)
+            if body.get("Secret") != QUICK_CONNECT_SECRET or not self.approved:
+                return httpx.Response(401)
+            return self.signed_in()
+        return self.authenticated(request, route, params)
+
+    def signed_in(self) -> httpx.Response:
+        return httpx.Response(200, json={
+            "User": self.user(), "AccessToken": TOKEN, "ServerId": self.server_id,
+        })
+
+    def user(self) -> dict:
+        return {
+            "Id": USER_ID, "Name": USERNAME, "ServerId": self.server_id,
+            "Policy": {
+                "IsAdministrator": self.administrator,
+                "EnableMediaPlayback": True,
+                "EnableVideoPlaybackTranscoding": self.transcoding_allowed,
+                "EnableAllFolders": True,
+            },
+        }
+
+    def check_token(self, request: httpx.Request) -> None:
+        """The token travels only in the Authorization header, never in the URL."""
+        assert f'Token="{TOKEN}"' in request.headers.get("authorization", ""), request.url.path
+        names = {name.lower() for name in request.url.params.keys()}
+        assert not names & {"apikey", "api_key"}, f"token in the query string of {request.url.path}"
+
+    def authenticated(self, request: httpx.Request, route: str, params: dict) -> httpx.Response:
+        self.check_token(request)
+        if self.revoked:
+            return httpx.Response(401)
+        method = request.method
+        parts = route.strip("/").split("/")
+        if method == "POST" and route == "/sessions/logout":
+            return httpx.Response(204)
+        if method == "GET" and route == f"/users/{USER_ID}":
+            return httpx.Response(200, json=self.user())
+        if method == "GET" and route == "/items":
+            return self.list_items(params)
+        if method == "GET" and route == f"/shows/{SERIES_ID}/episodes":
+            items = [item(episode_id) for episode_id in EPISODE_IDS]
+            return httpx.Response(200, json={"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
+        if method == "GET" and len(parts) == 2 and parts[0] == "items":
+            return self.one_item(parts[1])
+        if method == "POST" and len(parts) == 3 and parts[0] == "items" and parts[2] == "playbackinfo":
+            return self.playback_info(parts[1])
+        if method == "GET" and len(parts) == 3 and parts[0] == "videos" and parts[2] == "stream":
+            return self.stream(request, parts[1])
+        if method == "DELETE" and route == "/videos/activeencodings":
+            return httpx.Response(204)
+        if method == "GET" and len(parts) >= 3 and parts[0] == "videos":
+            return self.hls(parts[1], parts[2:])
+        raise AssertionError(f"Unexpected Jellyfin request: {method} {request.url.path}")
+
+    def list_items(self, params: dict) -> httpx.Response:
+        lowered = {name.lower(): value for name, value in params.items()}
+        types = (lowered.get("includeitemtypes") or "Movie,Series").split(",")
+        matches = [
+            item(item_id) for item_id, fields in ITEMS.items()
+            if fields["Type"] in types
+            and lowered.get("parentid", fields["ParentId"]) == fields["ParentId"]
+            and lowered.get("searchterm", "").lower() in fields["Name"].lower()
+        ]
+        start, limit = int(lowered.get("startindex", 0)), int(lowered.get("limit", 100))
+        return httpx.Response(200, json={
+            "Items": matches[start:start + limit], "TotalRecordCount": len(matches), "StartIndex": start,
+        })
+
+    def one_item(self, item_id: str) -> httpx.Response:
+        if item_id not in ITEMS:
+            return httpx.Response(404)
+        return httpx.Response(200, json={**item(item_id), "MediaSources": [self.source(item_id)]})
+
+    def source(self, item_id: str) -> dict:
+        return {
+            "Id": item_id, "Container": "mkv", "Size": len(STREAM_BYTES),
+            "SupportsDirectPlay": self.direct_play, "SupportsDirectStream": self.direct_play,
+            "SupportsTranscoding": self.transcoding_allowed,
+            "MediaStreams": [
+                {"Type": "Video", "Codec": "h264", "Index": 0},
+                {"Type": "Audio", "Codec": "aac", "Index": 1},
+            ],
+        }
+
+    def playback_info(self, item_id: str) -> httpx.Response:
+        if item_id not in ITEMS:
+            return httpx.Response(404)
+        source = self.source(item_id)
+        body: dict = {"MediaSources": [source], "PlaySessionId": PLAY_SESSION_ID}
+        if not self.direct_play:
+            if self.transcoding_allowed:
+                source["TranscodingSubProtocol"] = "hls"
+                source["TranscodingContainer"] = "ts"
+                source["TranscodingUrl"] = (
+                    f"/videos/{item_id}/master.m3u8?MediaSourceId={item_id}"
+                    f"&PlaySessionId={PLAY_SESSION_ID}&ApiKey={TOKEN}"
+                )
+            else:
+                body["ErrorCode"] = "NotAllowed"
+        return httpx.Response(200, json=body)
+
+    def stream(self, request: httpx.Request, item_id: str) -> httpx.Response:
+        if item_id not in ITEMS:
+            return httpx.Response(404)
+        headers = {"Content-Type": "video/x-matroska", "Accept-Ranges": "bytes"}
+        wanted = request.headers.get("range", "")
+        if not wanted.startswith("bytes="):
+            return httpx.Response(200, content=STREAM_BYTES, headers=headers)
+        first, _, last = wanted[len("bytes="):].partition("-")
+        start = int(first)
+        end = min(int(last) if last else len(STREAM_BYTES) - 1, len(STREAM_BYTES) - 1)
+        headers["Content-Range"] = f"bytes {start}-{end}/{len(STREAM_BYTES)}"
+        return httpx.Response(206, content=STREAM_BYTES[start:end + 1], headers=headers)
+
+    def hls(self, item_id: str, rest: list[str]) -> httpx.Response:
+        """Playlists and segments carry ApiKey in their relative URIs, as real Jellyfin does."""
+        if item_id not in ITEMS:
+            return httpx.Response(404)
+        key = f"MediaSourceId={item_id}&PlaySessionId={PLAY_SESSION_ID}&ApiKey={TOKEN}"
+        mpegurl = {"Content-Type": "application/vnd.apple.mpegurl"}
+        if rest == ["master.m3u8"]:
+            text = (
+                "#EXTM3U\n"
+                '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2"\n'
+                f"main.m3u8?{key}\n"
+            )
+            return httpx.Response(200, text=text, headers=mpegurl)
+        if rest == ["main.m3u8"]:
+            text = (
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n"
+                "#EXTINF:6.0,\n"
+                f"hls1/main/0.ts?{key}\n"
+                "#EXTINF:6.0,\n"
+                f"hls1/main/1.ts?{key}\n"
+                "#EXT-X-ENDLIST\n"
+            )
+            return httpx.Response(200, text=text, headers=mpegurl)
+        if len(rest) == 3 and rest[:2] == ["hls1", "main"] and rest[2].endswith(".ts"):
+            return httpx.Response(200, content=SEGMENT_BYTES + rest[2].encode(), headers={
+                "Content-Type": "video/mp2t",
+            })
+        raise AssertionError(f"Unexpected Jellyfin stream request: /videos/{item_id}/{'/'.join(rest)}")
