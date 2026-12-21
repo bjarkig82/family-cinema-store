@@ -5,6 +5,7 @@ import { useResource } from "../api/useResource";
 import ProviderConnections from "../components/ProviderConnections";
 import FlixtorSettings from "../components/FlixtorSettings";
 import PlexSettings from "../components/PlexSettings";
+import JellyfinSettings from "../components/JellyfinSettings";
 import StreamingServiceSettings from "../components/StreamingServiceSettings";
 import StateTransfer from "../components/StateTransfer";
 import ImdbRatingsCache from "../components/ImdbRatingsCache";
@@ -470,6 +471,7 @@ function Editor({
         <ProviderConnections providers={providers} />
         <FlixtorSettings />
         <PlexSettings />
+        <JellyfinSettings />
         <StreamingServiceSettings />
         {!providers.error && providers.data?.some(p => p.can_manage === true) && (
           <>

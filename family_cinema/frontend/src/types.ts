@@ -229,3 +229,21 @@ export interface SubtitleState {
   active: string | null;
   choices: string[];
 }
+
+/** The household Jellyfin connection as Settings shows it. Only `status` is meaningful when `can_manage` is false. */
+export type JellyfinSettingsView = {
+  status: "disconnected" | "connected" | "reauthorization_required";
+  can_manage: boolean;
+  server_url: string | null;
+  browser_url: string | null;
+  server_name: string | null;
+  user_name: string | null;
+  encrypted: boolean | null;
+  administrator: boolean;
+  transcoding_allowed: boolean;
+  checked_at: string | null;
+  quick_connect_code: string | null;
+};
+
+export type JellyfinCheckResult =
+  | "ok" | "rejected" | "unreachable" | "timeout" | "different_server" | "outdated" | "address_refused";
