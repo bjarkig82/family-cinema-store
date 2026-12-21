@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { errorText, send } from "../api/client";
 import { useResource } from "../api/useResource";
 import { Icon, Loading, Notice } from "./ui";
@@ -37,8 +37,8 @@ function LimitRow({ account, reload }: { account: Account; reload: () => void })
     <tr>
       <th scope="row">{label}</th>
       <td>
-        <select form={formId} aria-label={`Maximum age for ${label}`} value={limit} disabled={busy}
-          onChange={(event) => { setLimit(event.target.value); setMessage(""); }}>
+        <select aria-label={`Maximum age for ${label}`} value={limit} disabled={busy}
+          onChange={(event) => { setLimit(event.target.value); setMessage(""); setError(""); }}>
           <option value="">No age limit</option>
           {Array.from({ length: 19 }, (_, age) => <option key={age} value={age}>{age}</option>)}
         </select>
@@ -62,8 +62,19 @@ export default function AgeLimitSettings() {
   const [manualId, setManualId] = useState("");
   const accounts = data?.accounts ?? [];
   const identifier = manualId.trim().toLowerCase();
-  const rows = [...accounts.filter((item) => item.age_limit !== null), ...accounts.filter((item) => item.age_limit === null)];
-  if (/^[a-f0-9]{32}$/.test(identifier) && !accounts.some((item) => item.id === identifier)) {
+  // Accounts shown this visit stay listed after a clear, even if the backend stops returning them.
+  const seen = useRef(new Map<string, string>());
+  accounts.forEach((item) => seen.current.set(item.id, item.name));
+  const vanished = [...seen.current]
+    .filter(([seenId]) => !accounts.some((item) => item.id === seenId))
+    .map(([seenId, name]): Account => ({ id: seenId, name, age_limit: null }));
+  const rows = [
+    ...accounts.filter((item) => item.age_limit !== null),
+    ...accounts.filter((item) => item.age_limit === null),
+    ...vanished,
+  ];
+  const listed = rows.find((item) => item.id === identifier);
+  if (/^[a-f0-9]{32}$/.test(identifier) && !listed) {
     rows.push({ id: identifier, name: identifier, age_limit: null });
   }
   return (
@@ -96,6 +107,7 @@ export default function AgeLimitSettings() {
               <input value={manualId} maxLength={32} autoComplete="off" spellCheck={false}
                 onChange={(event) => setManualId(event.target.value)} />
             </label>
+            {listed && <p className="hint">Already listed as {accountLabel(listed)}.</p>}
           </fieldset>
         </>
       )}

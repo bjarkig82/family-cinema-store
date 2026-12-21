@@ -119,11 +119,65 @@ it("edits the existing row when a pasted ID is already listed", async () => {
   fireEvent.change(panel.getByLabelText("Home Assistant user ID"), { target: { value: a.toUpperCase() } });
   expect(panel.getAllByLabelText("Maximum age for Anna · aaaaaa")).toHaveLength(1);
   expect(panel.getAllByLabelText(/^Maximum age for/)).toHaveLength(3);
+  panel.getByText("Already listed as Anna · aaaaaa.");
+  fireEvent.change(panel.getByLabelText("Home Assistant user ID"), { target: { value: "e".repeat(32) } });
+  expect(panel.queryByText(/Already listed as/)).toBeNull();
+});
+
+it("tells two accounts with the same name apart and saves only the one edited", async () => {
+  const other = "e".repeat(32);
+  const calls = mount("/settings", (url, init) => {
+    if (url === path) return { roster_available: true, accounts: [
+      { id: a, name: "Anna", age_limit: null },
+      { id: other, name: "Anna", age_limit: null },
+    ] };
+    if (url === `${path}/${other}` && init.method === "PUT") return {};
+  });
+  const panel = within(await screen.findByRole("region", { name: "Age limits" }));
+  await panel.findByLabelText("Maximum age for Anna · aaaaaa");
+  panel.getByLabelText("Maximum age for Anna · eeeeee");
+  fireEvent.change(panel.getByLabelText("Maximum age for Anna · eeeeee"), { target: { value: "6" } });
+  fireEvent.click(panel.getByRole("button", { name: "Save age limit for Anna · eeeeee" }));
+  await row(panel, "Anna · eeeeee").findByText("Age limit saved.");
+  expect(calls.filter(({ init }) => init.method === "PUT").map(({ path: url }) => url)).toEqual([`${path}/${other}`]);
+});
+
+it("keeps a cleared account's row when the roster no longer lists it", async () => {
+  let limit: number | null = 7;
+  mount("/settings", (url, init) => {
+    if (url === path) return { roster_available: false, accounts: limit === null ? [] : [{ id, name: id, age_limit: limit }] };
+    if (url === `${path}/${id}` && init.method === "PUT") {
+      limit = JSON.parse(String(init.body)).age_limit;
+      return {};
+    }
+  });
+  const panel = within(await screen.findByRole("region", { name: "Age limits" }));
+  fireEvent.change(await panel.findByLabelText(`Maximum age for ${id}`), { target: { value: "" } });
+  fireEvent.click(panel.getByRole("button", { name: `Save age limit for ${id}` }));
+  await panel.findByText("Age limit cleared.");
+  await waitFor(() => expect(limit).toBeNull());
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect((panel.getByLabelText(`Maximum age for ${id}`) as HTMLSelectElement).value).toBe("");
+  panel.getByText("Age limit cleared.");
+});
+
+it("clears a save error when the choice changes", async () => {
+  mount("/settings", (url, init) => {
+    if (url === path) return { roster_available: true, accounts: roster };
+    if (url === `${path}/${id}` && init.method === "PUT") return Response.json({ detail: "Could not save the limit." }, { status: 503 });
+  });
+  const panel = within(await screen.findByRole("region", { name: "Age limits" }));
+  fireEvent.change(await panel.findByLabelText("Maximum age for Siggi · bbbbbb"), { target: { value: "7" } });
+  fireEvent.click(panel.getByRole("button", { name: "Save age limit for Siggi · bbbbbb" }));
+  await panel.findByText(/Could not save the limit/);
+  fireEvent.change(panel.getByLabelText("Maximum age for Siggi · bbbbbb"), { target: { value: "8" } });
+  expect(panel.queryByText(/Could not save the limit/)).toBeNull();
 });
 
 it("keeps the page and roster request away from non-admin accounts", async () => {
   const calls = mount("/settings", url => url === "profile" ? { id, is_admin: false } : undefined);
   await screen.findByRole("heading", { name: "Settings are managed by your household admin" });
-  expect(screen.queryByLabelText("Home Assistant account")).toBeNull();
+  expect(screen.queryByRole("region", { name: "Age limits" })).toBeNull();
+  expect(screen.queryByLabelText(/^Maximum age for/)).toBeNull();
   expect(calls.some(({ path: url }) => url === path)).toBe(false);
 });

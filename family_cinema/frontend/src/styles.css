@@ -854,6 +854,14 @@ th {
   font-size: 0.78rem;
   color: var(--muted);
 }
+tbody th {
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+tbody tr:last-child th,
 tbody tr:last-child td {
   border-bottom: 0;
 }
