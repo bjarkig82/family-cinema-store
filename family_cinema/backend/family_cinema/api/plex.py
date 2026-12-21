@@ -17,6 +17,7 @@ from ..plex_account import (
     PlexAccount, PlexCredentialError, PlexStatus, expire_plex_token, plex_client_id, read_plex_token, save_plex_token,
 )
 from ..providers.budget import ProviderBudget, QUEUE_SECONDS
+from ..relay_discovery import RelayProblem
 from ..providers.plex import PlexAuthorizationExpired, PlexMatch, PlexPin, PlexUnauthorized, PlexUnavailable
 from .catalogue import AgePolicy, Service, TMDBID
 
@@ -35,6 +36,7 @@ class PlexSettings(BaseModel):
 
 class PlexCastSettings(BaseModel):
     configured: bool
+    relay_problem: RelayProblem | None = None
     enabled: bool = False
     assigned: bool = False
     authorization_url: str | None = None
@@ -83,6 +85,7 @@ def _cast_settings(state, owner: str | None, active: Authorization | None) -> Pl
         assigned = row.cast_profile_id if row else None
         return PlexCastSettings(
             configured=state.plex_relay.origin is not None,
+            relay_problem=None if state.plex_relay.origin else state.plex_relay.problem or "relay_unavailable",
             enabled=assigned == owner and row.status == "connected",
             assigned=assigned is not None,
             authorization_url=(active.pin.url(active.client_id)
@@ -103,11 +106,16 @@ def settings(request: Request, admin: Admin):
 
 
 @router.get(CAST_SETTINGS, response_model=PlexCastSettings)
-def cast_settings(request: Request, admin: Admin):
+async def cast_settings(request: Request, admin: Admin):
     state = request.app.state
-    try:
+    await state.plex_relay.resolve()
+
+    def read():
         with state.plex_authorization.lock:
             return _cast_settings(state, account(request).id if admin else None, state.plex_authorization.active())
+
+    try:
+        return await run_in_threadpool(read)
     except SQLAlchemyError:
         raise HTTPException(503, "Plex credential storage is unavailable.") from None
 
@@ -183,6 +191,8 @@ async def _apply_settings(request: Request, admin: bool, cast: bool):
         if chunk:
             raise HTTPException(422, "Plex settings actions take no parameters.")
     state = request.app.state
+    if cast:
+        await state.plex_relay.resolve()
     result = await run_in_threadpool(_change_settings, state, account(request).id, request.method, cast)
     await state.plex_relay.revoke_invalid()
     return result

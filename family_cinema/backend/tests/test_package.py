@@ -10,7 +10,7 @@ def test_package_only_requests_required_mount_and_api_permissions():
     assert config["ingress_port"] == 8099
     assert config["homeassistant_api"]
     assert config["map"] == [{"type": "media", "read_only": False}]
-    assert config["ports"] == {"8100/tcp": None}
+    assert config["ports"] == {"8100/tcp": 8100}
     for key in ("hassio_api", "host_network", "privileged", "full_access", "docker_api"):
         assert not config.get(key)
     assert config["options"] == {}

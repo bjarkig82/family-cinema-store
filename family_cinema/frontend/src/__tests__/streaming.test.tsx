@@ -198,6 +198,26 @@ it("allows retrying a failed Plex access check to restore the device picker", as
 });
 
 it.each([
+  ["relay_port_disabled", /Turn on the Cast media relay port under Network/],
+  ["relay_unavailable", /couldn't find Home Assistant's local network address/],
+])("tells an administrator what the Cast media relay needs instead of a device picker (%s)", async (reason, hint) => {
+  const {select, panel} = await openStreaming(true, path => {
+    if (path === "library") return [];
+    if (path === "plex/title/movie/42") return {status: "found", matches: [{
+      server: "Shared Plex",
+      url: "https://app.plex.tv/desktop/#!/server/shared/details?key=%2Flibrary%2Fmetadata%2F502",
+    }]};
+    if (path === "plex/cast-access") return {can_cast: false, reason};
+  });
+
+  await panel.findByRole("option", {name: "Plex"});
+  choose(select, "plex");
+  await panel.findByText(hint);
+  expect(panel.queryByLabelText("Playback target")).toBeNull();
+  expect(panel.getByRole("link", {name: "Open in Plex"})).toBeTruthy();
+});
+
+it.each([
   {status: "not_configured"},
   {status: "not_found"},
   {status: "unavailable"},

@@ -7,7 +7,7 @@ import re
 from secrets import token_urlsafe
 import socket
 from time import monotonic
-from typing import Callable
+from typing import Awaitable, Callable
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import StreamingResponse
@@ -16,6 +16,7 @@ from uvicorn import Config, Server
 
 from .providers.plex import PlexStream
 from .providers.private_http import private_http
+from .relay_discovery import UNAVAILABLE, RelayProbe, RelayProblem
 from .remote_media import PlexRelayMedia, RelayPlaylistMedia, plex_relay_origin
 
 
@@ -23,6 +24,9 @@ CAST_PORT = 8100
 START_LEASE = 120
 ACTIVE_LEASE = 12 * 60 * 60
 MAX_LEASES = 16
+# Recheck a detected origin now and then, and a failed detection sooner.
+SUCCESS_TTL = 5 * 60
+FAILURE_TTL = 30
 BYTE_RANGE = re.compile(r"bytes=(?:[0-9]{1,20}-[0-9]{0,20}|-[0-9]{1,20})")
 SIZE = re.compile(r"bytes 0-0/([1-9][0-9]{0,19})")
 LOGGER = logging.getLogger(__name__)
@@ -75,10 +79,18 @@ PLAYLISTS = ("master.m3u8", "subtitles.m3u8")
 
 
 class PlexRelay:
+    """The LAN relay. Its origin is the plex_cast_url override, else detected and rechecked."""
+
     def __init__(self, address: str | None, transport: httpx.AsyncBaseTransport | None = None):
-        self.origin = plex_relay_origin(address)
-        self.client = (httpx.AsyncClient(transport=transport, follow_redirects=False, trust_env=False,
-                                         timeout=httpx.Timeout(12, connect=4)) if self.origin else None)
+        self.override = plex_relay_origin(address)
+        self.origin = self.override
+        self.problem: RelayProblem | None = None if self.override else UNAVAILABLE
+        self.detect: Callable[[], Awaitable[RelayProbe]] | None = None
+        self.failed = False
+        self.expires = 0.0
+        self.lock = asyncio.Lock()
+        self.client = httpx.AsyncClient(transport=transport, follow_redirects=False, trust_env=False,
+                                        timeout=httpx.Timeout(12, connect=4))
         self.app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
         self.app.add_api_route("/plex-media/{capability}", self.stream, methods=["GET", "HEAD", "OPTIONS"])
         self.app.add_api_route("/cast-hls/{capability}/{name}", self.playlist, methods=["GET", "HEAD", "OPTIONS"])
@@ -87,13 +99,43 @@ class PlexRelay:
         self.task: asyncio.Task | None = None
         self.listener: socket.socket | None = None
 
+    @property
+    def enabled(self) -> bool:
+        """Whether the relay can have an origin at all, so its lease monitor is worth running."""
+        return not self.failed and (self.override is not None or self.detect is not None)
+
+    async def resolve(self) -> str | None:
+        """Refresh the origin when its last check has expired, and return it."""
+        if self.failed:
+            return None
+        if self.override or self.detect is None:
+            return self.origin
+        async with self.lock:
+            if monotonic() < self.expires:
+                return self.origin
+            try:
+                probe = await self.detect()
+            except Exception:
+                LOGGER.warning("Cast media relay detection failed")
+                probe = RelayProbe(None, UNAVAILABLE)
+            self.origin, self.problem = probe.origin, probe.problem
+            self.expires = monotonic() + (SUCCESS_TTL if probe.origin else FAILURE_TTL)
+            return self.origin
+
+    async def discover(self):
+        """Keep the detected origin current for code that reads it without awaiting."""
+        while not self.failed and self.override is None and self.detect is not None:
+            await self.resolve()
+            await asyncio.sleep(max(self.expires - monotonic(), 1))
+
     async def start(self, port: int | None):
-        if not self.origin or port is None:
+        if port is None:
             return
         try:
             self.listener = socket.create_server(("0.0.0.0", port))
         except OSError:
-            self.origin = None
+            self.failed = True
+            self.origin, self.problem = None, UNAVAILABLE
             LOGGER.warning("Cast media relay could not start")
             return
         self.server = MediaServer(Config(self.app, proxy_headers=False, access_log=False,
@@ -107,8 +149,7 @@ class PlexRelay:
             await self.task
         if self.listener:
             self.listener.close()
-        if self.client is not None:
-            await self.client.aclose()
+        await self.client.aclose()
 
     def revoke_all(self):
         for lease in self.leases.values():
@@ -131,7 +172,7 @@ class PlexRelay:
         await playback.observe_relay_casts()
 
     async def issue(self, source: PlexStream, native_player: bool, valid: Callable[[], bool]):
-        if not self.origin or self.client is None:
+        if not self.origin:
             raise PlexRelayError("Configure the Cast media relay in the Home Assistant app settings.")
         for key, lease in list(self.leases.items()):
             if not lease.available():
@@ -214,7 +255,7 @@ class PlexRelay:
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
         }
-        if (self.client is None or request.url.query or not lease or not lease.available()
+        if (request.url.query or not lease or not lease.available()
                 or not await asyncio.to_thread(lease.valid)):
             return Response(status_code=404, headers=headers)
         if request.method == "OPTIONS":

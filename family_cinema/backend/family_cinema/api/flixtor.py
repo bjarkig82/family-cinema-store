@@ -136,6 +136,8 @@ async def _resolve_media(request: Request, query: FlixtorCast):
     """
     ref = query.ref()
     relay = request.app.state.plex_relay
+    if query.subtitles:
+        await relay.resolve()
 
     def resolve():
         deadline = monotonic() + RESOLUTION_SECONDS

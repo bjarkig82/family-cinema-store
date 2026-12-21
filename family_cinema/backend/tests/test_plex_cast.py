@@ -1,3 +1,4 @@
+import socket
 from urllib.parse import urlsplit
 
 import httpx
@@ -5,6 +6,8 @@ import pytest
 
 from family_cinema.ha import PlayerState
 from family_cinema.main import create_app
+from family_cinema.plex_relay import FAILURE_TTL, SUCCESS_TTL
+from family_cinema.relay_discovery import PORT_DISABLED, UNAVAILABLE, RelayProbe
 from ingress_identity import identity_headers, ingress_client
 from test_ha import state
 from test_ha_remote_cast import ReplacingFixture
@@ -47,16 +50,31 @@ class PlexMediaFixture(PlexFixture):
         return super().__call__(request)
 
 
+def detector(*probes):
+    """A relay detector that answers each probe in turn, then repeats the last one."""
+    calls = []
+
+    async def detect(ha):
+        calls.append(ha)
+        return probes[min(len(calls), len(probes)) - 1]
+
+    detect.calls = calls
+    return detect
+
+
+@pytest.mark.parametrize("relay", ["override", "detected"])
 @pytest.mark.parametrize(("ref", "key"), [
     ({"kind": "movie", "tmdb_id": 42}, "71"),
     ({"series": {"kind": "tv", "tmdb_id": 9}, "season": 2, "episode": 3}, "83"),
 ])
-def test_plex_cast_profile_exact_item_and_lease(settings, monkeypatch, ref, key):
+def test_plex_cast_profile_exact_item_and_lease(settings, monkeypatch, ref, key, relay):
     monkeypatch.setattr("family_cinema.remote_cast.OBSERVATION_INTERVAL", 0)
     feed = PlexMediaFixture()
     ha = ReplacingFixture(status="idle")
-    app = create_app(settings.model_copy(update={"ingress_only": True, "plex_cast_url": RELAY}),
-                     ha_adapter=ha.adapter(), plex_transport=httpx.MockTransport(feed), plex_relay_port=None)
+    override = RELAY if relay == "override" else None
+    app = create_app(settings.model_copy(update={"ingress_only": True, "plex_cast_url": override}),
+                     ha_adapter=ha.adapter(), plex_transport=httpx.MockTransport(feed), plex_relay_port=None,
+                     relay_detect=detector(RelayProbe(RELAY, None)))
     body = {"ref": ref, "server_id": "friend", "rating_key": key,
             "receiver_id": "media_player.screen", "registry_id": "cast-registry"}
     another_admin = identity_headers("d" * 32)
@@ -141,8 +159,65 @@ def test_plex_cast_profile_exact_item_and_lease(settings, monkeypatch, ref, key)
         assert client.portal.call(relay_read, "GET", resumed_url).status_code == 404
 
 
-def test_plex_cast_access_reports_relay_unavailable_to_administrator(settings):
-    app = create_app(settings.model_copy(update={"ingress_only": True, "plex_cast_url": None}))
+@pytest.mark.parametrize("problem", [UNAVAILABLE, PORT_DISABLED])
+def test_plex_cast_access_reports_relay_problem_to_administrator(settings, problem):
+    app = create_app(settings.model_copy(update={"ingress_only": True, "plex_cast_url": None}),
+                     relay_detect=detector(RelayProbe(None, problem)))
     with ingress_client(app, headers=HEADERS) as client:
-        assert client.get("/api/plex/cast-access").json() == {"can_cast": False, "reason": "relay_unavailable"}
+        assert client.get("/api/plex/cast-access").json() == {"can_cast": False, "reason": problem}
         assert client.get("/api/plex/cast-access", headers=VIEWER).json() == {"can_cast": False}
+        cast_settings = client.get(CAST_SETTINGS).json()
+        assert (cast_settings["configured"], cast_settings["relay_problem"]) == (False, problem)
+
+
+def test_detected_relay_lets_plex_casting_be_set_up(settings):
+    app = create_app(settings.model_copy(update={"ingress_only": True, "plex_cast_url": None}),
+                     relay_detect=detector(RelayProbe(RELAY, None)))
+    with ingress_client(app, headers=HEADERS) as client:
+        assert client.get("/api/plex/cast-access").json() == {
+            "can_cast": False, "reason": "plex_connection_required",
+        }
+        cast_settings = client.get(CAST_SETTINGS).json()
+        assert (cast_settings["configured"], cast_settings["relay_problem"]) == (True, None)
+        assert app.state.plex_relay.origin == RELAY
+
+
+def test_configured_relay_url_wins_over_detection(settings):
+    detect = detector(RelayProbe("http://10.0.0.7:8100", None))
+    app = create_app(settings.model_copy(update={"ingress_only": True, "plex_cast_url": RELAY}),
+                     relay_detect=detect)
+    with ingress_client(app, headers=HEADERS) as client:
+        assert client.get("/api/plex/cast-access").json()["reason"] == "plex_connection_required"
+        assert app.state.plex_relay.origin == RELAY
+    assert detect.calls == []
+
+
+def test_relay_detection_retries_failures_and_caches_success(settings, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr("family_cinema.plex_relay.monotonic", lambda: now[0])
+    detect = detector(RelayProbe(None, UNAVAILABLE), RelayProbe(RELAY, None), RelayProbe(None, UNAVAILABLE))
+    app = create_app(settings.model_copy(update={"ingress_only": True, "plex_cast_url": None}),
+                     relay_detect=detect)
+
+    def reason(client):
+        return client.get("/api/plex/cast-access").json()["reason"]
+
+    with ingress_client(app, headers=HEADERS) as client:
+        assert reason(client) == UNAVAILABLE
+        calls = len(detect.calls)
+        assert reason(client) == UNAVAILABLE and len(detect.calls) == calls
+        now[0] += FAILURE_TTL + 1
+        assert reason(client) == "plex_connection_required"
+        calls = len(detect.calls)
+        now[0] += FAILURE_TTL + 1
+        assert reason(client) == "plex_connection_required" and len(detect.calls) == calls
+        now[0] += SUCCESS_TTL
+        assert reason(client) == UNAVAILABLE
+
+
+def test_relay_that_cannot_listen_is_unavailable_even_when_detected(settings):
+    with socket.create_server(("0.0.0.0", 0)) as taken:
+        app = create_app(settings.model_copy(update={"ingress_only": True, "plex_cast_url": None}),
+                         relay_detect=detector(RelayProbe(RELAY, None)), plex_relay_port=taken.getsockname()[1])
+        with ingress_client(app, headers=HEADERS) as client:
+            assert client.get("/api/plex/cast-access").json() == {"can_cast": False, "reason": UNAVAILABLE}

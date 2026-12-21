@@ -210,6 +210,25 @@ class HAAdapter:
             raise HAError('Home Assistant request unavailable')
         return response.get('result')
 
+    async def network_ipv4(self) -> list[str]:
+        """IPv4 addresses of Home Assistant's enabled network adapters, its default adapter first."""
+        async with self._socket() as socket:
+            result = await self._command(socket, 1, 'network')
+        adapters = result.get('adapters') if isinstance(result, dict) else None
+        if not isinstance(adapters, list):
+            raise HAError('Home Assistant network adapters unavailable')
+        enabled = [item for item in adapters if isinstance(item, dict) and item.get('enabled') is True]
+        addresses = []
+        for item in sorted(enabled, key=lambda adapter: adapter.get('default') is not True):
+            for entry in item.get('ipv4') if isinstance(item.get('ipv4'), list) else ():
+                try:
+                    address = ip_address(entry.get('address')) if isinstance(entry, dict) else None
+                except ValueError:
+                    continue
+                if address is not None and address.version == 4:
+                    addresses.append(str(address))
+        return addresses
+
     async def list_users(self) -> list[dict]:
         async with self._socket() as socket:
             result = await self._command(socket, 1, 'config/auth/list')

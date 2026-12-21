@@ -134,6 +134,10 @@ def test_supervisor_version_and_sign_in_gate(settings, monkeypatch, version, sta
     client_type = httpx.AsyncClient
 
     def supervisor_client(**kwargs):
+        if "transport" in kwargs:
+            # The patch is module-global; leave clients that bring their own transport (the Cast relay) alone.
+            return client_type(**kwargs)
+
         def reply(request):
             assert str(request.url) == "http://supervisor/info"
             return httpx.Response(200, json={"result": "ok", "data": {"supervisor": version}})

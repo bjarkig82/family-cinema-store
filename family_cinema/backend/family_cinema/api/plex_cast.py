@@ -45,9 +45,7 @@ def _allows(row: PlexAccount | None, owner: str) -> bool:
     return bool(row and row.cast_profile_id == owner and row.status == "connected")
 
 
-def _cast_blocker(state, owner: str) -> str | None:
-    if not state.plex_relay.origin:
-        return "relay_unavailable"
+def _profile_blocker(state, owner: str) -> str | None:
     with state.session_factory() as session:
         row = session.get(PlexAccount, 1)
         if _allows(row, owner):
@@ -59,17 +57,23 @@ def _cast_blocker(state, owner: str) -> str | None:
         return "another_profile"
 
 
-def _can_cast(state, owner: str) -> bool:
+async def _cast_blocker(state, owner: str) -> str | None:
+    if not await state.plex_relay.resolve():
+        return state.plex_relay.problem or "relay_unavailable"
+    return await run_in_threadpool(_profile_blocker, state, owner)
+
+
+async def _can_cast(state, owner: str) -> bool:
     try:
-        return _cast_blocker(state, owner) is None
+        return await _cast_blocker(state, owner) is None
     except SQLAlchemyError:
         return False
 
 
 @router.get("/cast-access")
-def cast_access(request: Request, admin: Admin):
+async def cast_access(request: Request, admin: Admin):
     try:
-        reason = _cast_blocker(request.app.state, account(request).id)
+        reason = await _cast_blocker(request.app.state, account(request).id)
     except SQLAlchemyError:
         raise HTTPException(503, "Could not check Plex casting access.") from None
     if reason and admin:
@@ -115,6 +119,7 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, owner: Curren
     selection = _parse(PlexCast, body)
     await run_in_threadpool(age.require, selection.ref)
     state = request.app.state
+    await state.plex_relay.resolve()
     try:
         source, valid = await run_in_threadpool(_resolve, request, owner, selection)
         media, revoke = await state.plex_relay.issue(source, selection.native_player, valid)
@@ -158,7 +163,7 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, owner: Curren
 @router.get("/now-playing", response_model=list[RemoteCastView])
 async def now_playing(request: Request, age: AgePolicy):
     state, owner = request.app.state, account(request).id
-    if not await run_in_threadpool(_can_cast, state, owner):
+    if not await _can_cast(state, owner):
         return []
     casts = await state.playback_service.remote_casts(owner, provider="plex")
     return await run_in_threadpool(age.filter, casts)
@@ -168,7 +173,7 @@ async def now_playing(request: Request, age: AgePolicy):
 async def control_cast(session_id: ItemId, request: Request, body: LaunchBody, age: AgePolicy):
     command = _parse(RemoteControl, body)
     state, owner = request.app.state, account(request).id
-    if not await run_in_threadpool(_can_cast, state, owner):
+    if not await _can_cast(state, owner):
         raise HTTPException(403, "Plex casting is unavailable for this profile.")
     try:
         if age.limit is not None:

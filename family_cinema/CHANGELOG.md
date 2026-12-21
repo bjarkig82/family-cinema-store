@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- Set up the **Cast media relay** automatically, so choosing **Plex** under **Watch on TV** shows the device picker without any app configuration. Family Cinema finds Home Assistant's local network address and publishes the relay on host port 8100. Flixtor subtitles use the same relay.
+- `plex_cast_url` is now optional. Set it only if receivers can't reach the address Family Cinema finds, for example when Home Assistant has more than one network.
+- If the relay still can't be used, **Watch on TV → Plex** and **Settings → Plex account** now say whether its network port is turned off or the local address couldn't be found.
+- Upgrade note: the relay's network port now defaults to host port 8100, so it is published even if you never turned it on. A host port you already chose is kept. If another app already uses host port 8100, give the **Cast media relay** a different port under **Network**. To keep the relay off, clear its port there.
+
 ## 0.10.0
 
 - Choose subtitles before casting a Flixtor movie or episode. **Watch on TV → Flixtor** has a **Subtitles** picker with the captions Flixtor offers; **Off** casts the stream as before.

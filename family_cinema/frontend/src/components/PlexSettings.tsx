@@ -14,6 +14,7 @@ const castPath = path + "/cast";
 
 type CastSettings = {
   configured: boolean;
+  relay_problem?: "relay_port_disabled" | "relay_unavailable" | null;
   enabled: boolean;
   assigned: boolean;
   authorization_url: string | null;
@@ -51,13 +52,21 @@ function CastSetup() {
   return (
     <div>
       {settings?.configured === false && <div className="hint">
-        <p>Configure the Cast media relay in the Home Assistant app settings to enable casting here:</p>
-        <ol>
-          <li>In Home Assistant, open the Family Cinema app's <strong>Configuration</strong>.</li>
-          <li>Under Network, give the <strong>Cast media relay</strong> a host port, such as 8100.</li>
-          <li>Set <code>plex_cast_url</code> to this machine's local address and that port, such as http://192.168.1.20:8100.</li>
-          <li>Restart Family Cinema and come back here.</li>
-        </ol>
+        {settings.relay_problem === "relay_port_disabled" ? <>
+          <p>Turn on the Cast media relay to enable casting here:</p>
+          <ol>
+            <li>In Home Assistant, open the Family Cinema app's <strong>Configuration</strong>.</li>
+            <li>Under Network, give the <strong>Cast media relay</strong> a host port, such as 8100.</li>
+            <li>Restart Family Cinema and come back here.</li>
+          </ol>
+        </> : <>
+          <p>Family Cinema couldn't find this machine's local network address for the Cast media relay. To set it yourself:</p>
+          <ol>
+            <li>In Home Assistant, open the Family Cinema app's <strong>Configuration</strong>.</li>
+            <li>Set <code>plex_cast_url</code> to this machine's local address and the <strong>Cast media relay</strong> host port, such as http://192.168.1.20:8100.</li>
+            <li>Restart Family Cinema and come back here.</li>
+          </ol>
+        </>}
       </div>}
       {settings?.configured && (
         <>

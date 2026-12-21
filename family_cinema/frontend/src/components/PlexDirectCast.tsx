@@ -11,7 +11,8 @@ export type PlexMatch = { url: string; server: string };
 type PlexLookup = { status: "found" | "not_found" | "disconnected" | "unavailable"; matches: PlexMatch[] };
 type CastAccess = {
   can_cast: boolean;
-  reason?: "relay_unavailable" | "plex_connection_required" | "authorization_required" | "another_profile";
+  reason?: "relay_unavailable" | "relay_port_disabled" | "plex_connection_required" | "authorization_required"
+    | "another_profile";
 };
 
 function isStoredMatch(value: unknown): value is PlexMatch {
@@ -97,8 +98,11 @@ export default function PlexDirectCast({ media, matches, preferred, requireResum
     return <Notice message={access.error} retry={access.reload} />;
   if (!access.data?.can_cast) {
     switch (access.data?.reason) {
+      case "relay_port_disabled":
+        return <p className="hint">Turn on the Cast media relay port under Network in the Home Assistant Family Cinema app configuration.</p>;
       case "relay_unavailable":
-        return <p className="hint">Check the Cast media relay in the Home Assistant Family Cinema app configuration.</p>;
+        return <p className="hint">Family Cinema couldn't find Home Assistant's local network address for the Cast media relay.
+          Set <code>plex_cast_url</code> in the Home Assistant Family Cinema app configuration.</p>;
       case "plex_connection_required":
         return <p className="hint"><AdminHint viewer="Plex isn't connected yet. Ask a household admin to connect it.">
           Connect Plex under Plex account in <Link to="/settings">Settings</Link> to cast.</AdminHint></p>;

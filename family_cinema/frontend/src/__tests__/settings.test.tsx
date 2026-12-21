@@ -108,3 +108,16 @@ it("tests a previously stored OMDb key and displays a rejected-key diagnostic", 
   expect(calls.some(c => c.path === "settings/omdb/test" && c.init.method === "POST")).toBe(true);
   expect(calls.some(c => c.path === "settings/provider-keys/omdb")).toBe(false);
 });
+
+it.each([
+  ["relay_port_disabled", /Under Network, give the/, false],
+  ["relay_unavailable", /couldn't find this machine's local network address/, true],
+])("explains the Cast media relay step Plex casting is waiting for (%s)", async (relay_problem, step, override) => {
+  mount("/settings", path => {
+    if (path === "settings/plex") return { status: "connected", can_manage: true, authorization_url: null };
+    if (path === "settings/plex/cast")
+      return { configured: false, relay_problem, enabled: false, assigned: false, authorization_url: null };
+  });
+  await screen.findByText(step);
+  expect(!!screen.queryByText("plex_cast_url")).toBe(override);
+});

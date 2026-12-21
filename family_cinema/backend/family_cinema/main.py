@@ -8,6 +8,7 @@ import stat
 from time import monotonic
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
+from typing import Awaitable, Callable
 
 import httpx
 from cryptography.fernet import Fernet
@@ -49,6 +50,7 @@ from .playback import PlaybackService
 from .availability_store import AvailabilityStore
 from .plex_library import PlexLibrary
 from .plex_relay import CAST_PORT, PlexRelay
+from .relay_discovery import RelayProbe, detect_relay_origin
 from .progress import HOUSEHOLD
 from .retention import RetentionService
 from .api.progress import router as progress_router
@@ -78,7 +80,8 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                common_sense_transport: httpx.AsyncBaseTransport | None = None,
                flixtor_transport: httpx.BaseTransport | None = None,
                plex_transport: httpx.BaseTransport | None = None,
-               plex_relay_port: int | None = CAST_PORT) -> FastAPI:
+               plex_relay_port: int | None = None,
+               relay_detect: Callable[[HAAdapter], Awaitable[RelayProbe]] | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.flixtor = FlixtorService(settings.flixtor_url, transport=flixtor_transport)
@@ -111,6 +114,9 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                 ha_adapter or HAAdapter(settings.supervisor_token, core_tls_hostname=settings.core_tls_hostname))
             app.state.library_is_active = app.state.playback_service.is_active
             app.state.playback_service.recover()
+            ha = app.state.playback_service.ha
+            app.state.plex_relay.detect = partial(
+                relay_detect or partial(detect_relay_origin, token=settings.supervisor_token), ha)
             await app.state.plex_relay.start(plex_relay_port)
             demo_provider = MockProvider(app.state.session_factory, availability_clock)
             app.state.connected_providers = {demo_provider.provider: demo_provider}
@@ -135,7 +141,8 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
             sync = asyncio.create_task(app.state.playback_service.sync_worker()) if monitor is not None else None
             common_sense_worker = asyncio.create_task(app.state.common_sense.worker())
             plex_worker = (asyncio.create_task(app.state.plex_relay.monitor(app.state.playback_service))
-                           if app.state.plex_relay.origin else None)
+                           if app.state.plex_relay.enabled else None)
+            relay_worker = asyncio.create_task(app.state.plex_relay.discover())
             app.state.imdb_cache.start()
             try:
                 yield
@@ -144,6 +151,8 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                 await asyncio.gather(availability_worker, return_exceptions=True)
                 library_worker.cancel()
                 await asyncio.gather(library_worker, return_exceptions=True)
+                relay_worker.cancel()
+                await asyncio.gather(relay_worker, return_exceptions=True)
                 await app.state.discover_availability.close()
                 await asyncio.to_thread(app.state.imdb_cache.close)
                 if plex_worker is not None:
@@ -354,4 +363,4 @@ def production_app() -> FastAPI:
         flixtor_password=os.environ.get("FLIXTOR_PASSWORD"),
         flixtor_url=os.environ.get("FLIXTOR_URL") or "https://flixtor.vip",
         static_dir=Path("/app/static"),
-    ), monitor_playback=True)
+    ), monitor_playback=True, plex_relay_port=CAST_PORT)
