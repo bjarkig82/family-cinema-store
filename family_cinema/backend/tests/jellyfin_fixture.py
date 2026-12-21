@@ -57,8 +57,16 @@ ITEMS = {
 EPISODE_IDS = [EPISODE_ID, NEXT_EPISODE_ID]
 
 
-def item(item_id: str) -> dict:
-    return {"Id": item_id, "ServerId": SERVER_ID, "RunTimeTicks": 54_000_000_000, **ITEMS[item_id]}
+LIBRARIES = {LIBRARY_ID: "Fixture Movies", OTHER_LIBRARY_ID: "Fixture Family Movies"}
+
+
+def item(item_id: str, fields: str | None = None) -> dict:
+    """An item as the server returns it. Pass `fields` (the request's Fields value) to model
+    Jellyfin leaving ProviderIds out unless the caller asked for it; None keeps everything."""
+    row = {"Id": item_id, "ServerId": SERVER_ID, "RunTimeTicks": 54_000_000_000, **ITEMS[item_id]}
+    if fields is not None and "providerids" not in fields.lower().split(","):
+        row.pop("ProviderIds", None)
+    return row
 
 
 class JellyfinFixture:
@@ -72,6 +80,8 @@ class JellyfinFixture:
         self.transcoding_allowed = True
         self.direct_play = True
         self.redirect_next = False
+        self.page_size: int | None = None  # caps `Limit` on GET /Items, as a server may
+        self.failing_items: set[str] = set()  # GET /Items/{id} answers 500 for these
         # (method, path, query params) of every request, in order.
         self.calls: list[tuple[str, str, dict]] = []
 
@@ -146,11 +156,16 @@ class JellyfinFixture:
             return httpx.Response(200, json=self.user())
         if method == "GET" and route == "/items":
             return self.list_items(params)
+        if method == "GET" and route == "/userviews":
+            views = [{"Id": view_id, "Name": name, "Type": "CollectionFolder"} for view_id, name in LIBRARIES.items()]
+            return httpx.Response(200, json={"Items": views, "TotalRecordCount": len(views), "StartIndex": 0})
         if method == "GET" and route == f"/shows/{SERIES_ID}/episodes":
-            items = [item(episode_id) for episode_id in EPISODE_IDS]
+            lowered = {name.lower(): value for name, value in params.items()}
+            items = [item(episode_id, lowered.get("fields", "")) for episode_id in EPISODE_IDS
+                     if "season" not in lowered or str(ITEMS[episode_id]["ParentIndexNumber"]) == lowered["season"]]
             return httpx.Response(200, json={"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
         if method == "GET" and len(parts) == 2 and parts[0] == "items":
-            return self.one_item(parts[1])
+            return self.one_item(parts[1], params)
         if method == "POST" and len(parts) == 3 and parts[0] == "items" and parts[2] == "playbackinfo":
             return self.playback_info(parts[1])
         if method == "GET" and len(parts) == 3 and parts[0] == "videos" and parts[2] == "stream":
@@ -164,21 +179,26 @@ class JellyfinFixture:
     def list_items(self, params: dict) -> httpx.Response:
         lowered = {name.lower(): value for name, value in params.items()}
         types = (lowered.get("includeitemtypes") or "Movie,Series").split(",")
+        fields = lowered.get("fields", "")
         matches = [
-            item(item_id) for item_id, fields in ITEMS.items()
-            if fields["Type"] in types
-            and lowered.get("parentid", fields["ParentId"]) == fields["ParentId"]
-            and lowered.get("searchterm", "").lower() in fields["Name"].lower()
+            item(item_id, fields) for item_id, row in ITEMS.items()
+            if row["Type"] in types
+            and lowered.get("parentid", row["ParentId"]) == row["ParentId"]
+            and lowered.get("searchterm", "").lower() in row["Name"].lower()
         ]
         start, limit = int(lowered.get("startindex", 0)), int(lowered.get("limit", 100))
+        limit = min(limit, self.page_size or limit)
         return httpx.Response(200, json={
             "Items": matches[start:start + limit], "TotalRecordCount": len(matches), "StartIndex": start,
         })
 
-    def one_item(self, item_id: str) -> httpx.Response:
+    def one_item(self, item_id: str, params: dict | None = None) -> httpx.Response:
+        if item_id in self.failing_items:
+            return httpx.Response(500)
         if item_id not in ITEMS:
             return httpx.Response(404)
-        return httpx.Response(200, json={**item(item_id), "MediaSources": [self.source(item_id)]})
+        fields = {name.lower(): value for name, value in (params or {}).items()}.get("fields", "")
+        return httpx.Response(200, json={**item(item_id, fields), "MediaSources": [self.source(item_id)]})
 
     def source(self, item_id: str) -> dict:
         return {

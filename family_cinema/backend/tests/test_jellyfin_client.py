@@ -5,10 +5,12 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from family_cinema.models import Attribution, EpisodeRef, ExternalIds, TitleDetail, TitleRef
 from family_cinema.providers.budget import ProviderBudget
 from family_cinema.providers.jellyfin import (
     JellyfinAddressError,
     JellyfinClient,
+    JellyfinItem,
     JellyfinQuickConnectDisabled,
     JellyfinQuickConnectExpired,
     JellyfinOutdated,
@@ -21,6 +23,8 @@ from family_cinema.providers.jellyfin import (
 )
 
 from jellyfin_fixture import (
+    COPY_MOVIE_ID, IMDB_ONLY_MOVIE_ID, ITEMS, LIBRARIES, LIBRARY_ID, MOVIE_ID, NEXT_EPISODE_ID, OTHER_LIBRARY_ID,
+    SERIES_ID,
     ORIGIN, PASSWORD, QUICK_CONNECT_CODE, QUICK_CONNECT_SECRET, SERVER_ID, TOKEN, USER_ID, USERNAME,
     JellyfinFixture,
 )
@@ -177,3 +181,104 @@ def test_client_version_matches_the_app_manifest():
     app_dir = Path(__file__).resolve().parents[2]
     config = yaml.safe_load((app_dir / "config.yaml").read_text())
     assert jellyfin.APP_VERSION == config["version"]
+
+
+SOURCE = "https://example.invalid/title"
+
+
+def detail(kind="movie", tmdb_id=42, title="Fixture Film", imdb_id="tt0000042", tvdb_id=None):
+    return TitleDetail(
+        ref=TitleRef(kind=kind, tmdb_id=tmdb_id), title=title, source_url=SOURCE, certifications={},
+        external_ids=ExternalIds(imdb_id=imdb_id, tvdb_id=tvdb_id),
+        attribution=Attribution(provider="tmdb", source_url=SOURCE, notice="TMDB"),
+    )
+
+
+def lookup(client, title, episode=None, candidates=()):
+    return client.lookup(ORIGIN, DEVICE, SecretStr(TOKEN), USER_ID, title, episode, candidates, ProviderBudget())
+
+
+def test_library_items_pages_and_maps_ids():
+    fixture, client = make()
+    fixture.page_size = 2
+    items = list(client.library_items(ORIGIN, DEVICE, SecretStr(TOKEN), USER_ID, ProviderBudget()))
+    wanted = {item_id for item_id, row in ITEMS.items() if row["Type"] in ("Movie", "Series")}
+    assert sorted(item.item_id for item in items) == sorted(wanted)
+    by_id = {item.item_id: item for item in items}
+    assert by_id[MOVIE_ID] == JellyfinItem(
+        MOVIE_ID, "movie", "Fixture Film", LIBRARIES[LIBRARY_ID], {"tmdb": "42", "imdb": "tt0000042"})
+    assert by_id[SERIES_ID].kind == "tv" and by_id[SERIES_ID].ids == {"tmdb": "9", "tvdb": "900"}
+    assert by_id[COPY_MOVIE_ID].library == LIBRARIES[OTHER_LIBRARY_ID]
+    listing = [params for _, path, params in fixture.calls if path == "/Items"]
+    assert len(listing) > 1
+    assert all(params["Fields"] == "ProviderIds,ParentId" and params["Limit"] == "500" for params in listing)
+    assert sum(1 for _, path, _ in fixture.calls if path == "/UserViews") == 1
+
+
+def test_lookup_matches_movie_by_tmdb_and_returns_both_copies():
+    fixture, client = make()
+    matches, incomplete = lookup(client, detail())
+    assert [(item.item_id, item.library) for item in matches] == [
+        (MOVIE_ID, LIBRARIES[LIBRARY_ID]), (COPY_MOVIE_ID, LIBRARIES[OTHER_LIBRARY_ID])]
+    assert incomplete is False
+    assert all(item.kind == "movie" for item in matches)
+    assert sum(1 for _, path, _ in fixture.calls if path == "/UserViews") == 1
+
+
+def test_lookup_matches_imdb_only_item_from_candidates():
+    _, client = make()
+    title = detail(tmdb_id=77, title="Unrelated Search", imdb_id="tt0000077")
+    assert lookup(client, title) == ([], False)
+    matches, incomplete = lookup(client, title, candidates=[IMDB_ONLY_MOVIE_ID])
+    assert [item.item_id for item in matches] == [IMDB_ONLY_MOVIE_ID] and incomplete is False
+
+
+def test_conflicting_ids_do_not_match():
+    _, client = make()
+    ITEMS[COPY_MOVIE_ID]["ProviderIds"] = {"Tmdb": "42", "Imdb": "tt9999999"}
+    try:
+        matches, _ = lookup(client, detail())
+    finally:
+        ITEMS[COPY_MOVIE_ID]["ProviderIds"] = {"Tmdb": "42", "Imdb": "tt0000042"}
+    assert [item.item_id for item in matches] == [MOVIE_ID]
+
+
+def test_lookup_finds_exact_episode():
+    _, client = make()
+    series = detail(kind="tv", tmdb_id=9, title="Fixture Show", imdb_id=None, tvdb_id=900)
+
+    def episode(number, season=1):
+        return EpisodeRef(series=TitleRef(kind="tv", tmdb_id=9), season=season, episode=number)
+
+    matches, incomplete = lookup(client, series, episode(2))
+    assert [(item.item_id, item.kind, item.season, item.episode) for item in matches] == [
+        (NEXT_EPISODE_ID, "episode", 1, 2)]
+    assert incomplete is False
+    assert lookup(client, series, episode(9)) == ([], False)
+    assert lookup(client, series, episode(1, season=2)) == ([], False)
+
+
+def test_failed_candidate_marks_incomplete():
+    fixture, client = make()
+    fixture.failing_items = {COPY_MOVIE_ID}
+    matches, incomplete = lookup(client, detail())
+    assert [item.item_id for item in matches] == [MOVIE_ID]
+    assert incomplete is True
+
+
+def test_lookup_ignores_candidate_ids_that_are_not_guids_and_asks_for_provider_ids():
+    fixture, client = make()
+    matches, _ = lookup(client, detail(), candidates=["../Users", "A" * 32, MOVIE_ID])
+    assert [item.item_id for item in matches] == [MOVIE_ID, COPY_MOVIE_ID]
+    paths = [path for _, path, _ in fixture.calls]
+    assert not any(".." in path or "Users" in path or "A" * 32 in path for path in paths)
+    for _, path, params in fixture.calls:
+        if path.startswith("/Items/"):
+            assert params["Fields"] == "ProviderIds,ParentId" and params["userId"] == USER_ID
+
+
+def test_lookup_reraises_a_revoked_token():
+    fixture, client = make()
+    fixture.revoked = True
+    with pytest.raises(JellyfinUnauthorized):
+        lookup(client, detail())
