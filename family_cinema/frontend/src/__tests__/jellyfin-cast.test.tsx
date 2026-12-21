@@ -83,3 +83,15 @@ it("shows a connection hint to admins when casting needs Jellyfin", async () => 
     && element.textContent === "Connect a Jellyfin server in Settings to cast from it.")).toBeTruthy();
   await waitFor(() => expect(screen.queryByRole("button", {name: "Cast movie"})).toBeNull());
 });
+
+it("numbers copies whose libraries share a name", async () => {
+  const third = "e".repeat(32);
+  openJellyfin(path => path === "jellyfin/title/movie/42"
+    ? {status: "found", matches: [match(first, "Movies"), match(second, "Movies"), match(third, "Movies")]} : undefined);
+  await chooseJellyfin();
+  const copies = within(await screen.findByLabelText("Jellyfin copy")).getAllByRole("option");
+  expect(copies.map(option => option.textContent)).toEqual(["Movies", "Movies (2)", "Movies (3)"]);
+  expect(screen.getAllByRole("link", {name: /^Open in Jellyfin/}).map(link => link.textContent)).toEqual([
+    "Open in Jellyfin · Movies", "Open in Jellyfin · Movies (2)", "Open in Jellyfin · Movies (3)",
+  ]);
+});

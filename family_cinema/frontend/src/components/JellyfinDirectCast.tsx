@@ -32,6 +32,16 @@ function isMatch(value: unknown): value is JellyfinMatch {
   return detailsTail.exec(url)?.[1] === item_id;
 }
 
+/** Each copy's library name, with " (2)", " (3)"… added when names repeat. */
+export function jellyfinCopyLabels(matches: JellyfinMatch[]): string[] {
+  const seen = new Map<string, number>();
+  return matches.map(({ library }) => {
+    const count = (seen.get(library) ?? 0) + 1;
+    seen.set(library, count);
+    return count > 1 ? `${library} (${count})` : library;
+  });
+}
+
 export function createJellyfinCache(profileScope: string) {
   const prefix = "family-cinema.jellyfin.v1." + JSON.stringify([appStoragePath(), profileScope]) + ".";
   const entries = new Map<string, JellyfinMatch[] | undefined>();
@@ -101,6 +111,7 @@ export default function JellyfinDirectCast({ media, matches, preferred, requireR
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
   const match = matches.find(item => item.url === selected) ?? matches[0];
+  const labels = jellyfinCopyLabels(matches);
   if (!match) return null;
   if (!canSelectItem) return <p className="hint">Choose a season and episode to cast from Jellyfin.</p>;
   if (access.loading) return <Loading label="Checking Jellyfin casting access…" />;
@@ -124,8 +135,8 @@ export default function JellyfinDirectCast({ media, matches, preferred, requireR
       {matches.length > 1 && <label>
         Jellyfin copy
         <select value={match.url} disabled={busy} onChange={event => setSelected(event.target.value)}>
-          {matches.map(copy => (
-            <option key={copy.url} value={copy.url}>{copy.library}</option>
+          {matches.map((copy, index) => (
+            <option key={copy.url} value={copy.url}>{labels[index]}</option>
           ))}
         </select>
       </label>}

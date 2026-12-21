@@ -101,7 +101,10 @@ function Controls({ initial }: { initial: JellyfinSettingsView }) {
       polling.current = true;
       try {
         const next = await call<JellyfinSettingsView>("PUT", "/quick-connect");
-        if (active) show(next);
+        if (active) {
+          setError("");
+          show(next);
+        }
       } catch (failure) {
         if (active) setError(errorText(failure));
       } finally {

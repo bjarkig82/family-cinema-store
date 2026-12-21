@@ -5,7 +5,7 @@ import { useResource } from "../api/useResource";
 import { External, Loading, Notice, safeLink } from "./ui";
 import { CastSelector } from "./CastSelector";
 import FlixtorDirectCast from "./FlixtorDirectCast";
-import JellyfinDirectCast, { type JellyfinMatch, type useJellyfinAvailability } from "./JellyfinDirectCast";
+import JellyfinDirectCast, { jellyfinCopyLabels, type JellyfinMatch, type useJellyfinAvailability } from "./JellyfinDirectCast";
 import PlexDirectCast, { type PlexMatch, type usePlexAvailability } from "./PlexDirectCast";
 import { refKey, titleOf, titlePath, type FlixtorLookup, type MediaRef, type ReceiverSelection, type TitleRef } from "../types";
 
@@ -159,6 +159,7 @@ function Listings({ lookup, fallback, flixtor, plex, plexLoading, jellyfin, jell
   const plexSelected = plex.length > 0 && selected === "plex";
   const canUseReceiver = regional?.can_use_receiver ?? regional?.can_manage ?? false;
   const jellyfinSelected = jellyfin.length > 0 && selected === "jellyfin";
+  const jellyfinLabels = jellyfinCopyLabels(jellyfin);
   const eligible = canUseReceiver && choices.length > 0 && !flixtorSelected && !plexSelected && !jellyfinSelected;
   const receivers = useResource<StreamingReceiver[]>(eligible ? "streaming/receivers" : null, 30000);
   const empty = !flixtor && plex.length === 0 && jellyfin.length === 0 && choices.length === 0;
@@ -225,9 +226,9 @@ function Listings({ lookup, fallback, flixtor, plex, plexLoading, jellyfin, jell
         </a>
       </p>)}
       {jellyfinSelected && <JellyfinDirectCast key={refKey(media)} media={media} matches={jellyfin} preferred={preferred} />}
-      {jellyfinSelected && jellyfin.map(match => <p key={match.url}>
+      {jellyfinSelected && jellyfin.map((match, index) => <p key={match.url}>
         <a href={match.url} target="_blank" rel="noopener noreferrer">
-          Open in Jellyfin{jellyfin.length > 1 && " · " + match.library}
+          Open in Jellyfin{jellyfin.length > 1 && " · " + jellyfinLabels[index]}
         </a>
       </p>)}
       {choice && lookup && regional && <OfferDetails key={lookup.region + ":" + choice.provider_id} choice={choice} lookup={lookup}

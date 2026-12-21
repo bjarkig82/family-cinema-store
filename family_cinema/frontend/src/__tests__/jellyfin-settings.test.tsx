@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, within } from "@testing-library/react";
+import { fireEvent, waitFor, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { mount, screen } from "./fixture";
 
@@ -212,3 +212,19 @@ it("keeps the check message when the check turns the account into a sign-in agai
   expect(jellyfin.getByText("Jellyfin needs you to sign in again.")).toBeTruthy();
   expect(jellyfin.getByRole("button", { name: "Sign in" })).toBeTruthy();
 });
+
+it("clears a Quick Connect poll error once a later poll succeeds", async () => {
+  let polls = 0;
+  mount("/settings", (url, init) => {
+    if (url === path + "/quick-connect" && init.method === "PUT")
+      return ++polls === 1
+        ? Response.json({ detail: "Family Cinema couldn't reach Jellyfin." }, { status: 503 })
+        : { ...disconnected, quick_connect_code: "123456" };
+    if (url === path) return { ...disconnected, quick_connect_code: "123456" };
+  });
+  const jellyfin = await card();
+  await jellyfin.findByText("123456");
+  expect((await jellyfin.findByRole("alert", {}, { timeout: 5000 })).textContent).toContain("couldn't reach Jellyfin");
+  await waitFor(() => expect(jellyfin.queryByRole("alert")).toBeNull(), { timeout: 5000 });
+  expect(polls).toBeGreaterThanOrEqual(2);
+}, 15000);
