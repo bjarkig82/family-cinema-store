@@ -498,9 +498,10 @@ class PlaybackService:
         await asyncio.gather(*(cast.refresh(self.ha) for cast in casts))
         return [cast.view for cast in casts if self._remote_casts.get(cast.receiver_id) is cast]
 
-    async def observe_plex_casts(self) -> None:
+    async def observe_relay_casts(self) -> None:
+        """Refresh casts that hold a Cast media relay lease, so one is revoked when its cast ends unwatched."""
         for receiver, cast in list(self._remote_casts.items()):
-            if cast.provider != "plex":
+            if cast.provider != "plex" and cast.revoke is None:
                 continue
             if cast.expired():
                 del self._remote_casts[receiver]

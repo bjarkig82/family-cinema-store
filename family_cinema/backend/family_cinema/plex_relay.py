@@ -29,6 +29,8 @@ LOGGER = logging.getLogger(__name__)
 
 
 RELAY_REQUIRED = "Subtitles need the Cast media relay. Ask an administrator to set it up."
+# Plex media and Flixtor subtitle playlists share one lease cap.
+TOO_MANY = "Too many Cast streams are active."
 
 
 class PlexRelayError(Exception):
@@ -122,8 +124,11 @@ class PlexRelay:
     async def monitor(self, playback):
         while True:
             await asyncio.sleep(4)
-            await self.revoke_invalid()
-            await playback.observe_plex_casts()
+            await self.monitor_step(playback)
+
+    async def monitor_step(self, playback):
+        await self.revoke_invalid()
+        await playback.observe_relay_casts()
 
     async def issue(self, source: PlexStream, native_player: bool, valid: Callable[[], bool]):
         if not self.origin or self.client is None:
@@ -142,7 +147,7 @@ class PlexRelay:
         except (httpx.HTTPError, ValueError):
             raise PlexRelayError("Could not reach Plex to prepare playback.") from None
         if len(self.leases) >= MAX_LEASES:
-            raise PlexRelayError("Too many Plex streams are active.")
+            raise PlexRelayError(TOO_MANY)
         capability = token_urlsafe(32)
         lease = Lease(source, size[1], valid, monotonic() + START_LEASE)
         self.leases[capability] = lease
@@ -161,7 +166,7 @@ class PlexRelay:
             if not lease.available():
                 self.leases.pop(key)
         if len(self.leases) >= MAX_LEASES:
-            raise PlexRelayError("Too many streams are active.")
+            raise PlexRelayError(TOO_MANY)
         capability = token_urlsafe(32)
         lease = PlaylistLease(master, subtitles, valid, monotonic() + START_LEASE)
         self.leases[capability] = lease

@@ -145,6 +145,8 @@ def subtitle_master(playlist: str, playlist_url: str, label: str) -> str:
 
 
 def subtitle_playlist(vtt_url: str, duration: float) -> str:
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError("Subtitle playlists need a finite positive duration")
     return "\n".join([
         "#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD",
         f"#EXT-X-TARGETDURATION:{math.ceil(duration)}", f"#EXTINF:{duration:.3f},", vtt_url, "#EXT-X-ENDLIST",

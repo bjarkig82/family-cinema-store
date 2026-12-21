@@ -75,6 +75,7 @@ class SubtitleChange(BaseModel):
 
 
 NO_SUBTITLES = "These subtitles are no longer offered. Choose again."
+SUBTITLES_UNSUPPORTED = "These subtitles can't be added to this stream. Cast without subtitles."
 
 
 def _imdb_id(request: Request, session, ref: TitleRef, *, deadline: float | None = None,
@@ -157,6 +158,11 @@ async def _resolve_media(request: Request, query: FlixtorCast):
                 if track is not None and relay.origin is None:
                     if not query.subtitles_optional:
                         raise HTTPException(409, RELAY_REQUIRED)
+                    track = None
+                if track is not None and stream.duration is None:
+                    # The subtitle playlist needs the video's length; Off still casts.
+                    if not query.subtitles_optional:
+                        raise HTTPException(409, SUBTITLES_UNSUPPORTED)
                     track = None
             return credentials.revision, stream, track
 

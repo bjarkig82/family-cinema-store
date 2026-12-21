@@ -1,10 +1,13 @@
 import asyncio
 import re
 
+import httpx
+from pydantic import SecretStr
 import pytest
 from fastapi.testclient import TestClient
 
 from family_cinema.plex_relay import PlexRelay, PlexRelayError
+from family_cinema.providers.plex import PlexStream
 from family_cinema.remote_media import HLS, RelayPlaylistMedia
 
 ORIGIN = "http://192.168.1.20:8100"
@@ -87,10 +90,23 @@ def test_relay_playlist_lease_activates_on_master_get_and_counts_toward_limit(mo
     assert lease.active
     monkeypatch.setattr("family_cinema.plex_relay.MAX_LEASES", 2)
     issue(relay)
-    with pytest.raises(PlexRelayError):
+    with pytest.raises(PlexRelayError, match="^Too many Cast streams are active\\.$"):
         issue(relay)
     relay.revoke_all()
     assert not relay.leases
+
+
+def test_subtitle_leases_count_toward_the_plex_limit_with_one_message(monkeypatch):
+    async def upstream(request):
+        return httpx.Response(206, headers={"Content-Range": "bytes 0-0/16"}, content=b"\0")
+
+    relay = PlexRelay(ORIGIN, transport=httpx.MockTransport(upstream))
+    source = PlexStream("http://192.168.1.30:32400/library/parts/1/file.mp4", "synthetic-client",
+                        SecretStr("synthetic-token"), "video/mp4")
+    monkeypatch.setattr("family_cinema.plex_relay.MAX_LEASES", 1)
+    issue(relay)
+    with pytest.raises(PlexRelayError, match="^Too many Cast streams are active\\.$"):
+        asyncio.run(relay.issue(source, False, lambda: True))
 
 
 def test_relay_playlist_media_validation():

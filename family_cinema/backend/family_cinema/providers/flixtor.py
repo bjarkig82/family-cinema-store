@@ -304,14 +304,14 @@ def _read_manifest(client: httpx.Client, url: str, deadline: float | None, *, re
 @dataclass(frozen=True)
 class ValidatedHls:
     playlist: str = field(repr=False)
-    duration: float
+    duration: float | None  # None when the video playlist gives no usable #EXTINF sum
 
 
 @dataclass(frozen=True)
 class FlixtorStream:
     media: RemoteMedia
     playlist: str = field(repr=False)
-    duration: float
+    duration: float | None
     captions: tuple[CaptionTrack, ...]
 
 
@@ -319,7 +319,8 @@ def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | No
                   require_cors: bool = True) -> ValidatedHls:
     """Bound playlists, reject encryption and approve every referenced host.
 
-    Returns the top-level playlist text and the total duration of the first media playlist read.
+    Returns the top-level playlist text and, best effort, the total duration of the video
+    media playlist. The duration only enables subtitles, so it never refuses a stream.
     """
     top: str | None = None
     duration: float | None = None
@@ -342,7 +343,7 @@ def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | No
         text = _read_manifest(client, url, deadline, require_cors=require_cors)
         if top is None:
             top = text
-        total = 0.0
+        total: float | None = 0.0
         variants: list[str] = []
         first_video: str | None = None
         expect_variant = False
@@ -359,11 +360,11 @@ def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | No
             if line.startswith("#"):
                 if upper.startswith("#EXT-X-ENDLIST"):
                     ended = True
-                if upper.startswith("#EXTINF:"):
+                if upper.startswith("#EXTINF:") and total is not None:
                     try:
                         total += extinf(line)
                     except ValueError:
-                        raise _FlixtorFailure("manifest_format") from None
+                        total = None
                 if upper.startswith("#EXT-X-SESSION-KEY:"):
                     raise _FlixtorFailure("manifest_encryption")
                 if upper.startswith(("#EXT-X-CONTENT-STEERING:", "#EXT-X-RENDITION-REPORT:")):
@@ -399,9 +400,9 @@ def _validate_hls(client: httpx.Client, media: RemoteMedia, deadline: float | No
             else:
                 duration = total
         pending.extend((variant, depth + 1) for variant in variants)
-    if top is None or duration is None or duration <= 0:
+    if top is None:
         raise _FlixtorFailure("manifest_format")
-    return ValidatedHls(top, duration)
+    return ValidatedHls(top, duration if duration is not None and duration > 0 else None)
 
 
 class FlixtorService:

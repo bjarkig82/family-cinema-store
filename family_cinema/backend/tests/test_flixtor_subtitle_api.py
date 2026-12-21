@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import threading
 
+import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
@@ -139,16 +140,52 @@ def test_a_busy_relay_never_blocks_an_optional_subtitle_resume(settings):
         client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"})
 
         async def busy(*args, **kwargs):
-            raise PlexRelayError("Too many streams are active.")
+            raise PlexRelayError("Too many Cast streams are active.")
 
         app.state.plex_relay.issue_playlists = busy
         refused = client.post("/api/flixtor/cast", json={**BODY, "subtitles": "English"}, headers=HEADERS)
-        assert refused.status_code == 409 and refused.json()["detail"] == "Too many streams are active."
+        assert refused.status_code == 409 and refused.json()["detail"] == "Too many Cast streams are active."
         assert ha.sent is False
         response = client.post("/api/flixtor/cast", headers=HEADERS,
                                json={**BODY, "subtitles": "English", "subtitles_optional": True})
         assert response.status_code == 200, response.text
         assert isinstance(ha.media, RemoteMedia)
+        assert client.get("/api/flixtor/now-playing").json()[0]["subtitles"]["active"] is None
+
+
+NO_DURATION = [
+    "#EXTM3U\n#EXTINF:0,\na.ts\n#EXT-X-ENDLIST\n",
+    "#EXTM3U\n#EXTINF:not-a-number,\na.ts\n#EXT-X-ENDLIST\n",
+]
+
+
+@pytest.mark.parametrize("master", NO_DURATION, ids=["zero", "malformed"])
+def test_stream_without_a_positive_video_duration_casts_only_without_subtitles(settings, master):
+    feed = PlaybackFeed()
+    feed.master = master
+    app, ha = build(settings, feed=feed)
+    with TestClient(app) as client:
+        client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"})
+        refused = client.post("/api/flixtor/cast", json={**BODY, "subtitles": "English"}, headers=HEADERS)
+        assert refused.status_code == 409
+        assert refused.json()["detail"] == "These subtitles can't be added to this stream. Cast without subtitles."
+        assert ha.sent is False and not app.state.plex_relay.leases
+        off = client.post("/api/flixtor/cast", json=BODY, headers=HEADERS)
+        assert off.status_code == 200, off.text
+        assert isinstance(ha.media, RemoteMedia) and ha.media.url == MEDIA_URL
+
+
+def test_optional_subtitles_without_a_stream_duration_fall_back_to_off(settings):
+    feed = PlaybackFeed()
+    feed.master = NO_DURATION[1]
+    app, ha = build(settings, feed=feed)
+    with TestClient(app) as client:
+        client.put("/api/settings/provider-keys/tmdb", json={"key": "fixture-token"})
+        response = client.post("/api/flixtor/cast", headers=HEADERS,
+                               json={**BODY, "subtitles": "English", "subtitles_optional": True})
+        assert response.status_code == 200, response.text
+        assert isinstance(ha.media, RemoteMedia) and ha.media.url == MEDIA_URL
+        assert not app.state.plex_relay.leases
         assert client.get("/api/flixtor/now-playing").json()[0]["subtitles"]["active"] is None
 
 
@@ -230,6 +267,24 @@ def test_turning_subtitles_off_uses_the_direct_stream(settings):
         assert client.get("/api/flixtor/now-playing").json()[0]["subtitles"]["active"] is None
         with TestClient(app.state.plex_relay.app) as relay:
             assert relay.get(first.removeprefix(RELAY)).status_code == 404
+
+
+@pytest.mark.parametrize("after", [{"status": "idle"}, playing("other-media", 5)], ids=["idle", "other"])
+def test_monitor_revokes_the_lease_when_an_unwatched_cast_ends(settings, monkeypatch, after):
+    monkeypatch.setattr("family_cinema.remote_cast.OBSERVATION_INTERVAL", 0)
+    app, fixture = receiver_app(settings)
+    with TestClient(app) as client:
+        relay_app = app.state.plex_relay
+        cast_english(client)
+        first, = played(fixture)
+        with TestClient(relay_app.app) as relay:
+            fixture.states[0] = state(**playing(first, 600))
+            client.portal.call(relay_app.monitor_step, app.state.playback_service)
+            assert relay.get(first.removeprefix(RELAY)).status_code == 200
+            fixture.states[0] = state(**after)
+            client.portal.call(relay_app.monitor_step, app.state.playback_service)
+            assert relay.get(first.removeprefix(RELAY)).status_code == 404
+        assert not relay_app.leases
 
 
 def test_change_before_playback_starts_keeps_the_resume_point(settings):

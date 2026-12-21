@@ -302,16 +302,27 @@ def test_duration_of_a_media_playlist_file_is_its_own_sum():
     assert cast(feed).duration == 5.5
 
 
-@pytest.mark.parametrize("kind", ["zero", "audio_only"])
-def test_stream_without_a_positive_video_duration_is_rejected(kind, caplog):
+@pytest.mark.parametrize("kind", ["zero", "audio_only", "malformed"])
+def test_stream_without_a_positive_video_duration_still_resolves_without_one(kind, caplog):
+    """Off casts never depended on #EXTINF, so a missing duration only rules out subtitles."""
     feed = AudioFeed()
     if kind == "zero":
         feed.master = "#EXTM3U\n#EXTINF:0,\na.ts\n#EXT-X-ENDLIST\n"
+    elif kind == "malformed":
+        feed.master = "#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:soon,\nb.ts\n#EXT-X-ENDLIST\n"
     else:
         feed.master = '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="x",URI="audio"\n'
     with caplog.at_level(logging.WARNING):
-        assert cast(feed) is None
-    assert "reason=manifest_format" in caplog.text
+        stream = cast(feed)
+    assert stream is not None and stream.media.url == MEDIA_URL
+    assert stream.duration is None
+    assert "reason=" not in caplog.text
+
+
+@pytest.mark.parametrize("duration", [0, -1, float("nan"), float("inf")])
+def test_subtitle_playlist_needs_a_finite_positive_duration(duration):
+    with pytest.raises(ValueError):
+        subtitle_playlist(VTT, duration)
 
 
 def test_caption_choices_for_an_episode_use_the_episode_player():
