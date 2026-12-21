@@ -120,6 +120,8 @@ async function mockApi(page: Page, admin = true) {
         body = { enabled: false, email: null, password_saved: false, status: "disabled", last_successful_connection_at: null, can_manage: true };
       else if (endpoint === "settings/plex")
         body = { status: "disconnected", can_manage: true, authorization_url: null };
+      else if (endpoint === "settings/jellyfin")
+        body = { status: "disconnected", can_manage: true };
       else if (endpoint === "settings/imdb-cache")
         body = { enabled: false, status: "disabled", rows: 0, can_manage: true };
       else if (endpoint === "settings/providers")
@@ -244,7 +246,7 @@ async function mockApi(page: Page, admin = true) {
       ];
     else if (endpoint.startsWith("flixtor/title/"))
       body = { status: "not_configured", url: null };
-    else if (endpoint.startsWith("plex/title/"))
+    else if (endpoint.startsWith("plex/title/") || endpoint.startsWith("jellyfin/title/"))
       body = { status: "disconnected", matches: [] };
     else if (endpoint === "playback" || endpoint === "retention/preview")
       body = [];

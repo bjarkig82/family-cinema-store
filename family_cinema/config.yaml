@@ -1,5 +1,5 @@
 name: Family Cinema
-version: "0.12.0"
+version: "0.13.0"
 slug: family_cinema
 description: Household movie and series discovery and authorized local media companion
 url: https://github.com/bjarkig82/family-cinema-store
@@ -20,7 +20,7 @@ homeassistant_api: true
 ports:
   8100/tcp: 8100
 ports_description:
-  8100/tcp: "Cast media relay (local network: Plex casting and Flixtor subtitles)"
+  8100/tcp: "Cast media relay (local network: Plex and Jellyfin casting and Flixtor subtitles)"
 map:
   - type: media
     read_only: false

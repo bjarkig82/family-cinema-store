@@ -109,11 +109,11 @@ def is_encrypted(url: str) -> bool:
     return urlsplit(url).scheme == "https"
 
 
-# The supported-releases list could not be fetched when this was written, so this is the
-# default from the plan. Check https://jellyfin.org/docs/general/administration/ before release.
+# Could not be confirmed against Jellyfin's own supported-releases information (none is
+# published as a list), so this is the plan's default: 10.10 is the oldest line known to work.
 MINIMUM_VERSION = (10, 10, 0)
 # Informational only (sent in the Authorization header); keep in step with config.yaml.
-APP_VERSION = "0.12.0"
+APP_VERSION = "0.13.0"
 DEVICE_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 QUICK_CONNECT_SECONDS = 600

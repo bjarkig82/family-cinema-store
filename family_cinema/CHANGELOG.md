@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.0
+
+- Connect a Jellyfin server under **Settings → Jellyfin server** with a username and password, or with **Use Quick Connect**. Plain `http://` works only for addresses on your local network; anything else needs `https://`. **Settings** shows **Not encrypted (local network)** for an `http://` connection.
+- Choose **Watch on TV → Jellyfin** to see a matched movie, series or episode. **Open in Jellyfin** opens it in Jellyfin Web, and the optional **Address for browsers** sets the address those links use.
+- Discover shows which titles your Jellyfin libraries have, after the next library refresh.
+- Cast Jellyfin movies and episodes to a TV through the **Cast media relay**. When the TV can't play the file as it is, Jellyfin converts it, which uses your Jellyfin server's processor.
+- **Now Playing**, **Up next**, auto-play and **Watch history** work for Jellyfin as they do for Plex.
+- Signing in with a Jellyfin administrator account works, but **Settings** warns that a regular user is safer.
+- Upgrade note: startup applies database migrations for the Jellyfin tables. Take your usual cold backup first; rolling back needs that backup.
+
 ## 0.12.0
 
 - Install Family Cinema on 64-bit ARM systems (`aarch64`), such as a Raspberry Pi 4 or 5 running 64-bit Home Assistant OS, as well as on 64-bit Intel and AMD systems. Home Assistant builds the app on the device, so the first installation takes longer on a Raspberry Pi.

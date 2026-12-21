@@ -5,6 +5,7 @@ from itertools import count
 import json
 import os
 from pathlib import Path
+import socket
 from tempfile import TemporaryDirectory
 import sys
 from types import SimpleNamespace
@@ -26,6 +27,8 @@ from family_cinema.main import create_app
 from family_cinema.settings import Settings, store_provider_key
 from test_catalogue import fixture
 from test_ha import FEATURES, state
+from jellyfin_app import store_titles as store_jellyfin_titles
+from jellyfin_fixture import JellyfinFixture
 from test_flixtor_lookup import EMAIL, PASSWORD
 from test_flixtor_playback import MEDIA_URL, PlaybackFeed
 from test_flixtor_episode_playback import EpisodeFeed
@@ -313,6 +316,24 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     plex.state.supervisor_version.supported = True
     plex.state.supervisor_version.expires = float("inf")
 
+    jellyfin_receiver = FlixtorReceiver()
+    jellyfin_receiver.states[0] = state()
+
+    def resolve_jellyfin(host, port, *args, **kwargs):
+        # Only the fixture name resolves, and only to a local network address.
+        if host != "jellyfin.fixture.home":
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.10", port))]
+
+    jellyfin = create_app(Settings(
+        data_dir=root / "jellyfin-data", static_dir=embedded.state.settings.static_dir,
+        media_root=root / "jellyfin-media" / "family_cinema", plex_cast_url="http://127.0.0.1:8100",
+    ), jellyfin_transport=httpx.MockTransport(JellyfinFixture()), jellyfin_resolve=resolve_jellyfin,
+       screenwise_transport=no_screenwise(), ha_adapter=jellyfin_receiver.adapter(), plex_relay_port=None,
+       tmdb_transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"id": 42, "results": {}})))
+    jellyfin.state.supervisor_version.supported = True
+    jellyfin.state.supervisor_version.expires = float("inf")
+
     @asynccontextmanager
     async def lifespan(_app):
         async with (
@@ -330,6 +351,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
             destination.router.lifespan_context(destination),
             profiles.router.lifespan_context(profiles),
             plex.router.lifespan_context(plex),
+            jellyfin.router.lifespan_context(jellyfin),
         ):
             # Only these dedicated temporary directories are fixture mounts.
             with (patch("family_cinema.storage.is_media_mount",
@@ -348,7 +370,10 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
                     store_provider_key(session, "tmdb", SecretStr("fixture-token"))
                 with plex.state.session_factory() as session:
                     store_provider_key(session, "tmdb", SecretStr("fixture-token"))
+                with jellyfin.state.session_factory() as session:
+                    store_provider_key(session, "tmdb", SecretStr("fixture-token"))
                 store_plex_titles(plex)
+                store_jellyfin_titles(jellyfin)
                 yield
 
     app = FastAPI(lifespan=lifespan)
@@ -398,5 +423,6 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     app.mount("/api/hassio_ingress/profile-child", simulated_ingress(profiles, identity_headers(child_id, admin=False)))
     app.mount("/api/hassio_ingress/plex-admin", simulated_ingress(plex, identity_headers()))
     app.mount("/api/hassio_ingress/plex-viewer", simulated_ingress(plex, identity_headers(VIEWER_ID, admin=False)))
+    app.mount("/api/hassio_ingress/jellyfin-admin", simulated_ingress(jellyfin, identity_headers()))
     uvicorn.run(app, host=os.environ.get("FAMILY_CINEMA_FIXTURE_HOST", "127.0.0.1"),
                 port=8177, proxy_headers=False)
