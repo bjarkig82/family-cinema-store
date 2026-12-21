@@ -60,6 +60,13 @@ EPISODE_IDS = [EPISODE_ID, NEXT_EPISODE_ID]
 LIBRARIES = {LIBRARY_ID: "Fixture Movies", OTHER_LIBRARY_ID: "Fixture Family Movies"}
 
 
+def streamed(status: int, content: bytes, headers: dict) -> httpx.Response:
+    """A body the caller can stream; MockTransport would pre-read a `content=` body, and the
+    Cast media relay streams media with `aiter_raw()`."""
+    return httpx.Response(status, stream=httpx.ByteStream(content),
+                          headers={**headers, "Content-Length": str(len(content))})
+
+
 def item(item_id: str, fields: str | None = None) -> dict:
     """An item as the server returns it. Pass `fields` (the request's Fields value) to model
     Jellyfin leaving ProviderIds out unless the caller asked for it; None keeps everything."""
@@ -243,12 +250,12 @@ class JellyfinFixture:
         headers = {"Content-Type": "video/x-matroska", "Accept-Ranges": "bytes"}
         wanted = request.headers.get("range", "")
         if not wanted.startswith("bytes="):
-            return httpx.Response(200, content=STREAM_BYTES, headers=headers)
+            return streamed(200, STREAM_BYTES, headers)
         first, _, last = wanted[len("bytes="):].partition("-")
         start = int(first)
         end = min(int(last) if last else len(STREAM_BYTES) - 1, len(STREAM_BYTES) - 1)
         headers["Content-Range"] = f"bytes {start}-{end}/{len(STREAM_BYTES)}"
-        return httpx.Response(206, content=STREAM_BYTES[start:end + 1], headers=headers)
+        return streamed(206, STREAM_BYTES[start:end + 1], headers)
 
     def hls(self, item_id: str, rest: list[str]) -> httpx.Response:
         """Playlists and segments carry ApiKey in their relative URIs, as real Jellyfin does."""
@@ -274,7 +281,5 @@ class JellyfinFixture:
             )
             return httpx.Response(200, text=text, headers=mpegurl)
         if len(rest) == 3 and rest[:2] == ["hls1", "main"] and rest[2].endswith(".ts"):
-            return httpx.Response(200, content=SEGMENT_BYTES + rest[2].encode(), headers={
-                "Content-Type": "video/mp2t",
-            })
+            return streamed(200, SEGMENT_BYTES + rest[2].encode(), {"Content-Type": "video/mp2t"})
         raise AssertionError(f"Unexpected Jellyfin stream request: /videos/{item_id}/{'/'.join(rest)}")

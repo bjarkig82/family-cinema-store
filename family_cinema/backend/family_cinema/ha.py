@@ -20,7 +20,7 @@ from .ha_streaming import ENTITY, StreamingReceiver, registered_players, registe
 from .ha_transport import (HACommandUncertain, HAError, REST_TIMEOUT, WS, WS_SEND_TIMEOUT,
                            SupervisorWebSocketConnect, discovery_deadline, supervisor_websocket)
 from .models import Receiver
-from .remote_media import PlexRelayMedia, RelayPlaylistMedia, RemoteCastIdentity, RemoteMedia
+from .remote_media import PlexRelayMedia, RelayHlsMedia, RelayPlaylistMedia, RemoteCastIdentity, RemoteMedia
 from .storage import SELECTION_PATH
 from .streaming import LaunchTarget, valid_target
 
@@ -286,7 +286,7 @@ class HAAdapter:
         if not isinstance(result, list):
             raise HACommandUncertain('Home Assistant command outcome unknown')
 
-    async def play_remote_media(self, receiver_id: str, registry_id: str, media: RemoteMedia | PlexRelayMedia | RelayPlaylistMedia, *,
+    async def play_remote_media(self, receiver_id: str, registry_id: str, media: RemoteMedia | PlexRelayMedia | RelayPlaylistMedia | RelayHlsMedia, *,
                                 allow_active: bool = False,
                                 before_send: Callable[[], None] | None = None) -> datetime:
         """Dispatch one backend-resolved URL without creating a managed session.
@@ -294,7 +294,7 @@ class HAAdapter:
         A service acknowledgement only means that Core accepted the request. It
         is not evidence that the receiver fetched, decoded or played the media.
         """
-        if not isinstance(media, (RemoteMedia, PlexRelayMedia, RelayPlaylistMedia)):
+        if not isinstance(media, (RemoteMedia, PlexRelayMedia, RelayPlaylistMedia, RelayHlsMedia)):
             raise HAError('Unsupported remote media target')
         try:
             media.validate()

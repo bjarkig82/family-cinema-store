@@ -1,4 +1,7 @@
-"""Serve one authorized Plex item over a short-lived LAN media capability."""
+"""Serve authorized Plex and Jellyfin media over short-lived LAN media capabilities.
+
+Upstream credentials stay here: receivers only ever see relay URLs.
+"""
 import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -8,16 +11,19 @@ from secrets import token_urlsafe
 import socket
 from time import monotonic
 from typing import Awaitable, Callable
+from urllib.parse import urljoin, urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import StreamingResponse
 import httpx
 from uvicorn import Config, Server
 
+from .providers.jellyfin import (JellyfinAddressError, JellyfinHls, JellyfinStream, require_allowed, same_server,
+                                 without_secret_params)
 from .providers.plex import PlexStream
 from .providers.private_http import private_http
 from .relay_discovery import UNAVAILABLE, RelayProbe, RelayProblem
-from .remote_media import PlexRelayMedia, RelayPlaylistMedia, plex_relay_origin
+from .remote_media import PlexRelayMedia, RelayHlsMedia, RelayPlaylistMedia, plex_relay_origin
 
 
 CAST_PORT = 8100
@@ -33,8 +39,21 @@ LOGGER = logging.getLogger(__name__)
 
 
 RELAY_REQUIRED = "Subtitles need the Cast media relay. Ask an administrator to set it up."
-# Plex media and Flixtor subtitle playlists share one lease cap.
+CONFIGURE = "Configure the Cast media relay in the Home Assistant app settings."
+PLEX_UNSUPPORTED = "Plex could not start a seekable direct stream. Use Open in Plex."
+# Plex and Jellyfin media and Flixtor subtitle playlists share one lease cap.
 TOO_MANY = "Too many Cast streams are active."
+
+# Proxied Jellyfin HLS: how much of an upstream playlist is read, and how many URIs one lease maps.
+MAX_PLAYLIST_BYTES = 1024 * 1024
+MAX_HLS_PATHS = 50_000
+HLS_NAME = re.compile(r"main\.m3u8|p([0-9]{1,5})\.m3u8|s([0-9]{1,5})\.(ts|mp4|m4s|aac|vtt)")
+SEGMENT_TYPES = {"ts": "video/mp2t", "mp4": "video/mp4", "m4s": "video/iso.segment", "aac": "audio/aac",
+                 "vtt": "text/vtt"}
+URI_ATTRIBUTE = re.compile(r'URI="([^"]*)"')
+# Tags whose URI attribute names a playlist rather than a segment.
+PLAYLIST_TAGS = ("#EXT-X-MEDIA:", "#EXT-X-I-FRAME-STREAM-INF:")
+MPEGURL = "application/vnd.apple.mpegurl"
 
 
 class PlexRelayError(Exception):
@@ -50,7 +69,7 @@ class MediaServer(Server):
 
 @dataclass
 class Lease:
-    source: PlexStream = field(repr=False)
+    source: PlexStream | JellyfinStream = field(repr=False)
     size: str
     valid: Callable[[], bool] = field(repr=False)
     expires: float
@@ -78,6 +97,120 @@ class PlaylistLease:
 PLAYLISTS = ("master.m3u8", "subtitles.m3u8")
 
 
+class _PathsFull(Exception):
+    pass
+
+
+@dataclass
+class HlsProxyLease:
+    """A converted Jellyfin stream; on_end runs once whenever the lease leaves the relay."""
+    source: JellyfinHls = field(repr=False)
+    valid: Callable[[], bool] = field(repr=False)
+    expires: float
+    on_end: Callable[[], None] = field(repr=False)
+    # Upstream absolute URLs by served number, "" for a dropped URI; names[n] is what the relay serves.
+    paths: list[str] = field(default_factory=list, repr=False)
+    active: bool = False
+    revoked: bool = False
+    ended: bool = False
+    names: list[str] = field(default_factory=list, repr=False)
+    known: dict[str, int] = field(default_factory=dict, repr=False)
+    requests: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(4))
+
+    def available(self):
+        return not self.revoked and monotonic() < self.expires
+
+    def allows(self, url: str) -> bool:
+        """Same scheme, host and port as the master playlist, and no token anywhere in the URL."""
+        return (bool(url) and same_server(self.source.url, url)
+                and self.source.token.get_secret_value() not in url)
+
+    def name_for(self, uri: str, base: str, playlist: bool) -> str:
+        """The relay name for an upstream URI, reusing the number of a URI seen before."""
+        try:
+            resolved = without_secret_params(urljoin(base, uri.strip()))
+            path = urlsplit(resolved).path
+        except ValueError:
+            resolved, path = uri, ""
+        last = path.rsplit("/", 1)[-1]
+        extension = last.rsplit(".", 1)[-1].lower() if "." in last else ""
+        if playlist or extension == "m3u8":
+            kind = "m3u8"
+        elif extension in SEGMENT_TYPES:
+            kind = extension
+        else:
+            kind = None  # a type the relay doesn't serve, such as a key file
+        key = f"{kind} {resolved}"
+        if key not in self.known:
+            if len(self.paths) >= MAX_HLS_PATHS:
+                raise _PathsFull
+            number = self.known[key] = len(self.paths)
+            self.paths.append(resolved if kind and self.allows(resolved) else "")
+            self.names.append(f"p{number}.m3u8" if kind == "m3u8" else f"s{number}.{kind or 'ts'}")
+        return self.names[self.known[key]]
+
+    def leaks(self, line: str) -> bool:
+        lowered = line.lower()
+        secrets = ("://", "apikey", "api_key", self.source.token.get_secret_value().lower())
+        # The host as a whole name, so a server called "media" doesn't drop #EXT-X-MEDIA lines.
+        host = (urlsplit(self.source.url).hostname or "").lower()
+        return (any(secret in lowered for secret in secrets) or not host
+                or re.search(rf"(?<![a-z0-9.-]){re.escape(host)}(?![a-z0-9-])", lowered) is not None)
+
+    def rewrite(self, text: str, base: str) -> str | None:
+        """Every URI becomes a relay name; tag lines that could still reveal the server are dropped."""
+        lines, playlist_next = [], False
+        try:
+            for line in text.splitlines():
+                line = line.strip()
+                if not line.startswith("#"):
+                    if line:
+                        line = self.name_for(line, base, playlist_next)
+                        playlist_next = False
+                    lines.append(line)
+                    continue
+                playlist = line.startswith(PLAYLIST_TAGS)
+                line = URI_ATTRIBUTE.sub(lambda found: f'URI="{self.name_for(found[1], base, playlist)}"', line)
+                playlist_next = playlist_next or line.startswith("#EXT-X-STREAM-INF:")
+                if not self.leaks(line):
+                    lines.append(line)
+        except _PathsFull:
+            return None
+        return "\n".join(lines) + "\n"
+
+
+def _params(source: PlexStream | JellyfinStream) -> dict | None:
+    # httpx replaces the URL's own query with an empty params dict, so pass None instead.
+    return source.params() or None
+
+
+def _end(lease: Lease | PlaylistLease | HlsProxyLease):
+    lease.revoked = True
+    if isinstance(lease, HlsProxyLease) and not lease.ended:
+        lease.ended = True
+        try:
+            lease.on_end()
+        except Exception:
+            LOGGER.warning("Could not stop a Jellyfin conversion")
+
+
+async def _pipe(lease: Lease | HlsProxyLease, upstream: httpx.Response):
+    """Relay an upstream body while the lease lasts, then free its request slot."""
+    try:
+        with private_http():
+            async for chunk in upstream.aiter_raw():
+                if not lease.available():
+                    break
+                yield chunk
+    except httpx.HTTPError:
+        pass
+    finally:
+        try:
+            await upstream.aclose()
+        finally:
+            lease.requests.release()
+
+
 class PlexRelay:
     """The LAN relay. Its origin is the plex_cast_url override, else detected and rechecked."""
 
@@ -91,10 +224,13 @@ class PlexRelay:
         self.lock = asyncio.Lock()
         self.client = httpx.AsyncClient(transport=transport, follow_redirects=False, trust_env=False,
                                         timeout=httpx.Timeout(12, connect=4))
+        # Checks that a plain-http Jellyfin host is still local before every upstream fetch.
+        self.jellyfin_resolve: Callable = socket.getaddrinfo
         self.app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
         self.app.add_api_route("/plex-media/{capability}", self.stream, methods=["GET", "HEAD", "OPTIONS"])
         self.app.add_api_route("/cast-hls/{capability}/{name}", self.playlist, methods=["GET", "HEAD", "OPTIONS"])
-        self.leases: dict[str, Lease | PlaylistLease] = {}
+        self.app.add_api_route("/relay-hls/{capability}/{name}", self.hls, methods=["GET", "HEAD", "OPTIONS"])
+        self.leases: dict[str, Lease | PlaylistLease | HlsProxyLease] = {}
         self.server: Server | None = None
         self.task: asyncio.Task | None = None
         self.listener: socket.socket | None = None
@@ -152,15 +288,29 @@ class PlexRelay:
         await self.client.aclose()
 
     def revoke_all(self):
-        for lease in self.leases.values():
-            lease.revoked = True
+        leases = list(self.leases.values())
         self.leases.clear()
+        for lease in leases:
+            _end(lease)
 
     async def revoke_invalid(self):
         for key, lease in list(self.leases.items()):
             if not lease.available() or not await asyncio.to_thread(lease.valid):
-                lease.revoked = True
-                self.leases.pop(key, None)
+                self._remove(key, lease)
+
+    def _remove(self, capability: str, lease: Lease | PlaylistLease | HlsProxyLease):
+        if self.leases.get(capability) is lease:
+            del self.leases[capability]
+        _end(lease)
+
+    def _prune(self):
+        for key, lease in list(self.leases.items()):
+            if not lease.available():
+                self._remove(key, lease)
+
+    async def _require_allowed(self, url: str):
+        """Raise JellyfinAddressError (a ValueError) unless the Jellyfin address may be contacted."""
+        await asyncio.to_thread(require_allowed, url, self.jellyfin_resolve)
 
     async def monitor(self, playback):
         while True:
@@ -171,22 +321,27 @@ class PlexRelay:
         await self.revoke_invalid()
         await playback.observe_relay_casts()
 
-    async def issue(self, source: PlexStream, native_player: bool, valid: Callable[[], bool]):
+    async def issue(self, source: PlexStream | JellyfinStream, native_player: bool, valid: Callable[[], bool],
+                    unsupported_message: str = PLEX_UNSUPPORTED):
         if not self.origin:
-            raise PlexRelayError("Configure the Cast media relay in the Home Assistant app settings.")
-        for key, lease in list(self.leases.items()):
-            if not lease.available():
-                self.leases.pop(key)
+            raise PlexRelayError(CONFIGURE)
+        self._prune()
+        jellyfin = isinstance(source, JellyfinStream)
+        unreachable = f"Could not reach {'Jellyfin' if jellyfin else 'Plex'} to prepare playback."
         try:
+            if jellyfin:
+                await self._require_allowed(source.url)
             with private_http():
-                async with self.client.stream("GET", source.url, params={"download": 0}, headers={
+                async with self.client.stream("GET", source.url, params=_params(source), headers={
                     **source.headers(), "Range": "bytes=0-0", "Accept-Encoding": "identity",
                 }) as upstream:
                     size = SIZE.fullmatch(upstream.headers.get("Content-Range", ""))
                     if upstream.status_code != 206 or not size:
-                        raise PlexRelayError("Plex could not start a seekable direct stream. Use Open in Plex.")
+                        raise PlexRelayError(unsupported_message)
+        except JellyfinAddressError as error:
+            raise PlexRelayError(str(error)) from None
         except (httpx.HTTPError, ValueError):
-            raise PlexRelayError("Could not reach Plex to prepare playback.") from None
+            raise PlexRelayError(unreachable) from None
         if len(self.leases) >= MAX_LEASES:
             raise PlexRelayError(TOO_MANY)
         capability = token_urlsafe(32)
@@ -194,8 +349,7 @@ class PlexRelay:
         self.leases[capability] = lease
 
         def revoke():
-            lease.revoked = True
-            self.leases.pop(capability, None)
+            self._remove(capability, lease)
 
         return PlexRelayMedia(f"{self.origin}/plex-media/{capability}", source.mime, native_player), revoke
 
@@ -203,9 +357,7 @@ class PlexRelay:
                               valid: Callable[[], bool]):
         if not self.origin:
             raise PlexRelayError(RELAY_REQUIRED)
-        for key, lease in list(self.leases.items()):
-            if not lease.available():
-                self.leases.pop(key)
+        self._prune()
         if len(self.leases) >= MAX_LEASES:
             raise PlexRelayError(TOO_MANY)
         capability = token_urlsafe(32)
@@ -213,10 +365,26 @@ class PlexRelay:
         self.leases[capability] = lease
 
         def revoke():
-            lease.revoked = True
-            self.leases.pop(capability, None)
+            self._remove(capability, lease)
 
         return RelayPlaylistMedia(f"{self.origin}/cast-hls/{capability}/master.m3u8", native_player), revoke
+
+    async def issue_hls(self, source: JellyfinHls, native_player: bool, valid: Callable[[], bool],
+                        on_end: Callable[[], None]) -> tuple[RelayHlsMedia, Callable[[], None]]:
+        """Proxy a converted Jellyfin stream; on_end runs once when the lease ends, however it ends."""
+        if not self.origin:
+            raise PlexRelayError(CONFIGURE)
+        self._prune()
+        if len(self.leases) >= MAX_LEASES:
+            raise PlexRelayError(TOO_MANY)
+        capability = token_urlsafe(32)
+        lease = HlsProxyLease(source, valid, monotonic() + START_LEASE, on_end)
+        self.leases[capability] = lease
+
+        def revoke():
+            self._remove(capability, lease)
+
+        return RelayHlsMedia(f"{self.origin}/relay-hls/{capability}/main.m3u8", native_player), revoke
 
     async def playlist(self, capability: str, name: str, request: Request):
         lease = self.leases.get(capability)
@@ -270,6 +438,11 @@ class PlexRelay:
         byte_range = request.headers.get("Range")
         if byte_range and not BYTE_RANGE.fullmatch(byte_range):
             return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{lease.size}"})
+        if isinstance(lease.source, JellyfinStream):
+            try:
+                await self._require_allowed(lease.source.url)
+            except ValueError:
+                return Response(status_code=502, headers=headers)
         if lease.requests.locked():
             return Response(status_code=429, headers=headers)
         await lease.requests.acquire()
@@ -279,7 +452,7 @@ class PlexRelay:
         try:
             with private_http():
                 upstream = await self.client.send(self.client.build_request(
-                    "GET", lease.source.url, params={"download": 0}, headers=upstream_headers,
+                    "GET", lease.source.url, params=_params(lease.source), headers=upstream_headers,
                 ), stream=True)
         except (httpx.HTTPError, ValueError):
             lease.requests.release()
@@ -302,20 +475,104 @@ class PlexRelay:
         if not lease.active:
             lease.active = True
             lease.expires = monotonic() + ACTIVE_LEASE
+        return StreamingResponse(_pipe(lease, upstream), status_code=upstream.status_code, headers=headers)
 
-        async def body():
-            try:
-                with private_http():
-                    async for chunk in upstream.aiter_raw():
-                        if not lease.available():
-                            break
-                        yield chunk
-            except httpx.HTTPError:
-                pass
-            finally:
-                try:
-                    await upstream.aclose()
-                finally:
-                    lease.requests.release()
+    async def hls(self, capability: str, name: str, request: Request):
+        lease = self.leases.get(capability)
+        headers = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Expose-Headers": "Accept-Ranges, Content-Length, Content-Range",
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        }
+        found = HLS_NAME.fullmatch(name)
+        if (not found or request.url.query or not isinstance(lease, HlsProxyLease)
+                or not lease.available() or not await asyncio.to_thread(lease.valid)):
+            return Response(status_code=404, headers=headers)
+        if name == "main.m3u8":
+            upstream = lease.source.url
+        else:
+            number = int(found[1] or found[2])
+            if number >= len(lease.names) or lease.names[number] != name:
+                return Response(status_code=404, headers=headers)
+            upstream = lease.paths[number]
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers={
+                **headers, "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+                "Access-Control-Allow-Headers": "Range",
+                "Access-Control-Allow-Private-Network": "true",
+            })
+        if not await self._upstream_allowed(lease, upstream):
+            return Response(status_code=502, headers=headers)
+        if found[3] is None:
+            return await self._hls_playlist(lease, upstream, name == "main.m3u8", request, headers)
+        return await self._hls_segment(lease, upstream, found[3], request, headers)
 
-        return StreamingResponse(body(), status_code=upstream.status_code, headers=headers)
+    async def _upstream_allowed(self, lease: HlsProxyLease, url: str) -> bool:
+        if not lease.allows(url):
+            return False
+        try:
+            await self._require_allowed(url)
+        except ValueError:
+            return False
+        return True
+
+    async def _hls_playlist(self, lease: HlsProxyLease, url: str, main: bool, request: Request, headers: dict):
+        body = bytearray()
+        try:
+            with private_http():
+                async with self.client.stream("GET", url, headers=lease.source.headers()) as upstream:
+                    if upstream.status_code != 200:
+                        return Response(status_code=502, headers=headers)
+                    async for chunk in upstream.aiter_bytes():
+                        body += chunk
+                        if len(body) > MAX_PLAYLIST_BYTES:
+                            return Response(status_code=502, headers=headers)
+            text = body.decode("utf-8-sig")
+        except (httpx.HTTPError, ValueError):
+            return Response(status_code=502, headers=headers)
+        rewritten = lease.rewrite(text, url) if text.lstrip().startswith("#EXTM3U") else None
+        if rewritten is None or not lease.available():
+            return Response(status_code=502, headers=headers)
+        content = rewritten.encode()
+        headers["Content-Type"] = MPEGURL
+        if request.method == "HEAD":
+            return Response(headers={**headers, "Content-Length": str(len(content))})
+        if main and not lease.active:
+            lease.active = True
+            lease.expires = monotonic() + ACTIVE_LEASE
+        return Response(content, headers=headers)
+
+    async def _hls_segment(self, lease: HlsProxyLease, url: str, extension: str, request: Request,
+                           headers: dict):
+        headers["Content-Type"] = SEGMENT_TYPES[extension]
+        if request.method == "HEAD":
+            return Response(headers=headers)
+        byte_range = request.headers.get("Range")
+        if byte_range and not BYTE_RANGE.fullmatch(byte_range):
+            return Response(status_code=416, headers=headers)
+        if lease.requests.locked():
+            return Response(status_code=429, headers=headers)
+        await lease.requests.acquire()
+        upstream_headers = {**lease.source.headers(), "Accept-Encoding": "identity"}
+        if byte_range:
+            upstream_headers["Range"] = byte_range
+        try:
+            with private_http():
+                upstream = await self.client.send(self.client.build_request(
+                    "GET", url, headers=upstream_headers), stream=True)
+        except (httpx.HTTPError, ValueError):
+            lease.requests.release()
+            return Response(status_code=502, headers=headers)
+        except BaseException:
+            lease.requests.release()
+            raise
+        if not lease.available() or upstream.status_code not in (200, 206):
+            await upstream.aclose()
+            lease.requests.release()
+            return Response(status_code=502, headers=headers)
+        for header in ("Content-Length", "Content-Range"):
+            if header in upstream.headers:
+                headers[header] = upstream.headers[header]
+        return StreamingResponse(_pipe(lease, upstream), status_code=upstream.status_code, headers=headers)

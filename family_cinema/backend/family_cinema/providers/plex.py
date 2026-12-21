@@ -61,6 +61,9 @@ class PlexStream:
         return {"X-Plex-Client-Identifier": self.client_id, "X-Plex-Product": "Family Cinema",
                 "X-Plex-Token": self.token.get_secret_value()}
 
+    def params(self) -> dict:
+        return {"download": 0}
+
 
 @dataclass(frozen=True)
 class PlexPin:

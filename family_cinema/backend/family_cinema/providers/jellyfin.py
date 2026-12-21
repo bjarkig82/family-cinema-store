@@ -531,13 +531,24 @@ def _same_server_url(server: str, relative: str) -> str:
         joined = relative
     else:
         raise JellyfinUnavailable
-    try:
-        base, parts = urlsplit(server), urlsplit(joined)
-        same = (parts.scheme, parts.hostname, parts.port) == (base.scheme, base.hostname, base.port)
-    except ValueError:
-        raise JellyfinUnavailable from None
-    if not same or parts.username is not None or parts.password is not None:
+    if not same_server(server, joined):
         raise JellyfinUnavailable
+    return without_secret_params(joined)
+
+
+def same_server(server: str, url: str) -> bool:
+    """Whether the URL has the server's scheme, host and port, and no user info."""
+    try:
+        base, parts = urlsplit(server), urlsplit(url)
+        return ((parts.scheme, parts.hostname, parts.port) == (base.scheme, base.hostname, base.port)
+                and parts.username is None and parts.password is None)
+    except ValueError:
+        return False
+
+
+def without_secret_params(url: str) -> str:
+    """The URL without ApiKey or api_key query parameters (any letter case) or fragment."""
+    parts = urlsplit(url)
     query = [(name, value) for name, value in parse_qsl(parts.query, keep_blank_values=True)
              if name.lower() not in SECRET_PARAMS]
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
