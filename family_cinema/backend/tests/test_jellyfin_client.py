@@ -376,3 +376,24 @@ def test_stop_encoding_sends_session_and_swallows_errors(caplog):
     client = JellyfinClient(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
     client.stop_encoding(ORIGIN, DEVICE, SecretStr(TOKEN), PLAY_SESSION_ID)
     assert TOKEN not in caplog.text
+
+
+def test_stop_encoding_has_its_own_five_second_budget(monkeypatch):
+    fixture, client = make()
+    seen = []
+    original = client._json
+
+    def spy(*args, **kwargs):
+        seen.append(args[4].deadline - monotonic())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(client, "_json", spy)
+    client.stop_encoding(ORIGIN, DEVICE, SecretStr(TOKEN), PLAY_SESSION_ID)
+    assert 4 < seen[0] <= 5
+
+
+def test_stop_encoding_gives_up_when_its_budget_is_spent(monkeypatch):
+    monkeypatch.setattr("family_cinema.providers.jellyfin.STOP_SECONDS", -1)
+    fixture, client = make()
+    client.stop_encoding(ORIGIN, DEVICE, SecretStr(TOKEN), PLAY_SESSION_ID)
+    assert fixture.calls == []

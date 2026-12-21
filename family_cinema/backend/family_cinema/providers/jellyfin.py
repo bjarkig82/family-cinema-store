@@ -118,6 +118,7 @@ DEVICE_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 QUICK_CONNECT_SECONDS = 600
 ITEM_ID = re.compile(r"[0-9a-f]{32}")  # Jellyfin's GUID form without dashes
+STOP_SECONDS = 5  # the whole of a stop-encoding request
 PAGE_SIZE = 500
 SEARCH_LIMIT = 50
 ITEM_FIELDS = "ProviderIds,ParentId"
@@ -393,8 +394,10 @@ class JellyfinClient:
     def stop_encoding(self, url: str, device_id: str, token: SecretStr, play_session_id: str) -> None:
         """Ask Jellyfin to stop converting; never raises."""
         try:
-            self._json("DELETE", url, "/Videos/ActiveEncodings", device_id, ProviderBudget(), token=token,
-                       params={"deviceId": device_id, "playSessionId": play_session_id}, phase_limit=5)
+            budget = ProviderBudget()
+            budget.deadline = monotonic() + STOP_SECONDS
+            self._json("DELETE", url, "/Videos/ActiveEncodings", device_id, budget, token=token,
+                       params={"deviceId": device_id, "playSessionId": play_session_id}, phase_limit=STOP_SECONDS)
         except Exception:
             pass
 
