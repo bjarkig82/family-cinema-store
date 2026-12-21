@@ -413,7 +413,7 @@ class CastSessionRecord(Base):
     loss_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
-PlaybackSource = Literal["local", "flixtor", "plex"]
+PlaybackSource = Literal["local", "flixtor", "plex", "jellyfin"]
 
 
 class WatchProgress(BaseModel):

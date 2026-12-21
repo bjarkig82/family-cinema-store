@@ -1,4 +1,5 @@
 """Household Jellyfin settings: sign-in, Quick Connect, connection check and disconnect."""
+import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -6,6 +7,7 @@ from threading import Lock
 from time import monotonic
 from typing import Annotated, Literal
 
+from anyio import from_thread
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import text, update
@@ -264,6 +266,12 @@ def set_browser_url(request: Request, body: BrowserUrlRequest):
         return _view(state, owner, flow.active())
 
 
+async def _end_invalid_leases(state) -> None:
+    """Stop relay leases whose Jellyfin connection ended, and wait for the conversions they held to stop."""
+    await state.plex_relay.revoke_invalid()
+    await asyncio.gather(*list(state.jellyfin_stops), return_exceptions=True)
+
+
 def _check(state, row: JellyfinAccount) -> CheckResult:
     client, budget = state.jellyfin, ProviderBudget()
     ciphertext = row.token_ciphertext
@@ -306,6 +314,7 @@ def check_connection(request: Request):
                 raise HTTPException(409, "Sign in to Jellyfin first.")
             session.expunge(row)
         result = _check(state, row)
+        from_thread.run(state.plex_relay.revoke_invalid)
         return JellyfinCheck(result=result, view=_view(state, owner, flow.active()))
 
 
@@ -318,19 +327,22 @@ def disconnect(request: Request):
             row = session.get(JellyfinAccount, 1)
             if row is not None:
                 session.expunge(row)
+        token = None
         if row is not None and row.token_ciphertext is not None and row.server_url:
             try:
                 token = read_jellyfin_token(row, state.settings.data_dir)
             except JellyfinCredentialError:
-                token = None
-            if token is not None:
-                state.jellyfin.sign_out(row.server_url, row.device_id, token, ProviderBudget())
+                pass
         with state.session_factory.begin() as session:
             session.execute(update(JellyfinAccount).values(
                 server_url=None, browser_url=None, server_id=None, server_name=None, server_version=None,
                 user_id=None, user_name=None, token_ciphertext=None, reauthorization_required=False,
                 administrator=False, transcoding_allowed=True, checked_at=None,
             ))
+        # Stop casts and their conversions while the token still works, then sign out.
+        from_thread.run(_end_invalid_leases, state)
+        if token is not None:
+            state.jellyfin.sign_out(row.server_url, row.device_id, token, ProviderBudget())
         flow.pending = None
         return _view(state, owner, None)
 

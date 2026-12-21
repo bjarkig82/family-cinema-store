@@ -24,7 +24,8 @@ from .progress import HOUSEHOLD, ProgressService, position_stamp, same_duration,
 from .models import CastSession, CastSessionRecord, DownloadJobRecord, EpisodeRef, LibraryRecord, TitleRef
 from .remote_cast import (PlaybackSample, RemoteAction, RemoteCast, RemoteCastView, RemoteProvider, RestartPoint,
                           SubtitleState)
-from .remote_media import PlexRelayMedia, RelayPlaylistMedia, RemoteCastIdentity, RemoteMedia, media_digest
+from .remote_media import (PlexRelayMedia, RelayHlsMedia, RelayPlaylistMedia, RemoteCastIdentity, RemoteMedia,
+                           media_digest)
 from .settings import load_public_settings
 from .storage import STORAGE_LOCK, StorageError
 
@@ -37,6 +38,12 @@ SEEK_MESSAGES = {
     True: ("The TV could not return to the previous spot. Your saved position is still available.",
            "Returning to the previous spot. Waiting for the TV to report it.",
            "The TV could not confirm the seek to the previous spot. Your saved position is still available."),
+}
+# The media each streaming provider may send to a receiver.
+REMOTE_MEDIA = {
+    "flixtor": (RemoteMedia, RelayPlaylistMedia),
+    "plex": PlexRelayMedia,
+    "jellyfin": (PlexRelayMedia, RelayHlsMedia),
 }
 
 
@@ -351,7 +358,8 @@ class PlaybackService:
             self._resume_confirmation.pop(row.id, None)
             session.commit()
 
-    async def request_remote(self, receiver_id: str, registry_id: str, media: RemoteMedia | PlexRelayMedia | RelayPlaylistMedia, *,
+    async def request_remote(self, receiver_id: str, registry_id: str,
+                             media: RemoteMedia | PlexRelayMedia | RelayPlaylistMedia | RelayHlsMedia, *,
                              owner: str, ref: TitleRef | EpisodeRef, provider: RemoteProvider = "flixtor",
                              replace_playback: bool = False, resume: bool | None = False,
                              before_send: Callable[[], None] | None = None,
@@ -390,7 +398,7 @@ class PlaybackService:
     async def _request_remote(self, receiver_id, registry_id, media, *, owner, ref, provider, replace_playback,
                               resume, before_send, revoke, subtitles, session_id, restart_at,
                               source_id=None, previous_id=None) -> str:
-        if not isinstance(media, (RemoteMedia, RelayPlaylistMedia) if provider == "flixtor" else PlexRelayMedia):
+        if not isinstance(media, REMOTE_MEDIA.get(provider, ())):
             raise PlaybackError('Unsupported remote media target')
         try:
             media.validate()
@@ -539,7 +547,7 @@ class PlaybackService:
     async def observe_relay_casts(self) -> None:
         """Refresh casts that hold a Cast media relay lease, so one is revoked when its cast ends unwatched."""
         for receiver, cast in list(self._remote_casts.items()):
-            if cast.provider != "plex" and cast.revoke is None:
+            if cast.provider not in ("plex", "jellyfin") and cast.revoke is None:
                 continue
             if cast.expired():
                 del self._remote_casts[receiver]

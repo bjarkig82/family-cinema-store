@@ -17,7 +17,7 @@ RemoteAction = Literal[
     "play", "pause", "stop", "seek", "skip_back", "skip_forward", "volume_down", "volume_up", "mute",
 ]
 RemoteStatus = Literal["requested", "playing", "paused", "buffering", "unavailable", "ended"]
-RemoteProvider = Literal["flixtor", "plex"]
+RemoteProvider = Literal["flixtor", "plex", "jellyfin"]
 STARTING = "Waiting for the TV to confirm playback."
 START_TIMEOUT = 45
 END_VISIBLE_SECONDS = 90
@@ -106,7 +106,7 @@ class RemoteCast:
         self.resume_message: str | None = None
         self.progress_observed_at: datetime | None = None
         self.progress_ended = False
-        # The Plex server the item came from, so the next episode comes from the same one.
+        # The Plex or Jellyfin server the item came from, so the next episode comes from the same one.
         self.source_id = source_id
         self.previous_id = previous_id
         self.last_sample: PlaybackSample | None = None

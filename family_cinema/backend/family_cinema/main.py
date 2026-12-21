@@ -26,6 +26,7 @@ from .api.discover_availability import create_service as create_discover_availab
 from .api.flixtor import router as flixtor_router
 from .api.flixtor_settings import router as flixtor_settings_router
 from .api.jellyfin import JellyfinFlow, router as jellyfin_router
+from .api.jellyfin_cast import router as jellyfin_cast_router
 from .api.plex import PlexAuthorization, router as plex_router
 from .api.plex_cast import router as plex_cast_router
 from .api.next_episode import AutoPlay, router as next_episode_router
@@ -96,8 +97,12 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
         app.state.plex_authorization = PlexAuthorization()
         app.state.jellyfin = JellyfinClient(jellyfin_transport, jellyfin_resolve or socket.getaddrinfo)
         app.state.jellyfin_flow = JellyfinFlow()
-        app.state.plex_relay = PlexRelay(settings.plex_cast_url,
-            plex_transport if isinstance(plex_transport, httpx.AsyncBaseTransport) else None)
+        relay_transport = next((transport for transport in (plex_transport, jellyfin_transport)
+                                if isinstance(transport, httpx.AsyncBaseTransport)), None)
+        app.state.plex_relay = PlexRelay(settings.plex_cast_url, relay_transport)
+        app.state.plex_relay.jellyfin_resolve = jellyfin_resolve or socket.getaddrinfo
+        # Requests asking Jellyfin to stop a conversion, kept until they finish.
+        app.state.jellyfin_stops = set()
         engine = create_database(settings.data_dir)
         try:
             migrate(engine)
@@ -208,6 +213,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
                     pass
         finally:
             await app.state.plex_relay.close()
+            await asyncio.gather(*app.state.jellyfin_stops, return_exceptions=True)
             app.state.flixtor.close()
             app.state.plex.close()
             app.state.jellyfin.close()
@@ -353,6 +359,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     app.include_router(plex_router)
     app.include_router(plex_cast_router)
     app.include_router(jellyfin_router)
+    app.include_router(jellyfin_cast_router)
     app.include_router(next_episode_router)
     app.include_router(imdb_cache_router)
     app.include_router(state_transfer_router)

@@ -86,6 +86,7 @@ class JellyfinFixture:
         self.administrator = False
         self.transcoding_allowed = True
         self.direct_play = True
+        self.conversion_offered = True  # False: PlaybackInfo offers no conversion even when transcoding is allowed
         self.container = "mp4"  # the stored file's container; direct play also needs the profile to list it
         self.redirect_next = False
         self.timeout = False  # every request times out, as an unresponsive server would
@@ -233,15 +234,15 @@ class JellyfinFixture:
         source = self.source(item_id, direct)
         reply: dict = {"MediaSources": [source], "PlaySessionId": PLAY_SESSION_ID}
         if not direct:
-            if self.transcoding_allowed:
+            if not self.transcoding_allowed:
+                reply["ErrorCode"] = "NotAllowed"
+            elif self.conversion_offered:
                 source["TranscodingSubProtocol"] = "hls"
                 source["TranscodingContainer"] = "ts"
                 source["TranscodingUrl"] = (
                     f"/videos/{item_id}/master.m3u8?MediaSourceId={item_id}"
                     f"&PlaySessionId={PLAY_SESSION_ID}&ApiKey={TOKEN}"
                 )
-            else:
-                reply["ErrorCode"] = "NotAllowed"
         return httpx.Response(200, json=reply)
 
     def stream(self, request: httpx.Request, item_id: str) -> httpx.Response:
