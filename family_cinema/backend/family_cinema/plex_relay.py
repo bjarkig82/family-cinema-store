@@ -47,6 +47,8 @@ TOO_MANY = "Too many Cast streams are active."
 # Proxied Jellyfin HLS: how much of an upstream playlist is read, and how many URIs one lease maps.
 MAX_PLAYLIST_BYTES = 1024 * 1024
 MAX_HLS_PATHS = 50_000
+# Jellyfin holds a playlist or segment request until its encoder has produced it.
+HLS_TIMEOUT = httpx.Timeout(12, connect=4, read=60)
 HLS_NAME = re.compile(r"main\.m3u8|p([0-9]{1,5})\.m3u8|s([0-9]{1,5})\.(ts|mp4|m4s|aac|vtt)")
 SEGMENT_TYPES = {"ts": "video/mp2t", "mp4": "video/mp4", "m4s": "video/iso.segment", "aac": "audio/aac",
                  "vtt": "text/vtt"}
@@ -522,7 +524,8 @@ class PlexRelay:
         body = bytearray()
         try:
             with private_http():
-                async with self.client.stream("GET", url, headers=lease.source.headers()) as upstream:
+                async with self.client.stream("GET", url, headers=lease.source.headers(),
+                                              timeout=HLS_TIMEOUT) as upstream:
                     if upstream.status_code != 200:
                         return Response(status_code=502, headers=headers)
                     async for chunk in upstream.aiter_bytes():
@@ -561,7 +564,7 @@ class PlexRelay:
         try:
             with private_http():
                 upstream = await self.client.send(self.client.build_request(
-                    "GET", url, headers=upstream_headers), stream=True)
+                    "GET", url, headers=upstream_headers, timeout=HLS_TIMEOUT), stream=True)
         except (httpx.HTTPError, ValueError):
             lease.requests.release()
             return Response(status_code=502, headers=headers)

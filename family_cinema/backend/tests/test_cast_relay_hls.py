@@ -214,6 +214,25 @@ def test_hls_segments_stream_with_header_auth():
     assert options.headers["access-control-allow-private-network"] == "true"
 
 
+def test_hls_upstream_waits_for_conversion_but_direct_streams_keep_their_timeout():
+    upstream = Recorder(JellyfinFixture())
+    relay = relay_for(upstream)
+    media, _revoke, _ended = issue_hls(relay)
+    client = TestClient(relay.app)
+    crawl(client, media)
+    assert client.get(f"{base(media)}/s1.ts").status_code == 200
+    assert len(upstream.requests) == 3
+    for request in upstream.requests:
+        timeout = request.extensions["timeout"]
+        assert (timeout["read"], timeout["connect"]) == (60, 4), request.url.path
+    direct = Recorder(JellyfinFixture())
+    relay = relay_for(direct)
+    media, _revoke = asyncio.run(relay.issue(direct_source(), False, lambda: True))
+    assert TestClient(relay.app).get(urlsplit(media.url).path).status_code == 200
+    assert {(request.extensions["timeout"]["read"], request.extensions["timeout"]["connect"])
+            for request in direct.requests} == {(12, 4)}
+
+
 def test_hls_rejects_unknown_names_and_foreign_hosts():
     main = (
         "#EXTM3U\n#EXTINF:6.0,\nhls1/main/0.ts\n"
