@@ -28,6 +28,8 @@ from test_catalogue import fixture
 from test_ha import FEATURES, state
 from test_flixtor_lookup import EMAIL, PASSWORD
 from test_flixtor_playback import MEDIA_URL, PlaybackFeed
+from test_flixtor_episode_playback import EpisodeFeed
+from test_next_episode import tmdb as series_catalogue
 from test_plex import store_titles as store_plex_titles
 from test_plex_cast import PlexMediaFixture
 from test_ratings import omdb_fixture
@@ -73,9 +75,10 @@ class DiscoverAvailabilityCatalogue(StreamingCatalogue):
 
 
 class FlixtorReceiver(EventReceiver):
-    def __init__(self):
+    def __init__(self, start_at: float = 0):
         super().__init__()
         self.states[0] = state(status="paused", content="previous-media", app_name="Spotify")
+        self.start_at = start_at
 
     def http(self, request):
         response = super().http(request)
@@ -87,7 +90,7 @@ class FlixtorReceiver(EventReceiver):
         old = self.states[0]
         attrs = old["attributes"]
         if command == "play_media":
-            position = 2100 if attrs["media_content_id"] == "previous-media" else 0
+            position = 2100 if attrs["media_content_id"] == "previous-media" else self.start_at
             self.publish(state(status="playing", content=payload["media_content_id"],
                                app_name="Default Media Receiver", media_position=position, media_duration=9300,
                                volume_level=0.4, is_volume_muted=False,
@@ -254,6 +257,19 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     flixtor.dependency_overrides[can_manage] = lambda: True
     flixtor.dependency_overrides[can_manage_flixtor] = lambda: True
 
+    # Each episode starts two minutes before its end, so Now Playing shows Up next at once.
+    series_receiver = FlixtorReceiver(start_at=9180)
+    series_receiver.states[0] = state()
+    series_feed = EpisodeFeed()
+    series_feed.cors = None
+    flixtor_series = create_app(Settings(
+        data_dir=root / "flixtor-series-data", media_root=root / "flixtor-series-media",
+        ingress_only=False, static_dir=embedded.state.settings.static_dir,
+    ), tmdb_transport=httpx.MockTransport(series_catalogue), ha_adapter=series_receiver.adapter(),
+       flixtor_transport=httpx.MockTransport(series_feed), screenwise_transport=no_screenwise(),
+       monitor_playback=True, plex_relay_port=None)
+    flixtor_series.dependency_overrides[can_manage] = lambda: True
+
     def transfer_fixture(name):
         titles = CatalogueFixture()
         titles.expected_key = name + "-fixture-key"
@@ -309,6 +325,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
             streaming.router.lifespan_context(streaming),
             discovery_availability.router.lifespan_context(discovery_availability),
             flixtor.router.lifespan_context(flixtor),
+            flixtor_series.router.lifespan_context(flixtor_series),
             source.router.lifespan_context(source),
             destination.router.lifespan_context(destination),
             profiles.router.lifespan_context(profiles),
@@ -322,6 +339,11 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
                 with flixtor.state.session_factory.begin() as session:
                     save_flixtor_settings(session, flixtor.state.settings.data_dir, FlixtorUpdate(
                         enabled=True, email=EMAIL, password=SecretStr(PASSWORD)), '"none"')
+                with flixtor_series.state.session_factory.begin() as session:
+                    save_flixtor_settings(session, flixtor_series.state.settings.data_dir, FlixtorUpdate(
+                        enabled=True, email=EMAIL, password=SecretStr(PASSWORD)), '"none"')
+                with flixtor_series.state.session_factory() as session:
+                    store_provider_key(session, "tmdb", SecretStr("fixture-token"))
                 with profiles.state.session_factory() as session:
                     store_provider_key(session, "tmdb", SecretStr("fixture-token"))
                 with plex.state.session_factory() as session:
@@ -368,6 +390,7 @@ with TemporaryDirectory(prefix="family-cinema-e2e-") as temporary:
     app.mount("/api/hassio_ingress/discover-availability-fixture",
               simulated_ingress(discovery_availability, identity_headers()))
     app.mount("/api/hassio_ingress/flixtor-fixture", flixtor)
+    app.mount("/api/hassio_ingress/flixtor-series-fixture", flixtor_series)
     app.mount("/api/hassio_ingress/transfer-source", source)
     app.mount("/api/hassio_ingress/transfer-destination", destination)
     app.mount("/api/hassio_ingress/profile-admin", simulated_ingress(profiles, identity_headers()))

@@ -64,6 +64,12 @@ The relay provides the receiver with a temporary URL for the selected item. It a
 
 Plex Cast uses a seekable direct-play stream in native-player mode. The selected receiver must be able to play the file’s container and codecs. Native players such as mpv and VLC can also play compatible MKV files. Use **Open in Plex** for media that requires conversion or a format the receiver cannot play. Plex’s server reachability and playback permissions apply. [Plex Media Server API](https://developer.plex.tv/pms/)
 
+### Next episode and auto-play
+
+This works for TV episodes cast from Flixtor or Plex. In the last 3 minutes of an episode, or the last 5% of a short one, **Now Playing** shows **Up next** with the following episode. **Play next episode** stops the current episode, marks it watched, and casts the next one to the same TV from the same service. After the last episode of a season, the next episode is the first episode of the next season. Specials don't lead into season 1. Episodes that haven't aired yet are not offered. When there is no next episode, **Up next** says why.
+
+Tick **Auto-play next episode** in **Now Playing** to start the next episode by itself when one finishes. The setting belongs to your Home Assistant profile and stays on for every series and TV until you untick it. Auto-play works while **Now Playing** is closed. It starts only when the episode played to within a minute of its end and the TV then went idle. Choosing **Stop**, turning the TV off, or playing something else on it doesn't start the next episode. A Flixtor episode keeps the subtitle language you chose, if the next episode offers it. A Plex episode comes from the same Plex server and needs exactly one copy of the next episode there. If the next episode can't start, **Now Playing** shows why for a short time after the cast ends.
+
 ## Household streaming services
 
 Choose your household's services in **Settings**. These preferences help you choose between competing offers. Sign in and manage subscriptions, rentals and purchases in the provider's own app. New installations use Iceland (IS) for availability. Existing installations keep their saved region.

@@ -21,7 +21,7 @@ def test_fresh_upgrade_creates_stored_availability_tables(tmp_path):
             version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
             indexes = {item["name"] for item in inspect(connection).get_indexes("plex_library_items")}
         assert {"plex_library_items", "plex_library_sync", "discover_availability"} <= tables
-        assert version == "0019_stored_availability"
+        assert version == "0020_profile_autoplay"
         assert {"ix_plex_library_tmdb", "ix_plex_library_imdb", "ix_plex_library_tvdb"} <= indexes
     finally:
         engine.dispose()

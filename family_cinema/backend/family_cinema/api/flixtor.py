@@ -1,6 +1,8 @@
 """Resolve Flixtor watch pages and request experimental direct movie and episode casting."""
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from time import monotonic
 from typing import Annotated
 
@@ -78,13 +80,13 @@ NO_SUBTITLES = "These subtitles are no longer offered. Choose again."
 SUBTITLES_UNSUPPORTED = "These subtitles can't be added to this stream. Cast without subtitles."
 
 
-def _imdb_id(request: Request, session, ref: TitleRef, *, deadline: float | None = None,
+def _imdb_id(state, session, ref: TitleRef, *, deadline: float | None = None,
              required: bool = False) -> str | None:
     token = get_provider_key(session, "tmdb")
     budget = ProviderBudget()
     if deadline is not None:
         budget.deadline = deadline
-    provider = (TMDBProvider(token, transport=request.app.state.tmdb_transport,
+    provider = (TMDBProvider(token, transport=state.tmdb_transport,
                              budget=budget) if token else None)
     service = CatalogueService(session, provider)
     cached = service.get_cached_detail(ref)
@@ -122,32 +124,32 @@ def title_link(kind: TitleKind, tmdb_id: TMDBID, request: Request, age: AgePolic
             if credentials is None:
                 return FlixtorLookup(status="not_configured")
 
-            return request.app.state.flixtor.lookup(ref, _imdb_id(request, session, ref), credentials,
+            return request.app.state.flixtor.lookup(ref, _imdb_id(request.app.state, session, ref), credentials,
                                                     _sign_in_recorder(session))
     except (FlixtorCredentialError, SQLAlchemyError):
         # This optional shortcut must never prevent the manual browser handoff.
         return FlixtorLookup(status="unavailable")
 
 
-async def _resolve_media(request: Request, query: FlixtorCast):
+async def _resolve_media(state, query: FlixtorCast):
     """Resolve the stream for a cast and, with a caption chosen, issue its relay playlists.
 
     Returns (account revision, media, lease revoke or None, subtitle state).
     """
     ref = query.ref()
-    relay = request.app.state.plex_relay
+    relay = state.plex_relay
     if query.subtitles:
         await relay.resolve()
 
     def resolve():
         deadline = monotonic() + RESOLUTION_SECONDS
-        with request.app.state.session_factory() as session:
-            credentials = load_credentials(session, request.app.state.settings)
+        with state.session_factory() as session:
+            credentials = load_credentials(session, state.settings)
             if credentials is None:
                 raise HTTPException(409, "Save and enable a Flixtor account before casting")
             title = ref.series if isinstance(ref, EpisodeRef) else ref
-            stream = request.app.state.flixtor.cast_stream(
-                ref, _imdb_id(request, session, title, deadline=deadline, required=True), credentials,
+            stream = state.flixtor.cast_stream(
+                ref, _imdb_id(state, session, title, deadline=deadline, required=True), credentials,
                 _sign_in_recorder(session), deadline=deadline, native_player=query.native_player)
             if stream is None:
                 raise HTTPException(
@@ -178,8 +180,8 @@ async def _resolve_media(request: Request, query: FlixtorCast):
 
     def valid() -> bool:
         try:
-            with request.app.state.session_factory() as session:
-                current = load_credentials(session, request.app.state.settings)
+            with state.session_factory() as session:
+                current = load_credentials(session, state.settings)
                 return current is not None and current.revision == revision
         except Exception:
             return False
@@ -200,26 +202,27 @@ async def _resolve_media(request: Request, query: FlixtorCast):
     return revision, media, revoke, subtitles
 
 
-async def _request_cast(request: Request, query: FlixtorCast, age, owner: str, *,
-                        restart: RemoteRestart | None = None) -> str:
-    revision, media, revoke, subtitles = await _resolve_media(request, query)
+async def _request_cast(state, query: FlixtorCast, owner: str, *, check: Callable[[], None],
+                        restart: RemoteRestart | None = None, previous_id: str | None = None) -> str:
+    """Resolve and cast. check runs just before the TV is sent anything and raises to refuse."""
+    revision, media, revoke, subtitles = await _resolve_media(state, query)
 
     def revalidate_account():
-        recheck_age_limit(request, age)
-        with request.app.state.session_factory() as session:
-            current = load_credentials(session, request.app.state.settings)
+        check()
+        with state.session_factory() as session:
+            current = load_credentials(session, state.settings)
             if current is None or current.revision != revision:
                 raise HTTPException(409, "The Flixtor account changed. Choose the receiver again.")
 
     keep_lease = False
     try:
-        result = await request.app.state.playback_service.request_remote(
+        result = await state.playback_service.request_remote(
             query.receiver_id, query.registry_id, media, replace_playback=query.replace_playback,
             owner=owner, ref=query.ref(), before_send=revalidate_account, resume=query.resume,
             revoke=revoke, subtitles=subtitles,
             session_id=restart.cast.view.id if restart is not None else None,
             restart_at=restart.point if restart is not None else None,
-            replaces=restart.cast if restart is not None else None)
+            replaces=restart.cast if restart is not None else None, previous_id=previous_id)
         keep_lease = True
     except HACommandUncertain:
         # The receiver may already have received the command.
@@ -243,7 +246,8 @@ async def _request_cast(request: Request, query: FlixtorCast, age, owner: str, *
 async def cast(request: Request, body: LaunchBody, age: AgePolicy, profile_id: CurrentProfile):
     query = _parse(FlixtorCast, body)
     await asyncio.to_thread(age.require, query.ref())
-    session_id = await _request_cast(request, query, age, profile_id)
+    session_id = await _request_cast(request.app.state, query, profile_id,
+                                     check=partial(recheck_age_limit, request, age))
     return {"status": "requested", "session_id": session_id}
 
 
@@ -264,7 +268,7 @@ def subtitle_options(kind: TitleKind, tmdb_id: TMDBID, request: Request, age: Ag
                 return SubtitleOptions(available=False, choices=[])
             deadline = monotonic() + RESOLUTION_SECONDS
             choices = request.app.state.flixtor.caption_choices(
-                ref, _imdb_id(request, session, item, deadline=deadline, required=True), credentials,
+                ref, _imdb_id(request.app.state, session, item, deadline=deadline, required=True), credentials,
                 _sign_in_recorder(session), deadline=deadline)
     except FlixtorUnavailable:
         raise HTTPException(
@@ -313,7 +317,8 @@ async def change_subtitles(session_id: ItemId, request: Request, body: LaunchBod
             episode=ref.episode if isinstance(ref, EpisodeRef) else None,
             receiver_id=restart.receiver_id, registry_id=restart.registry_id, native_player=restart.native_player,
             replace_playback=True, resume=restart.resume, subtitles=change.subtitles)
-        session_id = await _request_cast(request, query, age, profile_id, restart=restart)
+        session_id = await _request_cast(request.app.state, query, profile_id,
+                                         check=partial(recheck_age_limit, request, age), restart=restart)
     except BaseException:
         PlaybackService.release_restart(restart)
         raise

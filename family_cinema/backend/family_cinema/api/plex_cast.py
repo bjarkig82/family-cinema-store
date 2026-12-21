@@ -1,5 +1,6 @@
 """Start and control Plex Cast playback for the explicitly bound profile."""
-from contextlib import contextmanager
+from collections.abc import Callable
+from functools import partial
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -15,7 +16,8 @@ from ..plex_account import PlexAccount, PlexCredentialError, expire_plex_token, 
 from ..plex_relay import PlexRelayError
 from ..providers.plex import PlexCastUnsupported, PlexUnauthorized, PlexUnavailable
 from ..remote_cast import RemoteCastView, RemoteControl
-from .catalogue import AgePolicy, get_catalogue, recheck_age_limit
+from ..providers.budget import ProviderBudget
+from .catalogue import AgePolicy, catalogue_for, recheck_age_limit
 from .playback import ItemId, ReceiverId
 from .streaming import LaunchBody, _parse
 
@@ -81,8 +83,7 @@ async def cast_access(request: Request, admin: Admin):
     return {"can_cast": reason is None}
 
 
-def _resolve(request: Request, owner: str, selection: PlexCast):
-    state = request.app.state
+def _resolve(state, owner: str, selection: PlexCast):
     if not state.plex_relay.origin:
         raise HTTPException(409, "Configure the Cast media relay in the Home Assistant app settings.")
     with state.session_factory() as session:
@@ -102,7 +103,8 @@ def _resolve(request: Request, owner: str, selection: PlexCast):
 
     episode = selection.ref if isinstance(selection.ref, EpisodeRef) else None
     title = episode.series if episode else selection.ref
-    with contextmanager(get_catalogue)(request) as service:
+    with state.session_factory() as session:
+        service = catalogue_for(state, session, ProviderBudget())
         detail = service.get_cached_detail(title) or service.detail(title)
     try:
         source = state.plex.cast_stream(client_id, token, detail, episode, selection.server_id,
@@ -114,14 +116,12 @@ def _resolve(request: Request, owner: str, selection: PlexCast):
     return source, valid
 
 
-@router.post("/cast")
-async def cast(request: Request, body: LaunchBody, age: AgePolicy, owner: CurrentProfile):
-    selection = _parse(PlexCast, body)
-    await run_in_threadpool(age.require, selection.ref)
-    state = request.app.state
+async def _request_cast(state, owner: str, selection: PlexCast, *, check: Callable[[], None],
+                        previous_id: str | None = None) -> str:
+    """Resolve and cast. check runs just before the TV is sent anything and raises to refuse."""
     await state.plex_relay.resolve()
     try:
-        source, valid = await run_in_threadpool(_resolve, request, owner, selection)
+        source, valid = await run_in_threadpool(_resolve, state, owner, selection)
         media, revoke = await state.plex_relay.issue(source, selection.native_player, valid)
     except PlexCastUnsupported:
         raise HTTPException(409, "Plex has no compatible direct-play file for this receiver. Use Open in Plex.") from None
@@ -134,7 +134,7 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, owner: Curren
         raise HTTPException(503, "Could not prepare this Plex item. Use Open in Plex or try again.") from None
 
     def before_send():
-        recheck_age_limit(request, age)
+        check()
         if not valid():
             raise HTTPException(409, "The Plex connection changed. Choose the receiver again.")
 
@@ -143,7 +143,7 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, owner: Curren
         session_id = await state.playback_service.request_remote(
             selection.receiver_id, selection.registry_id, media, owner=owner, ref=selection.ref,
             provider="plex", replace_playback=selection.replace_playback, resume=selection.resume,
-            before_send=before_send, revoke=revoke,
+            before_send=before_send, revoke=revoke, source_id=selection.server_id, previous_id=previous_id,
         )
         keep_lease = True
     except HACommandUncertain:
@@ -157,6 +157,15 @@ async def cast(request: Request, body: LaunchBody, age: AgePolicy, owner: Curren
     finally:
         if not keep_lease:
             revoke()
+    return session_id
+
+
+@router.post("/cast")
+async def cast(request: Request, body: LaunchBody, age: AgePolicy, owner: CurrentProfile):
+    selection = _parse(PlexCast, body)
+    await run_in_threadpool(age.require, selection.ref)
+    session_id = await _request_cast(request.app.state, owner, selection,
+                                     check=partial(recheck_age_limit, request, age))
     return {"status": "requested", "session_id": session_id}
 
 

@@ -22,6 +22,8 @@ STARTING = "Waiting for the TV to confirm playback."
 START_TIMEOUT = 45
 END_VISIBLE_SECONDS = 90
 OBSERVATION_INTERVAL = 1.5
+# An episode counts as finished when the TV goes idle within this many seconds of its end.
+FINISH_MARGIN = 60
 
 
 class RemoteControl(BaseModel):
@@ -62,6 +64,23 @@ class RemoteCastView(BaseModel):
     controls: tuple[RemoteAction, ...] = ()
     message: str | None = None
     subtitles: SubtitleState | None = None
+    # The cast this one followed as the next episode, so an open remote can follow along.
+    previous_id: str | None = None
+    # Why the next episode did not start by itself after this one finished.
+    autoplay_message: str | None = None
+
+
+@dataclass(frozen=True)
+class PlaybackSample:
+    position: float
+    duration: float
+    sampled_at: datetime
+    playing: bool
+
+    def finished_by(self, stamp: datetime) -> bool:
+        """Whether playback had reached the end when the TV reported stamp."""
+        elapsed = max(0.0, (stamp - self.sampled_at).total_seconds()) if self.playing else 0.0
+        return self.duration - min(self.position + elapsed, self.duration) <= FINISH_MARGIN
 
 
 class RemoteCast:
@@ -70,7 +89,8 @@ class RemoteCast:
     def __init__(self, owner: str, ref: TitleRef | EpisodeRef, receiver_id: str, identity: RemoteCastIdentity,
                  provider: RemoteProvider = "flixtor", revoke: Callable[[], None] | None = None,
                  checkpoint: WatchProgress | None = None, subtitles: SubtitleState | None = None, *,
-                 native_player: bool = False, restart: RestartPoint | None = None, session_id: str | None = None):
+                 native_player: bool = False, restart: RestartPoint | None = None, session_id: str | None = None,
+                 source_id: str | None = None, previous_id: str | None = None):
         self.owner = owner
         self.receiver_id = receiver_id
         self.identity = identity
@@ -86,6 +106,15 @@ class RemoteCast:
         self.resume_message: str | None = None
         self.progress_observed_at: datetime | None = None
         self.progress_ended = False
+        # The Plex server the item came from, so the next episode comes from the same one.
+        self.source_id = source_id
+        self.previous_id = previous_id
+        self.last_sample: PlaybackSample | None = None
+        # Stop from the remote, or a next episode already requested, rules out auto-play.
+        self.stopped_by_user = False
+        self.advanced = False
+        self.finish_handled = False
+        self.autoplay_message: str | None = None
         self.view = RemoteCastView(id=session_id or uuid4().hex, ref=ref, receiver_name=receiver_id,
                                    status="requested", message=STARTING, subtitles=subtitles)
         self._started = monotonic()
@@ -113,6 +142,21 @@ class RemoteCast:
     def cancel_restart(self) -> None:
         self.restarting = False
         self._last_read = -OBSERVATION_INTERVAL
+
+    def public_view(self) -> RemoteCastView:
+        return self.view.model_copy(update={"previous_id": self.previous_id,
+                                            "autoplay_message": self.autoplay_message})
+
+    def claim_next(self) -> bool:
+        """Claim the one move on to the next episode this cast allows."""
+        if self.advanced or self.restarting:
+            return False
+        self.advanced = True
+        return True
+
+    def release_next(self) -> None:
+        """Allow the next episode to be requested again after a start failed."""
+        self.advanced = False
 
     @property
     def ended(self) -> bool:

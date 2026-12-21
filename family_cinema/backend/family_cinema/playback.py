@@ -22,7 +22,8 @@ from .library import REF
 from .media_reference import MediaBinding
 from .progress import HOUSEHOLD, ProgressService, position_stamp, same_duration, valid_sample
 from .models import CastSession, CastSessionRecord, DownloadJobRecord, EpisodeRef, LibraryRecord, TitleRef
-from .remote_cast import RemoteAction, RemoteCast, RemoteCastView, RemoteProvider, RestartPoint, SubtitleState
+from .remote_cast import (PlaybackSample, RemoteAction, RemoteCast, RemoteCastView, RemoteProvider, RestartPoint,
+                          SubtitleState)
 from .remote_media import PlexRelayMedia, RelayPlaylistMedia, RemoteCastIdentity, RemoteMedia, media_digest
 from .settings import load_public_settings
 from .storage import STORAGE_LOCK, StorageError
@@ -77,6 +78,8 @@ class PlaybackService:
         self._resume_confirmation = {}  # no optimistic checkpoint after seek acknowledgement
         self._sync_cursor = ""
         self._sync_lost = False
+        # Called, never awaited, when an episode cast plays to its end and the TV goes idle.
+        self.on_episode_finished: Callable[[RemoteCast], None] | None = None
 
     @contextmanager
     def _reserve_start(self,receiver_id):
@@ -356,7 +359,9 @@ class PlaybackService:
                              subtitles: SubtitleState | None = None,
                              session_id: str | None = None,
                              restart_at: RestartPoint | None = None,
-                             replaces: RemoteCast | None = None) -> str:
+                             replaces: RemoteCast | None = None,
+                             source_id: str | None = None,
+                             previous_id: str | None = None) -> str:
         """Serialize a provider start with managed starts and keep the claim in memory.
 
         With session_id, replace exactly the cast claimed by remote_restart
@@ -375,14 +380,16 @@ class PlaybackService:
                     return await self._request_remote(
                         receiver_id, registry_id, media, owner=owner, ref=ref, provider=provider,
                         replace_playback=replace_playback, resume=resume, before_send=before_send,
-                        revoke=revoke, subtitles=subtitles, session_id=session_id, restart_at=restart_at)
+                        revoke=revoke, subtitles=subtitles, session_id=session_id, restart_at=restart_at,
+                        source_id=source_id, previous_id=previous_id)
                 except BaseException:
                     if restarted is not None and self._remote_casts.get(receiver_id) is restarted:
                         restarted.cancel_restart()
                     raise
 
     async def _request_remote(self, receiver_id, registry_id, media, *, owner, ref, provider, replace_playback,
-                              resume, before_send, revoke, subtitles, session_id, restart_at) -> str:
+                              resume, before_send, revoke, subtitles, session_id, restart_at,
+                              source_id=None, previous_id=None) -> str:
         if not isinstance(media, (RemoteMedia, RelayPlaylistMedia) if provider == "flixtor" else PlexRelayMedia):
             raise PlaybackError('Unsupported remote media target')
         try:
@@ -415,7 +422,8 @@ class PlaybackService:
         if previous is not None:
             previous.release_media()
         cast = RemoteCast(owner, ref, receiver_id, identity, provider, revoke, checkpoint, subtitles,
-                          native_player=media.native_player, restart=restart_at, session_id=session_id)
+                          native_player=media.native_player, restart=restart_at, session_id=session_id,
+                          source_id=source_id, previous_id=previous_id)
         self._remote_casts[receiver_id] = cast
         return cast.view.id
 
@@ -438,6 +446,9 @@ class PlaybackService:
                 stamp <= cast.identity.requested_at or
                 (cast.progress_observed_at is not None and stamp <= cast.progress_observed_at)):
             return
+        if event.state == "idle" and event.registry_id == cast.identity.registry_id and (
+                event.media_id is None or cast.identity.matches(event.registry_id, event.media_id, stamp)):
+            self._episode_finished(cast, stamp)
         if not cast.identity.matches(event.registry_id, event.media_id, stamp):
             if cast.progress_observed_at is not None and (
                     event.registry_id != cast.identity.registry_id or event.media_id is not None or
@@ -447,6 +458,9 @@ class PlaybackService:
         cast.progress_observed_at = stamp
         if event.state not in ("playing", "paused"):
             return
+        if event.position_updated_at is not None and valid_sample(event.position, event.duration):
+            cast.last_sample = PlaybackSample(event.position, event.duration, event.position_updated_at,
+                                              event.state == "playing")
         # A restart point (a subtitle change) and a saved checkpoint are both
         # one-shot seek targets; only the checkpoint is compared with the database.
         saved = cast.restart or cast.checkpoint
@@ -488,6 +502,30 @@ class PlaybackService:
             cast.resume_message = None
         await self._ordered_write(self._save_remote_checkpoint, cast.owner, cast.view.ref, event, cast.provider)
 
+    def _episode_finished(self, cast: RemoteCast, stamp: datetime) -> None:
+        """Hand an episode that played to its end to auto-play, unless the viewer stopped or moved on."""
+        sample = cast.last_sample
+        if (self.on_episode_finished is None or sample is None or not isinstance(cast.view.ref, EpisodeRef) or
+                cast.stopped_by_user or cast.advanced or cast.restarting or
+                cast.finish_handled or cast.receiver_id in self._starting_receivers or
+                not sample.finished_by(stamp)):
+            return
+        cast.finish_handled = True
+        self.on_episode_finished(cast)
+
+    def is_current(self, cast: RemoteCast) -> bool:
+        """Whether cast is still the one Family Cinema follows on its receiver."""
+        return self._remote_casts.get(cast.receiver_id) is cast and not cast.expired()
+
+    def claim_next(self, owner: str, session_id: str, provider: RemoteProvider) -> RemoteCast:
+        """Claim an episode cast so exactly one next episode follows it."""
+        cast = self._remote_session(owner, session_id, provider)
+        if not isinstance(cast.view.ref, EpisodeRef):
+            raise PlaybackError("Only an episode has a next episode.")
+        if cast.receiver_id in self._starting_receivers or not cast.claim_next():
+            raise PlaybackError("The next episode is already starting.")
+        return cast
+
     async def remote_casts(self, owner: str, provider: RemoteProvider = "flixtor") -> list[RemoteCastView]:
         casts = []
         for receiver, cast in list(self._remote_casts.items()):
@@ -496,7 +534,7 @@ class PlaybackService:
             elif cast.owner == owner and cast.provider == provider:
                 casts.append(cast)
         await asyncio.gather(*(cast.refresh(self.ha) for cast in casts))
-        return [cast.view for cast in casts if self._remote_casts.get(cast.receiver_id) is cast]
+        return [cast.public_view() for cast in casts if self._remote_casts.get(cast.receiver_id) is cast]
 
     async def observe_relay_casts(self) -> None:
         """Refresh casts that hold a Cast media relay lease, so one is revoked when its cast ends unwatched."""
@@ -575,6 +613,9 @@ class PlaybackService:
             view = await cast.refresh(self.ha)
             if action not in view.controls:
                 raise PlaybackError("This control is unavailable for the current Cast session")
+            if action == "stop":
+                # The viewer ended this episode: never follow it with the next one.
+                cast.stopped_by_user = True
             try:
                 sent_at = await self.ha.control_remote(cast.receiver_id, cast.identity, action, position,
                                                        observed_at=cast.observed_at)

@@ -26,6 +26,7 @@ from .api.flixtor import router as flixtor_router
 from .api.flixtor_settings import router as flixtor_settings_router
 from .api.plex import PlexAuthorization, router as plex_router
 from .api.plex_cast import router as plex_cast_router
+from .api.next_episode import AutoPlay, router as next_episode_router
 from .api.provider_checks import router as provider_checks_router
 from .api.imdb_cache import router as imdb_cache_router
 from .api.state_transfer import router as state_transfer_router
@@ -113,6 +114,8 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
             app.state.playback_service = PlaybackService(app.state.session_factory, library_factory,
                 ha_adapter or HAAdapter(settings.supervisor_token, core_tls_hostname=settings.core_tls_hostname))
             app.state.library_is_active = app.state.playback_service.is_active
+            app.state.autoplay = AutoPlay(app.state)
+            app.state.playback_service.on_episode_finished = app.state.autoplay.finished
             app.state.playback_service.recover()
             ha = app.state.playback_service.ha
             app.state.plex_relay.detect = partial(
@@ -149,6 +152,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
             finally:
                 availability_worker.cancel()
                 await asyncio.gather(availability_worker, return_exceptions=True)
+                await app.state.autoplay.close()
                 library_worker.cancel()
                 await asyncio.gather(library_worker, return_exceptions=True)
                 relay_worker.cancel()
@@ -333,6 +337,7 @@ def create_app(settings: Settings, *, tmdb_transport: httpx.BaseTransport | None
     app.include_router(flixtor_settings_router)
     app.include_router(plex_router)
     app.include_router(plex_cast_router)
+    app.include_router(next_episode_router)
     app.include_router(imdb_cache_router)
     app.include_router(state_transfer_router)
     app.include_router(streaming_router)

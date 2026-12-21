@@ -168,3 +168,61 @@
 .now-playing-subtitles .hint {
   margin: .25rem 0;
 }
+
+.now-playing-next {
+  display: grid;
+  gap: .5rem;
+  margin-top: 1rem;
+  padding: .75rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.now-playing-next h2 {
+  margin: 0;
+  font-size: .8rem;
+  font-weight: 650;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.now-playing-next-title {
+  margin: 0;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.now-playing-next button {
+  min-height: 3rem;
+}
+
+.now-playing-next .hint {
+  margin: 0;
+}
+
+.now-playing-autoplay {
+  margin-top: 1rem;
+  padding-top: .5rem;
+  border-top: 1px solid var(--line);
+  font-size: .875rem;
+}
+
+.now-playing-autoplay label {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 2.75rem;
+  font-weight: 650;
+}
+
+.now-playing-autoplay input {
+  width: 1.25rem;
+  height: 1.25rem;
+  accent-color: var(--accent);
+}
+
+.now-playing-autoplay .hint {
+  margin: 0;
+}

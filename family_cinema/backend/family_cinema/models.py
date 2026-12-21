@@ -246,6 +246,8 @@ class HouseholdProfile(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(100))
     age_limit: Mapped[int | None] = mapped_column(Integer)
+    # Start the next episode by itself when a Flixtor or Plex episode cast finishes.
+    autoplay_next_episode: Mapped[bool] = mapped_column(server_default=false())
 
 
 class CatalogueDetailRecord(Base):

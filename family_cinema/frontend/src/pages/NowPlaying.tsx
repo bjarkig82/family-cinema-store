@@ -1,13 +1,14 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { errorText } from "../api/client";
+import { errorText, send as sendJson } from "../api/client";
 import { streamingAction } from "../api/streaming";
 import { useResource } from "../api/useResource";
 import { BrowseTitleLink, useBrowseState, useRestoreBrowsePosition } from "../browseHistory";
 import { PlaybackStatus, useCast } from "../components/ReceiverPicker";
 import SubtitlePicker from "../components/SubtitlePicker";
 import { Empty, Heading, Icon, Loading, Notice, time, useTvMemory } from "../components/ui";
-import { refLabel, titleOf, titlePath, type Detail, type MediaRef, type SubtitleState } from "../types";
+import { refLabel, titleOf, titlePath, type Detail, type EpisodeRef, type MediaRef, type SubtitleState } from "../types";
+import { useOpenRemote } from "../useOpenRemote";
 import "./now-playing.css";
 
 type Action = "play" | "pause" | "stop" | "seek" | "skip_back" | "skip_forward" |
@@ -26,6 +27,15 @@ interface Cast {
   controls: Action[];
   message: string | null;
   subtitles?: SubtitleState | null;
+  // Set on a cast that followed another one as its next episode.
+  previous_id?: string | null;
+  // Why the next episode did not start by itself, or that it is starting.
+  autoplay_message?: string | null;
+}
+interface NextEpisode {
+  ref: EpisodeRef | null;
+  title: string | null;
+  reason: string | null;
 }
 type ProviderCast = Cast & { provider: "flixtor" | "plex" };
 
@@ -41,6 +51,28 @@ const stateLabel: Record<Status, string> = {
 const seekKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const formatTime = time;
+// The Up next card appears in the last few minutes, or the last 5% of a short episode.
+const UP_NEXT_SECONDS = 180;
+const UP_NEXT_SHARE = 0.95;
+
+function nearTheEnd(cast: Cast) {
+  if (cast.status === "ended") return true;
+  if (cast.position === null || cast.duration === null || cast.duration <= 0) return false;
+  return cast.duration - cast.position <= UP_NEXT_SECONDS || cast.position / cast.duration >= UP_NEXT_SHARE;
+}
+
+// Follow a cast to the episodes that played after it, so an open remote moves on with the TV.
+function latestCast(id: string, casts: Cast[]) {
+  const seen = new Set<string>();
+  let current = id;
+  while (!seen.has(current)) {
+    seen.add(current);
+    const following = casts.find(cast => cast.previous_id === current);
+    if (!following) break;
+    current = following.id;
+  }
+  return current;
+}
 
 export default function NowPlaying() {
   const sessions = useResource<Cast[]>("flixtor/now-playing", 2000);
@@ -66,7 +98,11 @@ export default function NowPlaying() {
       (!session.registry_id || receiver.registry_id === session.registry_id))?.name ?? session.receiver_id,
   }));
   const targets = [...all.map(cast => ({ id: cast.id, name: cast.receiver_name })), ...localTargets];
-  const selectedId = selected || all.find(cast => cast.status !== "ended")?.id || localTargets[0]?.id || all[0]?.id;
+  const followed = selected && !selected.startsWith("local:") ? latestCast(selected, all) : selected;
+  useEffect(() => {
+    if (followed !== selected) setSelected(followed);
+  }, [followed, selected, setSelected]);
+  const selectedId = followed || all.find(cast => cast.status !== "ended")?.id || localTargets[0]?.id || all[0]?.id;
   const session = all.find(cast => cast.id === selectedId);
   const localSession = localSessions.find(cast => "local:" + cast.id === selectedId);
   const loading = sessions.loading || plex.loading || local.sessions.loading || local.statusLoading;
@@ -140,6 +176,7 @@ function Remote({ session, offline, reload }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const { rememberSubtitles } = useTvMemory();
+  const episode = "series" in session.ref ? session.ref : null;
   const position = draft ?? session.position;
   const playAction = session.status === "playing" ? "pause" : "play";
   const can = (action: Action) => !offline && !pending && session.controls.includes(action);
@@ -189,6 +226,8 @@ function Remote({ session, offline, reload }: {
       <PlayingTitle id={session.id} media={session.ref}>
         <p role="status">{session.receiver_name} · {offline ? "Connection lost" : stateLabel[session.status]}</p>
       </PlayingTitle>
+      {episode && (nearTheEnd(session) || session.autoplay_message) &&
+        <UpNext session={session} episode={episode} offline={offline} />}
       <div className="now-playing-transport" aria-label="Playback controls">
         <input type="range" aria-label="Playback position"
           aria-valuetext={formatTime(position)}
@@ -257,6 +296,81 @@ function Remote({ session, offline, reload }: {
           </>
         )}
       </dl>
+      {episode && <AutoplayToggle />}
     </>
+  );
+}
+
+function UpNext({ session, episode, offline }: { session: ProviderCast; episode: EpisodeRef; offline: boolean }) {
+  const next = useResource<NextEpisode>("next-episode?" + new URLSearchParams({ ref: JSON.stringify(episode) }));
+  const openRemote = useOpenRemote();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const following = next.data?.ref;
+
+  async function playNext() {
+    setPending(true);
+    setError("");
+    try {
+      const started = await streamingAction<{ session_id: string }>(
+        session.provider + "/now-playing/" + session.id + "/next", "POST", {});
+      openRemote(started.session_id);
+    } catch (cause) {
+      setError(errorText(cause));
+      setPending(false);
+    }
+  }
+
+  return (
+    <section className="now-playing-next" aria-labelledby={"up-next-" + session.id}>
+      <h2 id={"up-next-" + session.id}>Up next</h2>
+      {next.loading ? <Loading label="Finding the next episode…" /> : following ? (
+        <>
+          <p className="now-playing-next-title">
+            S{following.season} E{following.episode}{next.data?.title && " · " + next.data.title}
+          </p>
+          <button type="button" className="primary" disabled={offline || pending} onClick={() => void playNext()}>
+            <span aria-hidden="true">▶</span> {pending ? "Starting next episode…" : "Play next episode"}
+          </button>
+        </>
+      ) : next.data ? <p className="hint">{next.data.reason}</p> : null}
+      <Notice message={next.error} retry={next.reload} />
+      {session.autoplay_message && <p className="hint" role="status">{session.autoplay_message}</p>}
+      <Notice message={error} />
+    </section>
+  );
+}
+
+function AutoplayToggle() {
+  const setting = useResource<{ enabled: boolean }>("profile/autoplay");
+  const [choice, setChoice] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const enabled = choice ?? setting.data?.enabled ?? false;
+
+  async function change(value: boolean) {
+    setChoice(value);
+    setSaving(true);
+    setError("");
+    try {
+      await sendJson<{ enabled: boolean }>("profile/autoplay", "PUT", { enabled: value });
+    } catch (cause) {
+      setChoice(null);
+      setError(errorText(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="now-playing-autoplay">
+      <label>
+        <input type="checkbox" checked={enabled} disabled={setting.loading || !!setting.error || saving}
+          onChange={event => void change(event.target.checked)} />
+        Auto-play next episode
+      </label>
+      <p className="hint">When an episode finishes, the next one starts on this TV. This stays on for your profile.</p>
+      <Notice message={setting.error || error} retry={setting.error ? setting.reload : undefined} />
+    </div>
   );
 }

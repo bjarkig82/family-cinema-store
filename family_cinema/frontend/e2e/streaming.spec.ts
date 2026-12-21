@@ -272,3 +272,34 @@ test("Watch on TV sends a title or app request only after the household confirms
   }]);
   expect(externalNavigations).toEqual([]);
 });
+
+test("plays the next Flixtor episode from Up next in Now Playing", async ({page}) => {
+  const base = "/api/hassio_ingress/flixtor-series-fixture/";
+  await page.goto(base + "#/");
+  const launched = await page.request.post(base + "api/flixtor/cast", {
+    headers: {"X-Family-Cinema-Streaming": "1"},
+    data: {kind: "tv", id: 42, season: 2, episode: 6, receiver_id: "media_player.screen",
+      registry_id: "cast-registry", native_player: true},
+  });
+  expect(launched.ok()).toBe(true);
+  const first = (await launched.json()).session_id;
+
+  await page.goto(base + "#/now-playing?session=" + first);
+  const remote = page.getByRole("region", {name: "Now Playing"});
+  await expect(remote.getByRole("link", {name: /S2 E6/})).toBeVisible();
+  await expect(remote.getByRole("checkbox", {name: "Auto-play next episode"})).not.toBeChecked();
+  const upNext = remote.getByRole("region", {name: "Up next"});
+  await expect(upNext.getByText("S2 E7 · Seven")).toBeVisible();
+
+  const next = page.waitForResponse(response => response.url().endsWith("/now-playing/" + first + "/next"));
+  await upNext.getByRole("button", {name: /Play next episode/}).click();
+  const started = await (await next).json();
+  expect(started.session_id).not.toBe(first);
+  await expect(page).toHaveURL(new RegExp("#/now-playing\\?session=" + started.session_id + "$"));
+  await expect(remote.getByRole("link", {name: /S2 E7/})).toBeVisible();
+  await expect(remote.getByRole("region", {name: "Up next"}).getByText("This is the latest episode.")).toBeVisible();
+
+  await remote.getByRole("checkbox", {name: "Auto-play next episode"}).check();
+  await page.reload();
+  await expect(remote.getByRole("checkbox", {name: "Auto-play next episode"})).toBeChecked();
+});
