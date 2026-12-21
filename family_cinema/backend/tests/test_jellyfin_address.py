@@ -93,3 +93,13 @@ def test_https_is_never_resolved():
 def test_is_encrypted():
     assert is_encrypted("https://media.example.com")
     assert not is_encrypted("http://192.168.1.10:8096")
+
+
+def test_address_message_does_not_ask_for_a_port_and_shows_in_the_browser():
+    with pytest.raises(JellyfinAddressError) as refused:
+        normalize_server_url("ftp://x")
+    message = str(refused.value)
+    assert message == ("Enter the full Jellyfin address, with http or https at the start, "
+                       "such as the address you open Jellyfin at in a browser.")
+    # The frontend hides messages that contain a URL scheme.
+    assert "http:" not in message and "https:" not in message

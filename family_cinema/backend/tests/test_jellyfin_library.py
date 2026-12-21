@@ -7,12 +7,13 @@ from family_cinema.models import CatalogueDetailRecord, TitleDetail, TitleRef
 from family_cinema.plex_library import token_revision
 from family_cinema.providers.budget import ProviderBudget
 from jellyfin_app import SETTINGS, app_client, connect, store_titles
-from jellyfin_fixture import COPY_MOVIE_ID, IMDB_ONLY_MOVIE_ID, MOVIE_ID, JellyfinFixture
+from jellyfin_fixture import COPY_MOVIE_ID, IMDB_ONLY_MOVIE_ID, ITEMS, MOVIE_ID, JellyfinFixture
 
 MOVIE = TitleRef(kind="movie", tmdb_id=42)
 SERIES = TitleRef(kind="tv", tmdb_id=9)
 ABSENT = TitleRef(kind="movie", tmdb_id=555)
 IMDB_ONLY = TitleRef(kind="movie", tmdb_id=77)
+STORED = sum(1 for row in ITEMS.values() if row["Type"] in ("Movie", "Series"))
 
 
 def revision(app) -> str:
@@ -42,7 +43,7 @@ def test_sync_stores_items_and_lookup_finds_them(settings):
         assert library.lookup(MOVIE, detail(app, MOVIE), rev) == "found"
         assert library.lookup(SERIES, detail(app, SERIES), rev) == "found"
         assert library.lookup(ABSENT, detail(app, ABSENT), rev) == "not_found"
-        assert counts(app) == (4, 1)
+        assert counts(app) == (STORED, 1)
 
 
 def test_sync_marks_copy_unverified_until_first_sync(settings):
@@ -79,14 +80,14 @@ def test_disconnect_clears_copy(settings):
         app = client.app
         connect(client)
         library = app.state.jellyfin_library
-        assert library.sync(ProviderBudget()) is True and counts(app)[0] == 4
+        assert library.sync(ProviderBudget()) is True and counts(app)[0] == STORED
         assert library._connected() == revision(app)
         assert client.delete(SETTINGS).json()["status"] == "disconnected"
         assert library._connected() is None
         assert counts(app) == (0, 0)
 
         connect(client)
-        assert library.sync(ProviderBudget()) is True and counts(app)[0] == 4
+        assert library.sync(ProviderBudget()) is True and counts(app)[0] == STORED
         with app.state.session_factory.begin() as session:
             session.execute(update(JellyfinAccount).values(token_ciphertext=None, reauthorization_required=True))
         assert library._connected() is None

@@ -20,8 +20,12 @@ EPISODE_ID = "c" * 32
 NEXT_EPISODE_ID = "d" * 32
 COPY_MOVIE_ID = "e" * 32
 IMDB_ONLY_MOVIE_ID = "f" * 32
+NESTED_MOVIE_ID = "7" * 32  # in a subfolder of LIBRARY_ID, so its ParentId is not a library
+VIRTUAL_EPISODE_ID = "5" * 32  # a "missing" episode Jellyfin lists without a file
 LIBRARY_ID = "1" * 32
 OTHER_LIBRARY_ID = "2" * 32
+SUBFOLDER_ID = "4" * 32
+ROOT_FOLDER_ID = "8" * 32
 PLAY_SESSION_ID = "fixture-play-session"
 QUICK_CONNECT_SECRET = "fixture-quick-connect-secret"
 QUICK_CONNECT_CODE = "123456"
@@ -53,11 +57,33 @@ ITEMS = {
         "Name": "Fixture Second", "Type": "Episode", "ParentId": "3" * 32, "SeriesId": SERIES_ID,
         "SeriesName": "Fixture Show", "ParentIndexNumber": 1, "IndexNumber": 2,
     },
+    VIRTUAL_EPISODE_ID: {
+        "Name": "Fixture Unaired", "Type": "Episode", "ParentId": "3" * 32, "SeriesId": SERIES_ID,
+        "SeriesName": "Fixture Show", "ParentIndexNumber": 1, "IndexNumber": 3, "LocationType": "Virtual",
+    },
+    NESTED_MOVIE_ID: {
+        "Name": "Fixture Saga Film", "Type": "Movie", "ParentId": SUBFOLDER_ID, "ProductionYear": 2004,
+        "ProviderIds": {"Tmdb": "55", "Imdb": "tt0000055"},
+    },
 }
-EPISODE_IDS = [EPISODE_ID, NEXT_EPISODE_ID]
+EPISODE_IDS = [EPISODE_ID, NEXT_EPISODE_ID, VIRTUAL_EPISODE_ID]
 
 
 LIBRARIES = {LIBRARY_ID: "Fixture Movies", OTHER_LIBRARY_ID: "Fixture Family Movies"}
+# Folders inside a library that are not libraries themselves.
+FOLDERS = {SUBFOLDER_ID: {"Name": "Fixture Sagas", "Type": "Folder", "ParentId": LIBRARY_ID}}
+
+
+def ancestors(item_id: str) -> list[dict]:
+    """The item's parents, nearest first, as GET /Items/{id}/Ancestors lists them."""
+    found, parent = [], ITEMS[item_id]["ParentId"]
+    while parent in FOLDERS:
+        found.append({"Id": parent, "Name": FOLDERS[parent]["Name"], "Type": FOLDERS[parent]["Type"]})
+        parent = FOLDERS[parent]["ParentId"]
+    if parent in LIBRARIES:
+        found.append({"Id": parent, "Name": LIBRARIES[parent], "Type": "CollectionFolder"})
+    found.append({"Id": ROOT_FOLDER_ID, "Name": "Media Folders", "Type": "UserRootFolder"})
+    return found
 
 
 def streamed(status: int, content: bytes, headers: dict) -> httpx.Response:
@@ -88,6 +114,13 @@ class JellyfinFixture:
         self.direct_play = True
         self.conversion_offered = True  # False: PlaybackInfo offers no conversion even when transcoding is allowed
         self.container = "mp4"  # the stored file's container; direct play also needs the profile to list it
+        # Direct play also needs the request's bitrate limits to allow the file (Jellyfin assumes
+        # 8 Mbps when neither the body nor the profile sets one) and, for a file with a default
+        # subtitle track, a request for no subtitles (otherwise Jellyfin burns them in).
+        self.bitrate = 4_000_000
+        self.default_subtitle = False
+        self.ignores_is_missing = False  # True: GET /Shows/{id}/Episodes lists virtual episodes anyway
+        self.playback_bodies: list[dict] = []  # every PlaybackInfo request body, in order
         self.redirect_next = False
         self.timeout = False  # every request times out, as an unresponsive server would
         self.page_size: int | None = None  # caps `Limit` on GET /Items, as a server may
@@ -174,12 +207,18 @@ class JellyfinFixture:
             return httpx.Response(200, json={"Items": views, "TotalRecordCount": len(views), "StartIndex": 0})
         if method == "GET" and route == f"/shows/{SERIES_ID}/episodes":
             lowered = {name.lower(): value for name, value in params.items()}
+            hide_missing = lowered.get("ismissing") == "false" and not self.ignores_is_missing
             items = [item(episode_id, lowered.get("fields", "")) for episode_id in EPISODE_IDS
                      if episode_id not in self.hidden_items
+                     and not (hide_missing and ITEMS[episode_id].get("LocationType") == "Virtual")
                      and ("season" not in lowered or str(ITEMS[episode_id]["ParentIndexNumber"]) == lowered["season"])]
             return httpx.Response(200, json={"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
         if method == "GET" and len(parts) == 2 and parts[0] == "items":
             return self.one_item(parts[1], params)
+        if method == "GET" and len(parts) == 3 and parts[0] == "items" and parts[2] == "ancestors":
+            if parts[1] not in ITEMS or parts[1] in self.hidden_items:
+                return httpx.Response(404)
+            return httpx.Response(200, json=ancestors(parts[1]))
         if method == "POST" and len(parts) == 3 and parts[0] == "items" and parts[2] == "playbackinfo":
             return self.playback_info(parts[1], request)
         if method == "GET" and len(parts) == 3 and parts[0] == "videos" and parts[2] == "stream":
@@ -197,7 +236,8 @@ class JellyfinFixture:
         matches = [
             item(item_id, fields) for item_id, row in ITEMS.items()
             if row["Type"] in types and item_id not in self.hidden_items
-            and lowered.get("parentid", row["ParentId"]) == row["ParentId"]
+            and ("parentid" not in lowered
+                 or lowered["parentid"] in {parent["Id"] for parent in ancestors(item_id)})
             and lowered.get("searchterm", "").lower() in row["Name"].lower()
         ]
         start, limit = int(lowered.get("startindex", 0)), int(lowered.get("limit", 100))
@@ -230,9 +270,15 @@ class JellyfinFixture:
         if item_id not in ITEMS:
             return httpx.Response(404)
         body = json.loads(request.content)
-        listed = {name for profile in body.get("DeviceProfile", {}).get("DirectPlayProfiles", [])
-                  for name in profile.get("Container", "").split(",")}
-        direct = self.direct_play and body.get("EnableDirectPlay") is True and self.container in listed
+        self.playback_bodies.append(body)
+        profile = body.get("DeviceProfile", {})
+        listed = {name for direct_profile in profile.get("DirectPlayProfiles", [])
+                  for name in direct_profile.get("Container", "").split(",")}
+        limit = min(body.get("MaxStreamingBitrate") or profile.get("MaxStreamingBitrate") or 8_000_000,
+                    profile.get("MaxStaticBitrate") or 8_000_000)
+        burns_subtitles = self.default_subtitle and body.get("SubtitleStreamIndex") != -1
+        direct = (self.direct_play and body.get("EnableDirectPlay") is True and self.container in listed
+                  and self.bitrate <= limit and not burns_subtitles)
         source = self.source(item_id, direct)
         reply: dict = {"MediaSources": [source], "PlaySessionId": PLAY_SESSION_ID}
         if not direct:

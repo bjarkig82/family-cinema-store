@@ -1,6 +1,6 @@
 """Jellyfin server address rules and client."""
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import ipaddress
 import re
 import socket
@@ -17,7 +17,8 @@ from .plex import ids_match
 from .private_http import private_http
 
 MAX_URL_LENGTH = 2048
-ADDRESS_MESSAGE = "Enter the full Jellyfin address, with http or https at the start and the port at the end."
+ADDRESS_MESSAGE = ("Enter the full Jellyfin address, with http or https at the start, "
+                   "such as the address you open Jellyfin at in a browser.")
 LOCAL_ONLY_MESSAGE = "Use a secure https address for a Jellyfin server outside your local network."
 NOT_FOUND_MESSAGE = "Family Cinema couldn't find that Jellyfin server."
 
@@ -128,9 +129,14 @@ UNKNOWN_LIBRARY = "Jellyfin"
 DIRECT_MIME = {"mp4": "video/mp4", "m4v": "video/mp4", "webm": "video/webm"}
 NATIVE_MIME = {"mkv": "video/x-matroska"}
 SECRET_PARAMS = {"apikey", "api_key"}
+# Jellyfin assumes 8 Mbps when neither the request nor the profile sets a limit, and converts
+# anything above it; a home network carries far more.
+MAX_BITRATE = 200_000_000
 # What the Cast receiver can play without conversion; mkv only for a native player.
 CAST_PROFILE = {
     "Name": "Family Cinema Cast",
+    "MaxStreamingBitrate": MAX_BITRATE,
+    "MaxStaticBitrate": MAX_BITRATE,
     "DirectPlayProfiles": [
         {"Type": "Video", "Container": "mp4,m4v", "VideoCodec": "h264,hevc", "AudioCodec": "aac,mp3,ac3,eac3"},
         {"Type": "Video", "Container": "webm", "VideoCodec": "vp8,vp9,av1", "AudioCodec": "opus,vorbis"},
@@ -173,6 +179,10 @@ class JellyfinCastUnsupported(JellyfinUnavailable):
 
 class JellyfinTranscodingDenied(JellyfinUnavailable):
     pass
+
+
+class _NotFound(JellyfinUnavailable):
+    """The item no longer exists or the user can no longer see it."""
 
 
 @dataclass(frozen=True)
@@ -364,9 +374,12 @@ class JellyfinClient:
             raise JellyfinUnavailable
         profile = {**CAST_PROFILE, "DirectPlayProfiles": [
             *CAST_PROFILE["DirectPlayProfiles"], *([NATIVE_PROFILE] if native_player else [])]}
+        # No subtitle track is requested: Jellyfin would otherwise pick the default one and,
+        # with no subtitle profiles, convert the file to burn it in.
         payload = self._json("POST", url, f"/Items/{item_id}/PlaybackInfo", device_id, budget, token=token, body={
             "UserId": user_id, "EnableDirectPlay": True, "EnableDirectStream": False,
-            "EnableTranscoding": True, "DeviceProfile": profile,
+            "EnableTranscoding": True, "MaxStreamingBitrate": MAX_BITRATE, "SubtitleStreamIndex": -1,
+            "DeviceProfile": profile,
         })
         if not isinstance(payload, dict):
             raise JellyfinUnavailable
@@ -411,44 +424,74 @@ class JellyfinClient:
 
     def library_items(self, url: str, device_id: str, token: SecretStr, user_id: str,
                       budget: ProviderBudget) -> Iterator[JellyfinItem]:
-        libraries = self._libraries(url, device_id, token, user_id, budget)
-        start = 0
-        while True:
-            payload = self._json("GET", url, "/Items", device_id, budget, token=token, params={
-                "userId": user_id, "Recursive": "true", "IncludeItemTypes": "Movie,Series",
-                "Fields": ITEM_FIELDS, "StartIndex": start, "Limit": PAGE_SIZE,
-            })
-            rows = _rows(payload)
-            for row in rows:
-                if item := _item(row, libraries, ("Movie", "Series")):
-                    yield item
-            start += len(rows)
-            total = payload.get("TotalRecordCount")
-            if not rows or not isinstance(total, int) or isinstance(total, bool) or start >= total:
-                return
+        """Movies and series, listed library by library so each carries its library's name."""
+        seen: set[str] = set()
+        for view_id, library in self._libraries(url, device_id, token, user_id, budget).items():
+            start = 0
+            while True:
+                payload = self._json("GET", url, "/Items", device_id, budget, token=token, params={
+                    "userId": user_id, "ParentId": view_id, "Recursive": "true",
+                    "IncludeItemTypes": "Movie,Series", "Fields": ITEM_FIELDS,
+                    "StartIndex": start, "Limit": PAGE_SIZE,
+                })
+                rows = _rows(payload)
+                for row in rows:
+                    item = _item(row, ("Movie", "Series"), library)
+                    if item and item.item_id not in seen:
+                        seen.add(item.item_id)
+                        yield item
+                start += len(rows)
+                total = payload.get("TotalRecordCount")
+                if not rows or not isinstance(total, int) or isinstance(total, bool) or start >= total:
+                    break
 
     def _search(self, url: str, device_id: str, token: SecretStr, user_id: str, budget: ProviderBudget,
-                title: str, item_type: str) -> list[str]:
+                title: str, item_type: str) -> list[dict]:
         payload = self._json("GET", url, "/Items", device_id, budget, token=token, params={
             "userId": user_id, "Recursive": "true", "IncludeItemTypes": item_type,
-            "searchTerm": title, "Limit": SEARCH_LIMIT,
+            "searchTerm": title, "Fields": ITEM_FIELDS, "Limit": SEARCH_LIMIT,
         })
-        return [row.get("Id") for row in _rows(payload)]
+        return _rows(payload)
 
     def _confirm(self, url: str, device_id: str, token: SecretStr, user_id: str, budget: ProviderBudget,
-                 item_id: str, libraries: dict[str, str], item_type: str) -> JellyfinItem | None:
-        payload = self._json("GET", url, f"/Items/{item_id}", device_id, budget, token=token,
-                             params={"userId": user_id, "Fields": ITEM_FIELDS})
-        item = _item(payload, libraries, (item_type,)) if isinstance(payload, dict) else None
-        return item if item and item.item_id == item_id else None
+                 item_id: str) -> dict | None:
+        """The item as the server has it now, or None when it is gone."""
+        try:
+            payload = self._json("GET", url, f"/Items/{item_id}", device_id, budget, token=token,
+                                 params={"userId": user_id, "Fields": ITEM_FIELDS}, status_errors={404: _NotFound})
+        except _NotFound:
+            return None
+        return payload if isinstance(payload, dict) and payload.get("Id") == item_id else None
+
+    def _library_of(self, url: str, device_id: str, token: SecretStr, user_id: str, budget: ProviderBudget,
+                    item_id: str, parent, libraries: dict[str, str]) -> str:
+        """The name of the library holding the item, from its parent or else its ancestors."""
+        if isinstance(parent, str) and parent in libraries:
+            return libraries[parent]
+        if not libraries:
+            return UNKNOWN_LIBRARY
+        try:
+            payload = self._json("GET", url, f"/Items/{item_id}/Ancestors", device_id, budget, token=token,
+                                 params={"userId": user_id})
+        except JellyfinUnauthorized:
+            raise
+        except JellyfinUnavailable:
+            return UNKNOWN_LIBRARY
+        for row in payload if isinstance(payload, list) else ():
+            ancestor = row.get("Id") if isinstance(row, dict) else None
+            if isinstance(ancestor, str) and ancestor in libraries:
+                return libraries[ancestor]
+        return UNKNOWN_LIBRARY
 
     def _episode(self, url: str, device_id: str, token: SecretStr, user_id: str, budget: ProviderBudget,
                  series: JellyfinItem, episode: EpisodeRef) -> list[JellyfinItem]:
         payload = self._json("GET", url, f"/Shows/{series.item_id}/Episodes", device_id, budget, token=token,
-                             params={"userId": user_id, "season": episode.season})
+                             params={"userId": user_id, "season": episode.season, "isMissing": "false"})
         found = []
         for row in _rows(payload):
-            if (row.get("Type") == "Episode" and _is_int(row.get("IndexNumber"), episode.episode)
+            # A "missing" episode is one Jellyfin knows of but has no file for.
+            if (row.get("Type") == "Episode" and row.get("LocationType") != "Virtual"
+                    and _is_int(row.get("IndexNumber"), episode.episode)
                     and (row.get("ParentIndexNumber") is None or _is_int(row["ParentIndexNumber"], episode.season))
                     and isinstance(row.get("Id"), str) and ITEM_ID.fullmatch(row["Id"])):
                 name = row.get("Name")
@@ -477,27 +520,36 @@ class JellyfinClient:
             expected["imdb"] = detail.external_ids.imdb_id
         if detail.external_ids.tvdb_id and series:
             expected["tvdb"] = str(detail.external_ids.tvdb_id)
-        found: list[str] = []
+        # Search hits carry their IDs, so only saved copies the search missed need fetching.
+        rows: dict[str, dict] = {}
         for title in dict.fromkeys(title for title in (detail.title, detail.original_title) if title):
             try:
-                found += self._search(url, device_id, token, user_id, budget, title, item_type)
+                for row in self._search(url, device_id, token, user_id, budget, title, item_type):
+                    if isinstance(row.get("Id"), str):
+                        rows.setdefault(row["Id"], row)
             except JellyfinUnauthorized:
                 raise
             except JellyfinUnavailable:
                 incomplete = True
-        ids = [item_id for item_id in dict.fromkeys([*found, *candidates])
-               if isinstance(item_id, str) and ITEM_ID.fullmatch(item_id)]
-        matches = []
-        for item_id in ids:
+        for item_id in dict.fromkeys(candidates):
+            if not isinstance(item_id, str) or not ITEM_ID.fullmatch(item_id) or item_id in rows:
+                continue
             try:
-                item = self._confirm(url, device_id, token, user_id, budget, item_id, libraries, item_type)
+                row = self._confirm(url, device_id, token, user_id, budget, item_id)
             except JellyfinUnauthorized:
                 raise
             except JellyfinUnavailable:
                 incomplete = True
                 continue
+            if row is not None:
+                rows[item_id] = row
+        matches = []
+        for row in rows.values():
+            item = _item(row, (item_type,))
             if item and ids_match(item.ids, expected):
-                matches.append(item)
+                library = self._library_of(url, device_id, token, user_id, budget, item.item_id,
+                                           row.get("ParentId"), libraries)
+                matches.append(replace(item, library=library))
         matches.sort(key=lambda item: item.item_id)
         if episode is None or not series:
             return matches, incomplete
@@ -575,11 +627,10 @@ def _provider_ids(row: dict) -> dict[str, str]:
     return {name: next(iter(values)) for name, values in found.items() if len(values) == 1}
 
 
-def _item(row: dict, libraries: dict[str, str], types: tuple[str, ...]) -> JellyfinItem | None:
+def _item(row: dict, types: tuple[str, ...], library: str = UNKNOWN_LIBRARY) -> JellyfinItem | None:
     item_id, kind = row.get("Id"), row.get("Type")
     if kind not in types or not isinstance(item_id, str) or not ITEM_ID.fullmatch(item_id):
         return None
-    name, parent = row.get("Name"), row.get("ParentId")
-    return JellyfinItem(item_id, ITEM_KINDS[kind], name if isinstance(name, str) else "",
-                        libraries.get(parent, UNKNOWN_LIBRARY) if isinstance(parent, str) else UNKNOWN_LIBRARY,
+    name = row.get("Name")
+    return JellyfinItem(item_id, ITEM_KINDS[kind], name if isinstance(name, str) else "", library,
                         _provider_ids(row))

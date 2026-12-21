@@ -8,6 +8,7 @@ from pydantic import SecretStr
 from family_cinema.models import Attribution, EpisodeRef, ExternalIds, TitleDetail, TitleRef
 from family_cinema.providers.budget import ProviderBudget
 from family_cinema.providers.jellyfin import (
+    CAST_PROFILE,
     JellyfinAddressError,
     JellyfinCastUnsupported,
     JellyfinClient,
@@ -27,8 +28,8 @@ from family_cinema.providers.jellyfin import (
 )
 
 from jellyfin_fixture import (
-    COPY_MOVIE_ID, IMDB_ONLY_MOVIE_ID, ITEMS, LIBRARIES, LIBRARY_ID, MOVIE_ID, NEXT_EPISODE_ID, OTHER_LIBRARY_ID,
-    SERIES_ID,
+    COPY_MOVIE_ID, IMDB_ONLY_MOVIE_ID, ITEMS, LIBRARIES, LIBRARY_ID, MOVIE_ID, NESTED_MOVIE_ID, NEXT_EPISODE_ID,
+    OTHER_LIBRARY_ID, SERIES_ID,
     ORIGIN, PASSWORD, PLAY_SESSION_ID, QUICK_CONNECT_CODE, QUICK_CONNECT_SECRET, SERVER_ID, TOKEN, USER_ID, USERNAME,
     JellyfinFixture,
 )
@@ -219,6 +220,18 @@ def test_library_items_pages_and_maps_ids():
     assert sum(1 for _, path, _ in fixture.calls if path == "/UserViews") == 1
 
 
+def test_library_items_take_the_library_from_the_view_they_are_listed_under():
+    fixture, client = make()
+    items = list(client.library_items(ORIGIN, DEVICE, SecretStr(TOKEN), USER_ID, ProviderBudget()))
+    by_id = {item.item_id: item for item in items}
+    # Its ParentId is a subfolder, not a library.
+    assert by_id[NESTED_MOVIE_ID].library == LIBRARIES[LIBRARY_ID]
+    assert len(items) == len(by_id)
+    views = {params.get("ParentId") for _, path, params in fixture.calls if path == "/Items"}
+    assert views == set(LIBRARIES)
+    assert not [path for _, path, _ in fixture.calls if path.startswith("/Items/")]
+
+
 def test_lookup_matches_movie_by_tmdb_and_returns_both_copies():
     fixture, client = make()
     matches, incomplete = lookup(client, detail())
@@ -262,22 +275,84 @@ def test_lookup_finds_exact_episode():
     assert lookup(client, series, episode(1, season=2)) == ([], False)
 
 
+def test_lookup_skips_missing_episodes():
+    series = detail(kind="tv", tmdb_id=9, title="Fixture Show", imdb_id=None, tvdb_id=900)
+    unaired = EpisodeRef(series=TitleRef(kind="tv", tmdb_id=9), season=1, episode=3)
+    fixture, client = make()
+    assert lookup(client, series, unaired) == ([], False)
+    listing = [params for _, path, params in fixture.calls if path == f"/Shows/{SERIES_ID}/Episodes"]
+    assert listing and all(params["isMissing"] == "false" for params in listing)
+    # A server that lists them anyway still marks them Virtual.
+    fixture, client = make()
+    fixture.ignores_is_missing = True
+    assert lookup(client, series, unaired) == ([], False)
+
+
 def test_failed_candidate_marks_incomplete():
     fixture, client = make()
     fixture.failing_items = {COPY_MOVIE_ID}
-    matches, incomplete = lookup(client, detail())
+    matches, incomplete = lookup(client, detail(title="Unrelated Search"), candidates=[MOVIE_ID, COPY_MOVIE_ID])
     assert [item.item_id for item in matches] == [MOVIE_ID]
     assert incomplete is True
 
 
+def test_deleted_candidate_is_not_a_match_and_keeps_the_lookup_complete():
+    fixture, client = make()
+    fixture.hidden_items = {MOVIE_ID, COPY_MOVIE_ID}
+    assert lookup(client, detail(), candidates=[MOVIE_ID]) == ([], False)
+    assert ("GET", f"/Items/{MOVIE_ID}") in [call[:2] for call in fixture.calls]
+
+
+def test_lookup_confirms_only_matching_search_hits():
+    fixture, client = make()
+    # "Fixture" finds every movie; only the two copies of tmdb 42 match.
+    matches, incomplete = lookup(client, detail(title="Fixture"))
+    assert [item.item_id for item in matches] == [MOVIE_ID, COPY_MOVIE_ID] and incomplete is False
+    searches = [params for _, path, params in fixture.calls if path == "/Items"]
+    assert searches and all(params["Fields"] == "ProviderIds,ParentId" for params in searches)
+    assert not [path for _, path, _ in fixture.calls
+                if path.startswith("/Items/") and (IMDB_ONLY_MOVIE_ID in path or NESTED_MOVIE_ID in path)]
+
+
+def test_lookup_names_a_nested_item_by_its_library():
+    title = detail(tmdb_id=55, title="Fixture Saga Film", imdb_id="tt0000055")
+    for candidates in ((), [NESTED_MOVIE_ID]):
+        fixture, client = make()
+        search = title if not candidates else detail(tmdb_id=55, title="Unrelated Search", imdb_id="tt0000055")
+        matches, incomplete = lookup(client, search, candidates=candidates)
+        assert [(item.item_id, item.library) for item in matches] == [(NESTED_MOVIE_ID, LIBRARIES[LIBRARY_ID])]
+        assert incomplete is False
+        ancestors = [params for _, path, params in fixture.calls if path == f"/Items/{NESTED_MOVIE_ID}/Ancestors"]
+        assert ancestors == [{"userId": USER_ID}]
+    # A flat item's ParentId is the library, so it needs no extra request.
+    fixture, client = make()
+    lookup(client, detail())
+    assert not [path for _, path, _ in fixture.calls if path.endswith("/Ancestors")]
+
+
+def test_lookup_falls_back_to_a_generic_name_when_ancestors_fail():
+    fixture = JellyfinFixture()
+
+    def handler(request):
+        if request.url.path.endswith("/Ancestors"):
+            return httpx.Response(500)
+        return fixture(request)
+
+    client = JellyfinClient(transport=httpx.MockTransport(handler))
+    matches, incomplete = lookup(client, detail(tmdb_id=55, title="Fixture Saga Film", imdb_id="tt0000055"))
+    assert [(item.item_id, item.library) for item in matches] == [(NESTED_MOVIE_ID, "Jellyfin")]
+    assert incomplete is False
+
+
 def test_lookup_ignores_candidate_ids_that_are_not_guids_and_asks_for_provider_ids():
     fixture, client = make()
-    matches, _ = lookup(client, detail(), candidates=["../Users", "A" * 32, MOVIE_ID])
-    assert [item.item_id for item in matches] == [MOVIE_ID, COPY_MOVIE_ID]
+    matches, _ = lookup(client, detail(title="Unrelated Search"), candidates=["../Users", "A" * 32, MOVIE_ID])
+    assert [item.item_id for item in matches] == [MOVIE_ID]
     paths = [path for _, path, _ in fixture.calls]
     assert not any(".." in path or "Users" in path or "A" * 32 in path for path in paths)
+    assert ("GET", f"/Items/{MOVIE_ID}") in [call[:2] for call in fixture.calls]
     for _, path, params in fixture.calls:
-        if path.startswith("/Items/"):
+        if path == "/Items" or path == f"/Items/{MOVIE_ID}":
             assert params["Fields"] == "ProviderIds,ParentId" and params["userId"] == USER_ID
 
 
@@ -303,6 +378,21 @@ def test_direct_play_source_gives_seekable_stream():
     assert f'Token="{TOKEN}"' in stream.headers()["Authorization"]
     sent = [call for call in fixture.calls if call[0] == "POST"][-1]
     assert sent[1] == f"/Items/{MOVIE_ID}/PlaybackInfo"
+
+
+def test_high_bitrate_file_with_default_subtitles_still_plays_directly():
+    fixture, client = make()
+    fixture.bitrate = 40_000_000
+    fixture.default_subtitle = True
+    assert isinstance(cast(client), JellyfinStream)
+    body = fixture.playback_bodies[-1]
+    assert body["MaxStreamingBitrate"] == 200_000_000
+    assert body["SubtitleStreamIndex"] == -1
+    profile = body["DeviceProfile"]
+    assert profile["MaxStreamingBitrate"] == profile["MaxStaticBitrate"] == 200_000_000
+    cast(client, native_player=True)
+    assert "mkv" not in {entry["Container"] for entry in CAST_PROFILE["DirectPlayProfiles"]}
+    assert "mkv" in {entry["Container"] for entry in fixture.playback_bodies[-1]["DeviceProfile"]["DirectPlayProfiles"]}
 
 
 def test_mkv_only_direct_for_native_player():
