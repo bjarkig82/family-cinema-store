@@ -133,7 +133,9 @@ function PlayingTitle({ id, media, children }: { id: string; media: MediaRef; ch
   );
 }
 
-function Remote({ session, offline, reload }: { session: ProviderCast; offline: boolean; reload: () => void }) {
+function Remote({ session, offline, reload }: {
+  session: ProviderCast; offline: boolean; reload: () => Promise<void>;
+}) {
   const [draft, setDraft] = useState<number | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -170,7 +172,9 @@ function Remote({ session, offline, reload }: { session: ProviderCast; offline: 
     } catch (cause) {
       setError(errorText(cause));
     } finally {
-      reload();
+      // Keep the picker disabled until the session shows the restart, so a
+      // second change can't start from the old choice.
+      await reload();
       setPending(false);
     }
   }

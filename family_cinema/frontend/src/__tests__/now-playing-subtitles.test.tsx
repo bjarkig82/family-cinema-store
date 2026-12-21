@@ -60,6 +60,31 @@ it("the picker is disabled while a change is in flight", async () => {
   await waitFor(() => expect(select.disabled).toBe(false));
 });
 
+it("the picker stays disabled until the reloaded session arrives", async () => {
+  let changed = false;
+  let release: (value: unknown) => void = () => {};
+  const reloaded = new Promise(resolve => { release = resolve; });
+  const english = { available: true, active: "English", choices: ["English", "French"] };
+  const calls = open(withSubtitles({}, english), path => {
+    if (path.endsWith("/subtitles")) {
+      changed = true;
+      return { status: "requested", session_id: id };
+    }
+    if (path === "flixtor/now-playing" && changed) {
+      return reloaded.then(() => withSubtitles({}, { ...english, active: "French" }));
+    }
+  });
+  const select = await screen.findByLabelText("Subtitles") as HTMLSelectElement;
+  expect(select.disabled).toBe(false);
+  fireEvent.change(select, { target: { value: "French" } });
+  await waitFor(() => expect(calls.filter(call => call.path === "flixtor/now-playing").length).toBeGreaterThan(1));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(select.disabled).toBe(true);
+  release(undefined);
+  await waitFor(() => expect(select.disabled).toBe(false));
+  expect(select.value).toBe("French");
+});
+
 it("Plex casts keep the unavailable rows", async () => {
   mount("/now-playing?session=" + id, path => {
     if (path === "plex/now-playing") return [{ ...base, subtitles: null }];

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, errorText } from "./client";
 
 export function useResource<T>(
@@ -12,9 +12,24 @@ export function useResource<T>(
     data?: T;
     error?: string;
   }>();
-  const reload = useCallback(() => setRevision((n) => n + 1), []);
+  // reload() resolves once a read started by it (or a later one) has finished.
+  const requested = useRef(0);
+  const waiters = useRef<{ target: number; resolve: () => void }[]>([]);
+  const reload = useCallback(() => new Promise<void>((resolve) => {
+    const target = ++requested.current;
+    waiters.current.push({ target, resolve });
+    setRevision(target);
+  }), []);
   useEffect(() => {
-    if (!path) return;
+    const settle = () => {
+      const done = waiters.current.filter((waiter) => waiter.target <= revision);
+      waiters.current = waiters.current.filter((waiter) => waiter.target > revision);
+      done.forEach((waiter) => waiter.resolve());
+    };
+    if (!path) {
+      settle();
+      return;
+    }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function read() {
@@ -31,8 +46,10 @@ export function useResource<T>(
             error: errorText(e),
           }));
       } finally {
-        if (!controller.signal.aborted && interval)
-          timer = setTimeout(read, interval);
+        if (!controller.signal.aborted) {
+          settle();
+          if (interval) timer = setTimeout(read, interval);
+        }
       }
     }
     void read();

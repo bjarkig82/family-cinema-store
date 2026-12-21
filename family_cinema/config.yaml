@@ -19,7 +19,7 @@ homeassistant_api: true
 ports:
   8100/tcp: null
 ports_description:
-  8100/tcp: Cast media relay (Plex casting and Flixtor subtitles)
+  8100/tcp: "Cast media relay (local network: Plex casting and Flixtor subtitles)"
 map:
   - type: media
     read_only: false
